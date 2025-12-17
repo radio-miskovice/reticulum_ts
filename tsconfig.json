@@ -9,6 +9,7 @@
 
 		"rootDir": "src",
 		"outDir": "lib",
+		"emitDeclarationOnly": true,
 
 		"strict": true,
 		"alwaysStrict": true,
@@ -29,7 +30,8 @@
 		"downlevelIteration": true,
 		"declaration": true,
 
-		"pretty": true
+		"pretty": true,
+		"allowImportingTsExtensions": true
 	},
 	"include": [
 		"typings/**/*",

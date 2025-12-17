@@ -60,7 +60,7 @@
 
 const USERDIR = require('os').homedir()
 
-class Reticulum {
+export class Reticulum {
   // Future minimum will probably be locked in at 251 bytes to support
   // networks with segments of different MTUs. Absolute minimum is 219.
   static MTU = 500
@@ -124,14 +124,14 @@ class Reticulum {
   static IFAC_MIN_SIZE = 1
   static IFAC_SALT = Buffer.from("adf54d882c9a9b80771eb4995d702d4a3e733391b2a0f53f416d9f907e55cff8","hex")
 
-  router? : any ;
-  config? : any ;
-  userDir? : string = USERDIR ; 
-  configDir? : string ;
-  configPath? : string ;
-  storagePath? : string ;
-  cachePath? : string ;
-  interfacePath?: string ;
+  static router? : any ;
+  static config? : any ;
+  static userDir? : string = USERDIR ; 
+  static configDir? : string ;
+  static configPath? : string ;
+  static storagePath : string | undefined;
+  static cachePath? : string ;
+  static interfacePath?: string ;
   private static instance? : Reticulum ;
   private static interfaceDetachRan : boolean = false ;
   private static exitHandlerRan : boolean = false ;
@@ -145,8 +145,6 @@ class Reticulum {
       Reticulum.exitHandlerRan = true
       if( ! Reticulum.interfaceDetachRan )
         Transport.detachInterface()
-
-
     }
   }
 
