@@ -1,6 +1,13 @@
 /** Reticulum
  * license */
 
+import { Reticulum } from "./Reticulum";
+import { Identity } from "./Identity";
+import { Destination } from "./Destination";
+import { Packet, PLAIN_MDU } from "./Packet";
+import { Link } from "./Link";
+import { Transport } from "./Transport";
+
 const __version__ = "1.0.4";
 
 export enum LOGLEVEL {
@@ -35,6 +42,10 @@ let compact_log_fmt: boolean = False;
 let always_override_destination = False;
 
 let exitCalled = False;
+
+export function setLogLevel(level: LOGLEVEL): void {
+  loglevel = level;
+}
 
 class RandomGenerator {
   private seed: number;
@@ -305,25 +316,7 @@ export function prettyShortTime(
   return negative + components.join(compact ? "" : " ");
 }
 
-// Placeholder classes for Reticulum, Packet, and Link
-class Reticulum {
-  static exitHandler() {
-    throw new Error("Method not implemented.");
-  }
-  static MTU: number = 1500; // Example MTU value
-}
 
-class Packet {
-  static PLAIN_MDU: number = 1400; // Example Plaintext MDU
-  static ENCRYPTED_MDU: number = 1300; // Example Encrypted MDU
-}
-
-class Link {
-  static CURVE: string = "secp256k1"; // Example curve
-  static MDU: number = 1200; // Example Link MDU
-  static ECPUBSIZE: number = 33; // Example public key size in bytes
-  static KEYSIZE: number = 32; // Example private key size in bytes
-}
 
 /**
  * Reimplementation of **RNS.phyparams**
@@ -332,10 +325,10 @@ export function physicalParams(): void {
   // TODO: Remove placeholder classes once the real implementations are available
   console.log(`Required Physical Layer MTU: ${Reticulum.MTU} bytes`);
   console.log(
-    `Plaintext Packet MDU        : ${Packet.PLAIN_MDU} bytes`
+    `Plaintext Packet MDU        : ${PLAIN_MDU} bytes`
   );
   console.log(
-    `Encrypted Packet MDU        : ${Packet.ENCRYPTED_MDU} bytes`
+    `Encrypted Packet MDU        : ${ENCRYPTED_MDU} bytes`
   );
   console.log(`Link Curve                  : ${Link.CURVE}`);
   console.log(`Link Packet MDU             : ${Link.MDU} bytes`);

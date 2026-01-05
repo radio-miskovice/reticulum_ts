@@ -32,9 +32,5 @@
 
 		"pretty": true,
 		"allowImportingTsExtensions": true
-	},
-	"include": [
-		"typings/**/*",
-		"src/**/*"
-	]
+	}
 }

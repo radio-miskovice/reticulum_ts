@@ -29,9 +29,7 @@
 // SOFTWARE.
 
 
-import { Reticulum } from "./Reticulum";
-import { Identity } from "./Identity";
-import { LOGLEVEL } from "./RNS";
+import { Reticulum, Identity, Link, LOGLEVEL } from "./RNS";
 import * as RNS from "./RNS";
 import * as path from "path";
 import * as fs from "fs";
@@ -40,7 +38,7 @@ import * as fs from "fs";
     Transport system of Reticulum.
  */
 
-enum TransportType {
+export enum TransportType {
   BROADCAST = 0x00,
   TRANSPORT = 0x01,
   RELAY = 0x02,
@@ -54,6 +52,12 @@ enum Reachability {
 }
 
 export class Transport {
+  static persistData() {
+    throw new Error("Method not implemented.");
+  }
+  static detachInterfaces() {
+    throw new Error("Method not implemented.");
+  }
   static APP_NAME = "rnstransport";
   static PATHFINDER_M = 128; // maximum number of hops that reticulum will transport a packet
   static PATHFINDER_R = 1; // retransmit retries
@@ -73,7 +77,7 @@ export class Transport {
   static STATE_UNKNOWN = 0x00;
   static STATE_UNRESPONSIVE = 0x01;
   static STATE_RESPONSIVE = 0x02;
-  static LINK_TIMEOUT = RNS.Link.STALE_TIME * 1.25;
+  static LINK_TIMEOUT = Link.STALE_TIME * 1.25;
 
   static REVERSE_TIMEOUT = 8 * 60; // Reverse table entries are removed after 8 minutes
   static DESTINATION_TIMEOUT = 60 * 60 * 24 * 7; // Destination table entries are removed if unused for one week
@@ -180,6 +184,10 @@ export class Transport {
       }
     }
     const packetHashlistPath = path.join( Reticulum.storagePath || "", "packet_hashlist");
-    // TODO: continue recoding here
+    // TODO: continue recoding here RNS/Transport.py line #183
+    if( Transport.owner?.isConnectedToSharedInstance){
+      RNS.log("Reticulum is connected to a shared instance, Transport disabled", LOGLEVEL.INFO);
+      return;
+    }
   }
 }
