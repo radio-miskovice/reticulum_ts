@@ -1360,7 +1360,14 @@ export class Link extends EventEmitter {
         }
 
         // Handle different packet types and contexts
-        // ... (implementation of packet handling logic)
+        if (packet.context === PacketContext.RESOURCE) {
+          for (const resource of this.incomingResources) {
+            resource.receivePart(packet).catch((e: Error) => {
+              rnsLog(`Error processing resource part: ${e.message}`, LogLevel.ERROR);
+            });
+          }
+        }
+        // TODO: Add handling for other packet contexts (RESOURCE_ADV, RESOURCE_REQ, etc.)
       }
     }
 

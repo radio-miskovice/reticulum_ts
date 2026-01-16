@@ -28,68 +28,69 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-import { LogLevel, rnsLog, traceException } from './RNS';
-import { 
-  HEADER_MAXSIZE, 
-  MDU, 
-  MTU, 
+import { LogLevel, rnsLog, traceException } from "./RNS";
+import {
+  HEADER_MAXSIZE,
+  MDU,
+  MTU,
   TRUNCATED_HASH_BYTES,
   TOKEN_OVERHEAD,
   KEYSIZE,
   AES128_BLOCKSIZE,
   HASH_BYTES,
-  SIG_BYTES
-} from './Constants';
-import * as Cryptography from './Cryptography';
-import { Destination, DestinationType } from './Destination';
-import { Transport, TransportType } from './Transport';
-import { Link, LinkState } from './Link';
-import { Reticulum } from './Reticulum';
-import { Context } from 'vm';
+  SIG_BYTES,
+} from "./Constants";
+import * as Cryptography from "./Cryptography";
+import { Destination, DestinationType } from "./Destination";
+import { Transport, TransportType } from "./Transport";
+import { Link, LinkState } from "./Link";
+import { Reticulum } from "./Reticulum";
+import { Context } from "vm";
+import { Interface } from "./interfaces/Interface";
 
 /** Packet type enumeration */
 export enum PacketType {
-  DATA = 0x00,         // Data packets
-  ANNOUNCE = 0x01,     // Announces
-  LINKREQUEST = 0x02,  // Link requests
-  PROOF = 0x03         // Proofs
+  DATA = 0x00, // Data packets
+  ANNOUNCE = 0x01, // Announces
+  LINKREQUEST = 0x02, // Link requests
+  PROOF = 0x03, // Proofs
 }
 
 /** Packet header type enumeration */
 export enum PacketHeader {
-  HEADER_1 = 0x00,  // Normal header format
-  HEADER_2 = 0x01   // Header format used for packets in transport
+  HEADER_1 = 0x00, // Normal header format
+  HEADER_2 = 0x01, // Header format used for packets in transport
 }
 
 /** Packet context flag enumeration */
 export enum ContextFlag {
   UNSET = 0x00,
-  SET = 0x01
+  SET = 0x01,
 }
 
 /** Packet context type enumeration */
 export enum PacketContext {
-  NONE = 0x00,           // Generic data packet
-  RESOURCE = 0x01,       // Packet is part of a resource
-  RESOURCE_ADV = 0x02,   // Packet is a resource advertisement
-  RESOURCE_REQ = 0x03,   // Packet is a resource part request
-  RESOURCE_HMU = 0x04,   // Packet is a resource hashmap update
-  RESOURCE_PRF = 0x05,   // Packet is a resource proof
-  RESOURCE_ICL = 0x06,   // Packet is a resource initiator cancel message
-  RESOURCE_RCL = 0x07,   // Packet is a resource receiver cancel message
-  CACHE_REQUEST = 0x08,  // Packet is a cache request
-  REQUEST = 0x09,        // Packet is a request
-  RESPONSE = 0x0A,       // Packet is a response to a request
-  PATH_RESPONSE = 0x0B,  // Packet is a response to a path request
-  COMMAND = 0x0C,        // Packet is a command
-  COMMAND_STATUS = 0x0D, // Packet is a status of an executed command
-  CHANNEL = 0x0E,        // Packet contains link channel data
-  KEEPALIVE = 0xFA,      // Packet is a keepalive packet
-  LINKIDENTIFY = 0xFB,   // Packet is a link peer identification proof
-  LINKCLOSE = 0xFC,      // Packet is a link close message
-  LINKPROOF = 0xFD,      // Packet is a link packet proof
-  LRRTT = 0xFE,          // Packet is a link request round-trip time measurement
-  LRPROOF = 0xFF         // Packet is a link request proof
+  NONE = 0x00, // Generic data packet
+  RESOURCE = 0x01, // Packet is part of a resource
+  RESOURCE_ADV = 0x02, // Packet is a resource advertisement
+  RESOURCE_REQ = 0x03, // Packet is a resource part request
+  RESOURCE_HMU = 0x04, // Packet is a resource hashmap update
+  RESOURCE_PRF = 0x05, // Packet is a resource proof
+  RESOURCE_ICL = 0x06, // Packet is a resource initiator cancel message
+  RESOURCE_RCL = 0x07, // Packet is a resource receiver cancel message
+  CACHE_REQUEST = 0x08, // Packet is a cache request
+  REQUEST = 0x09, // Packet is a request
+  RESPONSE = 0x0a, // Packet is a response to a request
+  PATH_RESPONSE = 0x0b, // Packet is a response to a path request
+  COMMAND = 0x0c, // Packet is a command
+  COMMAND_STATUS = 0x0d, // Packet is a status of an executed command
+  CHANNEL = 0x0e, // Packet contains link channel data
+  KEEPALIVE = 0xfa, // Packet is a keepalive packet
+  LINKIDENTIFY = 0xfb, // Packet is a link peer identification proof
+  LINKCLOSE = 0xfc, // Packet is a link close message
+  LINKPROOF = 0xfd, // Packet is a link packet proof
+  LRRTT = 0xfe, // Packet is a link request round-trip time measurement
+  LRPROOF = 0xff, // Packet is a link request proof
 }
 
 /** Packet receipt status enumeration */
@@ -97,7 +98,7 @@ export enum PacketReceiptStatus {
   FAILED = 0x00,
   SENT = 0x01,
   DELIVERED = 0x02,
-  CULLED = 0xFF
+  CULLED = 0xff,
 }
 
 /**
@@ -122,9 +123,12 @@ export class Packet {
   static readonly MDU = MDU;
 
   // With an MTU of 500, the maximum of data we can send in a single encrypted packet
-  static readonly ENCRYPTED_MDU = Math.floor((MDU - TOKEN_OVERHEAD - KEYSIZE / 16) / AES128_BLOCKSIZE) * AES128_BLOCKSIZE - 1;
+  static readonly ENCRYPTED_MDU =
+    Math.floor((MDU - TOKEN_OVERHEAD - KEYSIZE / 16) / AES128_BLOCKSIZE) *
+      AES128_BLOCKSIZE -
+    1;
   /** The maximum size of the payload data in a single encrypted packet */
-  
+
   static readonly PLAIN_MDU = MDU;
   /** The maximum size of the payload data in a single unencrypted packet */
 
@@ -165,9 +169,22 @@ export class Packet {
   link?: Link;
   mapHash?: Buffer;
 
+  static createAnnouncePacket(
+    destination: Destination,
+    data: Buffer,
+    isResponse: boolean = false,
+    attachedInterface?: Interface,
+    contextFlag: ContextFlag = ContextFlag.UNSET
+  ): Packet {
+    const announceContext = isResponse ? PacketContext.RESPONSE : PacketContext.NONE;
+    return new Packet(
+      destination, data, PacketType.ANNOUNCE, announceContext,
+      TransportType.BROADCAST, PacketHeader.HEADER_1, undefined, attachedInterface, true, contextFlag);
+  }
+  
   /**
    * Creates a new Packet instance.
-   * 
+   *
    * @param destination - A Destination, Link, or ProofDestination instance to which the packet will be sent, or null to create from raw data
    * @param data - The data payload to be included in the packet as bytes
    * @param packet_type - The type of packet
@@ -182,14 +199,14 @@ export class Packet {
   constructor(
     destination: Destination | Link | ProofDestination | null,
     data: Buffer,
-    packet_type: number = PacketType.DATA,
-    context: number = PacketContext.NONE,
-    transport_type: number = TransportType.BROADCAST,
-    header_type: number = PacketHeader.HEADER_1,
+    packet_type: PacketType = PacketType.DATA,
+    context: PacketContext = PacketContext.NONE,
+    transport_type: TransportType = TransportType.BROADCAST,
+    header_type: PacketHeader = PacketHeader.HEADER_1,
     transport_id?: Buffer,
-    attached_interface?: any,
+    attached_interface?: Interface,
     create_receipt: boolean = true,
-    context_flag: number = ContextFlag.UNSET
+    context_flag: ContextFlag = ContextFlag.UNSET
   ) {
     if (destination !== null && destination !== undefined) {
       if (transport_type === null) {
@@ -204,10 +221,10 @@ export class Packet {
 
       this.hops = 0;
       // Distinguish between Link, Destination, and ProofDestination using property checks
-      if ('linkId' in destination) {
+      if ("linkId" in destination) {
         // It's a Link instance
         this.link = destination as Link;
-      } else if ('identity' in destination) {
+      } else if ("identity" in destination) {
         // It's a full Destination
         this.destination = destination as Destination;
       } else {
@@ -227,7 +244,7 @@ export class Packet {
       this.packed = true;
       this.fromPacked = true;
       this.createReceipt = false;
-      
+
       // Initialize required properties for unpacked packets
       this.headerType = PacketHeader.HEADER_1;
       this.packetType = PacketType.DATA;
@@ -239,7 +256,10 @@ export class Packet {
 
     if (this.link) {
       this.MTU = this.link.mtu || MTU;
-    } else if (this.destination && this.destination.type === DestinationType.LINK) {
+    } else if (
+      this.destination &&
+      this.destination.type === DestinationType.LINK
+    ) {
       this.MTU = this.destination.mtu || MTU;
     } else {
       this.MTU = MTU;
@@ -254,7 +274,9 @@ export class Packet {
    * @private
    */
   private getDestinationHash(): Buffer {
-    return (this.link?.hash ?? this.destination?.hash ?? this.proofDestination?.hash)!;
+    return (this.link?.hash ??
+      this.destination?.hash ??
+      this.proofDestination?.hash)!;
   }
 
   /**
@@ -299,12 +321,12 @@ export class Packet {
   pack(): void {
     this.destinationHash = this.getDestinationHash();
     this.header = Buffer.alloc(0);
-    
+
     // Add flags and hops
     const flagsBuffer = Buffer.allocUnsafe(1);
     flagsBuffer.writeUInt8(this.flags, 0);
     this.header = Buffer.concat([this.header, flagsBuffer]);
-    
+
     const hopsBuffer = Buffer.allocUnsafe(1);
     hopsBuffer.writeUInt8(this.hops, 0);
     this.header = Buffer.concat([this.header, hopsBuffer]);
@@ -322,10 +344,16 @@ export class Packet {
         } else if (this.packetType === PacketType.LINKREQUEST) {
           // Link request packets are not encrypted
           this.ciphertext = this.data;
-        } else if (this.packetType === PacketType.PROOF && this.context === PacketContext.RESOURCE_PRF) {
+        } else if (
+          this.packetType === PacketType.PROOF &&
+          this.context === PacketContext.RESOURCE_PRF
+        ) {
           // Resource proofs are not encrypted
           this.ciphertext = this.data;
-        } else if (this.packetType === PacketType.PROOF && (this.link || this.destination?.type === DestinationType.LINK)) {
+        } else if (
+          this.packetType === PacketType.PROOF &&
+          (this.link || this.destination?.type === DestinationType.LINK)
+        ) {
           // Packet proofs over links are not encrypted
           this.ciphertext = this.data;
         } else if (this.context === PacketContext.RESOURCE) {
@@ -341,7 +369,7 @@ export class Packet {
           // In all other cases, we encrypt the packet with the destination's or link's encryption method
           const encryptor = this.link ?? this.destination!;
           this.ciphertext = encryptor.encrypt(this.data);
-          if (encryptor && 'latestRatchetId' in encryptor) {
+          if (encryptor && "latestRatchetId" in encryptor) {
             this.ratchetId = (encryptor as any).latestRatchetId;
           }
         }
@@ -368,7 +396,9 @@ export class Packet {
     this.raw = Buffer.concat([this.header, this.ciphertext]);
 
     if (this.raw.length > this.MTU) {
-      throw new Error(`Packet size of ${this.raw.length} exceeds MTU of ${this.MTU} bytes`);
+      throw new Error(
+        `Packet size of ${this.raw.length} exceeds MTU of ${this.MTU} bytes`
+      );
     }
 
     this.packed = true;
@@ -392,7 +422,7 @@ export class Packet {
       this.contextFlag = (this.flags & 0b00100000) >> 5;
       this.transportType = (this.flags & 0b00010000) >> 4;
       this.destinationType = (this.flags & 0b00001100) >> 2;
-      this.packetType = (this.flags & 0b00000011);
+      this.packetType = this.flags & 0b00000011;
 
       const DST_LEN = TRUNCATED_HASH_BYTES;
 
@@ -418,7 +448,10 @@ export class Packet {
       this.updateHash();
       return true;
     } catch (e) {
-      rnsLog(`Received malformed packet, dropping it. The contained exception was: ${e}`, LogLevel.EXTREME);
+      rnsLog(
+        `Received malformed packet, dropping it. The contained exception was: ${e}`,
+        LogLevel.EXTREME
+      );
       return false;
     }
   }
@@ -432,7 +465,10 @@ export class Packet {
     if (!this.sent) {
       if (this.destination && this.destination.type === DestinationType.LINK) {
         if ((this.destination as any).status === LinkState.CLOSED) {
-          rnsLog("Attempt to transmit over a closed link, dropping packet", LogLevel.DEBUG);
+          rnsLog(
+            "Attempt to transmit over a closed link, dropping packet",
+            LogLevel.DEBUG
+          );
           this.sent = false;
           this.receipt = undefined;
           return false;
@@ -451,7 +487,10 @@ export class Packet {
       if (success) {
         return this.receipt;
       } else {
-        rnsLog("No interfaces could process the outbound packet", LogLevel.ERROR);
+        rnsLog(
+          "No interfaces could process the outbound packet",
+          LogLevel.ERROR
+        );
         this.sent = false;
         this.receipt = undefined;
         return false;
@@ -475,7 +514,10 @@ export class Packet {
       if (success) {
         return this.receipt;
       } else {
-        rnsLog("No interfaces could process the outbound packet", LogLevel.ERROR);
+        rnsLog(
+          "No interfaces could process the outbound packet",
+          LogLevel.ERROR
+        );
         this.sent = false;
         this.receipt = undefined;
         return false;
@@ -491,12 +533,20 @@ export class Packet {
    * @returns {void}
    */
   prove(destination?: Destination): void {
-    if (this.fromPacked && this.destination && this.destination.identity && (this.destination.identity as any).prv) {
+    if (
+      this.fromPacked &&
+      this.destination &&
+      this.destination.identity &&
+      (this.destination.identity as any).prv
+    ) {
       this.destination.identity.prove(this, destination);
     } else if (this.fromPacked && this.link) {
       this.link.provePacket(this);
     } else {
-      rnsLog("Could not prove packet associated with neither a destination nor a link", LogLevel.ERROR);
+      rnsLog(
+        "Could not prove packet associated with neither a destination nor a link",
+        LogLevel.ERROR
+      );
     }
   }
 
@@ -569,7 +619,10 @@ export class Packet {
     firstByte.writeUInt8(this.raw[0] & 0b00001111, 0);
 
     if (this.headerType === PacketHeader.HEADER_2) {
-      return Buffer.concat([firstByte, this.raw.subarray(TRUNCATED_HASH_BYTES + 2)]);
+      return Buffer.concat([
+        firstByte,
+        this.raw.subarray(TRUNCATED_HASH_BYTES + 2),
+      ]);
     } else {
       return Buffer.concat([firstByte, this.raw.subarray(2)]);
     }
@@ -666,9 +719,11 @@ export class PacketReceipt {
    */
   constructor(packet: Packet) {
     if (!packet.destination) {
-      throw new Error("Cannot create PacketReceipt for packet without a full Destination");
+      throw new Error(
+        "Cannot create PacketReceipt for packet without a full Destination"
+      );
     }
-    
+
     this.hash = packet.get_hash();
     this.truncatedHash = packet.getTruncatedHash();
     this.sent = true;
@@ -687,8 +742,11 @@ export class PacketReceipt {
         5 / 1000 // TRAFFIC_TIMEOUT_MIN_MS
       );
     } else {
-      this.timeout = Reticulum.getInstance()!.getFirstHopTimeout(this.destination.hash);
-      this.timeout += Packet.TIMEOUT_PER_HOP * Transport.hopsTo(this.destination.hash);
+      this.timeout = Reticulum.getInstance()!.getFirstHopTimeout(
+        this.destination.hash
+      );
+      this.timeout +=
+        Packet.TIMEOUT_PER_HOP * Transport.hopsTo(this.destination.hash);
     }
   }
 
@@ -707,7 +765,11 @@ export class PacketReceipt {
    */
   validateProofPacket(proofPacket: Packet): boolean {
     if (proofPacket.link) {
-      return this.validateLinkProof(proofPacket.data, proofPacket.link, proofPacket);
+      return this.validateLinkProof(
+        proofPacket.data,
+        proofPacket.link,
+        proofPacket
+      );
     } else {
       return this.validateProof(proofPacket.data, proofPacket);
     }
@@ -726,7 +788,7 @@ export class PacketReceipt {
       // This is an explicit proof
       const proof_hash = proof.subarray(0, HASH_BYTES);
       const signature = proof.subarray(HASH_BYTES, HASH_BYTES + SIG_BYTES);
-      
+
       if (proof_hash.equals(this.hash)) {
         const proof_valid = link.validate(signature, this.hash);
         if (proof_valid) {
@@ -740,7 +802,10 @@ export class PacketReceipt {
             try {
               this.callbacks.delivery(this);
             } catch (e) {
-              rnsLog(`An error occurred while evaluating external delivery callback for ${link}`, LogLevel.ERROR);
+              rnsLog(
+                `An error occurred while evaluating external delivery callback for ${link}`,
+                LogLevel.ERROR
+              );
               rnsLog(`The contained exception was: ${e}`, LogLevel.ERROR);
               traceException(e as Error);
             }
@@ -771,9 +836,12 @@ export class PacketReceipt {
       // This is an explicit proof
       const proof_hash = proof.subarray(0, HASH_BYTES);
       const signature = proof.subarray(HASH_BYTES, HASH_BYTES + SIG_BYTES);
-      
+
       if (proof_hash.equals(this.hash) && this.destination.identity) {
-        const proof_valid = this.destination.identity.validate(signature, this.hash);
+        const proof_valid = this.destination.identity.validate(
+          signature,
+          this.hash
+        );
         if (proof_valid) {
           this.status = PacketReceiptStatus.DELIVERED;
           this.proved = true;
@@ -784,7 +852,10 @@ export class PacketReceipt {
             try {
               this.callbacks.delivery(this);
             } catch (e) {
-              rnsLog(`Error while executing proof validated callback. The contained exception was: ${e}`, LogLevel.ERROR);
+              rnsLog(
+                `Error while executing proof validated callback. The contained exception was: ${e}`,
+                LogLevel.ERROR
+              );
             }
           }
           return true;
@@ -801,8 +872,11 @@ export class PacketReceipt {
       }
 
       const signature = proof.subarray(0, SIG_BYTES);
-      const proof_valid = this.destination.identity.validate(signature, this.hash);
-      
+      const proof_valid = this.destination.identity.validate(
+        signature,
+        this.hash
+      );
+
       if (proof_valid) {
         this.status = PacketReceiptStatus.DELIVERED;
         this.proved = true;
@@ -813,7 +887,10 @@ export class PacketReceipt {
           try {
             this.callbacks.delivery(this);
           } catch (e) {
-            rnsLog(`Error while executing proof validated callback. The contained exception was: ${e}`, LogLevel.ERROR);
+            rnsLog(
+              `Error while executing proof validated callback. The contained exception was: ${e}`,
+              LogLevel.ERROR
+            );
           }
         }
         return true;

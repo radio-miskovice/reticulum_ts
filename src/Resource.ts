@@ -2,6 +2,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as msgpack from '@msgpack/msgpack';
 import { Packet, PacketContext, PacketType } from './Packet';
+import type { Link } from './Link';
+import { LinkState } from './Link';
+import { Identity } from './Identity';
+import { TRUNCATED_HASH_BYTES } from './Constants';
+import { rnsLog, LogLevel } from './RNS';
 
 /**
  * Reticulum License
@@ -41,6 +46,14 @@ import { Packet, PacketContext, PacketType } from './Packet';
  * of data over a link. It will automatically handle sequencing,
  * compression, coordination and checksumming.
  */
+
+/** Resource part for outgoing transfers - Packet with map_hash */
+interface OutgoingResourcePart extends Packet {
+  mapHash: Buffer;
+}
+
+/** Resource part for incoming transfers - null or Buffer data */
+type IncomingResourcePart = Buffer | null;
 
 /** Resource status enumeration */
 export enum ResourceStatus {
@@ -91,7 +104,7 @@ export class Resource {
 
   // Instance properties
   status: number;
-  link: any;
+  link?: Link;
   sdu: number;
   size?: number;
   totalSize?: number;
@@ -100,22 +113,23 @@ export class Resource {
   originalHash?: Buffer;
   randomHash?: Buffer;
   truncatedHash?: Buffer;
-  encrypted: boolean;
-  compressed: boolean;
-  split: boolean;
-  hasMetadata: boolean;
+  encrypted: boolean = false;
+  compressed: boolean = false;
+  split: boolean = false;
+  hasMetadata: boolean = false;
   metadata?: Buffer;
-  metadataSize: number;
-  segmentIndex: number;
-  totalSegments: number;
-  initiator: boolean;
+  metadataSize: number = 0;
+  segmentIndex: number = 1;
+  totalSegments: number = 1;
+  initiator: boolean = false;
   callback?: (resource: Resource) => void;
-  maxRetries: number;
-  maxAdvRetries: number;
-  retriesLeft: number;
-  timeoutFactor: number;
-  partTimeoutFactor: number;
-  senderGraceTime: number;
+  progressCallback?: (resource: Resource) => void;
+  maxRetries: number = Resource.MAX_RETRIES;
+  maxAdvRetries: number = Resource.MAX_ADV_RETRIES;
+  retriesLeft: number = Resource.MAX_RETRIES;
+  timeoutFactor: number = 3;
+  partTimeoutFactor: number = Resource.PART_TIMEOUT_FACTOR;
+  senderGraceTime: number = Resource.SENDER_GRACE_TIME;
   timeout: number;
   requestId?: Buffer;
   isResponse?: boolean;
@@ -129,41 +143,41 @@ export class Resource {
   compressedSize?: number;
   
   // Transfer state
-  parts?: any[];
+  parts: Array<OutgoingResourcePart | IncomingResourcePart> = [];
   totalParts?: number;
-  receivedCount: number;
-  outstandingParts: number;
-  sentParts: number;
-  window: number;
-  windowMax: number;
-  windowMin: number;
-  windowFlexibility: number;
+  receivedCount: number = 0;
+  outstandingParts: number = 0;
+  sentParts: number = 0;
+  window: number = Resource.WINDOW;
+  windowMax: number = Resource.WINDOW_MAX_SLOW;
+  windowMin: number = Resource.WINDOW_MIN;
+  windowFlexibility: number = Resource.WINDOW_FLEXIBILITY;
   lastActivity: number;
   startedTransferring?: number;
   
   // Timing and rate tracking
   rtt?: number;
-  rttRxdBytes: number;
-  reqSent: number;
+  rttRxdBytes: number = 0;
+  reqSent: number = 0;
   reqResp?: number;
-  reqSentBytes: number;
-  reqRespRttRate: number;
-  rttRxdBytesAtPartReq: number;
-  reqDataRttRate: number;
+  reqSentBytes: number = 0;
+  reqRespRttRate: number = 0;
+  rttRxdBytesAtPartReq: number = 0;
+  reqDataRttRate: number = 0;
   eifr?: number;
   previousEifr?: number;
-  fastRateRounds: number;
-  verySlowRateRounds: number;
+  fastRateRounds: number = 0;
+  verySlowRateRounds: number = 0;
   
   // Hashmap state
   hashmap?: Buffer[];
   hashmapRaw?: Buffer;
-  hashmapHeight: number;
-  waitingForHmu: boolean;
-  hmuRetryOk: boolean;
-  receivingPart: boolean;
-  consecutiveCompletedHeight: number;
-  receiverMinConsecutiveHeight: number;
+  hashmapHeight: number = 0;
+  waitingForHmu: boolean = false;
+  hmuRetryOk: boolean = false;
+  receivingPart: boolean = false;
+  consecutiveCompletedHeight: number = -1;
+  receiverMinConsecutiveHeight: number = 0;
   
   // File handling
   storagepath?: string;
@@ -176,15 +190,15 @@ export class Resource {
   expectedProof?: Buffer;
   
   // Synchronization
-  assemblyLock: boolean;
-  receiveLock: boolean;
-  watchdogLock: boolean;
-  preparingNextSegment: boolean;
+  assemblyLock: boolean = false;
+  receiveLock: boolean = false;
+  watchdogLock: boolean = false;
+  preparingNextSegment: boolean = false;
   nextSegment?: Resource;
-  private __watchdog_job_id: number;
+  private __watchdog_job_id: number = 0;
   
   // Request tracking
-  reqHashlist: Buffer[];
+  reqHashlist: Buffer[] = [];
   
   // Advertisement
   advertisementPacket?: any;
@@ -193,19 +207,19 @@ export class Resource {
   flags?: number;
   
   // Progress tracking
-  processedParts: number;
-  progressTotalParts: number;
+  processedParts: number = 0;
+  progressTotalParts: number = 0;
 
   static reject(advertisementPacket: any): void {
     try {
       const adv = ResourceAdvertisement.unpack(advertisementPacket.plaintext);
       const resourceHash = adv.h!;
       const rejectPacket = new Packet(advertisementPacket.link, resourceHash, PacketType.DATA, PacketContext.RESOURCE_RCL);
-      rejectPacket.send().catch(e => {
-        console.error(`Error while sending resource reject packet: ${e}`);
+      rejectPacket.send().catch((e: Error) => {
+        rnsLog(`Error while sending resource reject packet: ${e.message}`, LogLevel.ERROR);
       });
     } catch (e) {
-      console.error(`An error occurred while rejecting advertised resource: ${e}`);
+      rnsLog(`An error occurred while rejecting advertised resource: ${(e as Error).message}`, LogLevel.ERROR);
     }
   }
 
@@ -244,7 +258,6 @@ export class Resource {
       resource.windowMax = Resource.WINDOW_MAX_SLOW;
       resource.windowMin = Resource.WINDOW_MIN;
       resource.windowFlexibility = Resource.WINDOW_FLEXIBILITY;
-      resource.lastActivity = Date.now() / 1000;
       resource.startedTransferring = resource.lastActivity;
       
       // Set storage paths (adjust for your file system)
@@ -269,21 +282,21 @@ export class Resource {
       resource.receivingPart = false;
       resource.consecutiveCompletedHeight = -1;
       
-      const previous_window = resource.link.get_last_resource_window?.();
-      const previous_eifr = resource.link.get_last_resource_eifr?.();
+      const previous_window = resource.link?.getLastResourceWindow?.();
+      const previous_eifr = resource.link?.getLastResourceEifr?.();
       if (previous_window) resource.window = previous_window;
       if (previous_eifr) resource.previousEifr = previous_eifr;
       
-      if (!resource.link.has_incoming_resource(resource)) {
-        resource.link.register_incoming_resource(resource);
+      if (!resource.link?.hasIncomingResource(resource)) {
+        resource.link?.registerIncomingResource(resource);
         
         console.log(`Accepting resource advertisement for ${resource.hash?.toString('hex')}. Transfer size is ${resource.size} in ${resource.totalParts} parts.`);
         
-        if (resource.link.callbacks?.resource_started) {
+        if (resource.link?.callbacks?.resourceStarted) {
           try {
-            resource.link.callbacks.resource_started(resource);
+            resource.link.callbacks.resourceStarted(resource);
           } catch (e) {
-            console.error(`Error while executing resource started callback: ${e}`);
+            rnsLog(`Error while executing resource started callback: ${(e as Error).message}`, LogLevel.ERROR);
           }
         }
         
@@ -305,11 +318,13 @@ export class Resource {
     link?: any,
     options: {
       metadata?: any;
+      advertise?: boolean;
       autoCompress?: boolean | number;
       callback?: (resource: Resource) => void;
       progressCallback?: (resource: Resource) => void;
       timeout?: number;
       segmentIndex?: number;
+      originalHash?: Buffer;
       requestId?: Buffer;
       isResponse?: boolean;
       sentMetadataSize?: number;
@@ -317,85 +332,62 @@ export class Resource {
   ) {
     const {
       metadata = null,
-      autoCompress: auto_compress = true,
+      advertise = true,
+      autoCompress = true,
       callback,
       progressCallback,
       timeout,
-      segmentIndex: segment_index = 1,
-      requestId: request_id,
-      isResponse: is_response = false,
-      sentMetadataSize: sent_metadata_size = 0
+      segmentIndex = 1,
+      originalHash,
+      requestId = undefined,
+      isResponse = false,
+      sentMetadataSize = 0
     } = options;
+
+    let dataSize: number | undefined = undefined;
+    let resourceData: Buffer | undefined = undefined;
+
+    // Handle data size calculation and file/buffer processing
+    if (data !== undefined && data !== null) {
+      if (Buffer.isBuffer(data)) {
+        dataSize = data.length;
+      } else if (typeof (data as any).read === 'function') {
+        // File stream - get size from fs.stat
+        const stats = fs.statSync((data as any).path);
+        dataSize = stats.size;
+      }
+    }
 
     this.status = ResourceStatus.NONE;
     this.link = link;
-    this.assemblyLock = false;
-    this.preparingNextSegment = false;
-    this.metadataSize = sent_metadata_size;
-    this.hasMetadata = false;
-    this.encrypted = false;
-    this.compressed = false;
-    this.split = false;
-    this.segmentIndex = segment_index;
-    this.totalSegments = 1;
-    this.initiator = false;
+    this.lastActivity = Date.now() / 1000;
+    this.metadataSize = sentMetadataSize;
+    this.segmentIndex = segmentIndex;
     this.callback = callback;
     if (progressCallback) {
       this.setProgressCallback(progressCallback);
     }
-    this.receivedCount = 0;
-    this.outstandingParts = 0;
-    this.sentParts = 0;
-    this.window = Resource.WINDOW;
-    this.windowMax = Resource.WINDOW_MAX_SLOW;
-    this.windowMin = Resource.WINDOW_MIN;
-    this.windowFlexibility = Resource.WINDOW_FLEXIBILITY;
-    this.lastActivity = Date.now() / 1000;
-    this.rttRxdBytes = 0;
-    this.reqSent = 0;
-    this.reqSentBytes = 0;
-    this.reqRespRttRate = 0;
-    this.rttRxdBytesAtPartReq = 0;
-    this.reqDataRttRate = 0;
-    this.fastRateRounds = 0;
-    this.verySlowRateRounds = 0;
-    this.requestId = request_id;
-    this.isResponse = is_response;
-    this.hashmapHeight = 0;
-    this.waitingForHmu = false;
-    this.receivingPart = false;
-    this.consecutiveCompletedHeight = -1;
-    this.receiveLock = false;
-    this.watchdogLock = false;
-    this.__watchdog_job_id = 0;
-    this.receiverMinConsecutiveHeight = 0;
-    this.reqHashlist = [];
-    this.hmuRetryOk = false;
-    this.processedParts = 0;
-    this.progressTotalParts = 0;
+    this.requestId = requestId;
+    this.isResponse = isResponse;
 
     this.sdu = this.link?.mtu ? this.link.mtu - 100 : Resource.SDU;
-    this.maxRetries = Resource.MAX_RETRIES;
-    this.maxAdvRetries = Resource.MAX_ADV_RETRIES;
     this.retriesLeft = this.maxRetries;
-    this.timeoutFactor = this.link?.traffic_timeout_factor || 3;
-    this.partTimeoutFactor = Resource.PART_TIMEOUT_FACTOR;
-    this.senderGraceTime = Resource.SENDER_GRACE_TIME;
+    this.timeoutFactor = this.link?.trafficTimeoutFactor ?? 3;
 
-    if (typeof auto_compress === 'boolean') {
-      this.autoCompress = auto_compress;
+    if (typeof autoCompress === 'boolean') {
+      this.autoCompress = autoCompress;
       this.autoCompressLimit = Resource.AUTO_COMPRESS_MAX_SIZE;
-      this.autoCompressOption = auto_compress;
+      this.autoCompressOption = autoCompress;
     } else {
       this.autoCompress = true;
-      this.autoCompressLimit = auto_compress;
-      this.autoCompressOption = auto_compress;
+      this.autoCompressLimit = autoCompress;
+      this.autoCompressOption = autoCompress;
     }
 
     if (timeout !== undefined) {
       this.timeout = timeout;
     } else {
-      this.timeout = (this.link?.rtt || 1) * this.link?.traffic_timeout_factor || 3;
+      this.timeout = (this.link?.rtt ?? 1) * (this.link?.trafficTimeoutFactor ?? 3);
     }
 
     // Handle metadata
@@ -414,16 +406,201 @@ export class Resource {
       this.hasMetadata = true;
     } else {
       this.metadata = Buffer.alloc(0);
-      if (sent_metadata_size > 0) this.hasMetadata = true;
+      if (sentMetadataSize > 0) this.hasMetadata = true;
+    }
+
+    // Process data and determine if splitting is needed
+    if (data !== undefined && data !== null) {
+      // Check if we need to convert small buffer into temp file
+      if (Buffer.isBuffer(data) && this.metadataSize + data.length > Resource.MAX_EFFICIENT_SIZE) {
+        // For large buffers, we'd normally create a temp file
+        // For now, we'll just use the buffer directly
+        dataSize = data.length;
+      }
+
+      if (typeof (data as any).read === 'function') {
+        // File stream handling
+        if (dataSize === undefined) {
+          const stats = fs.statSync((data as any).path);
+          dataSize = stats.size;
+        }
+        this.totalSize = dataSize + this.metadataSize;
+
+        if (this.totalSize <= Resource.MAX_EFFICIENT_SIZE) {
+          this.totalSegments = 1;
+          this.segmentIndex = 1;
+          this.split = false;
+          // Read entire file
+          resourceData = fs.readFileSync((data as any).path);
+        } else {
+          // Multi-segment file transfer
+          this.totalSegments = Math.ceil((this.totalSize - 1) / Resource.MAX_EFFICIENT_SIZE) + 1;
+          this.segmentIndex = segmentIndex;
+          this.split = true;
+          const seekIndex = segmentIndex - 1;
+          const firstReadSize = Resource.MAX_EFFICIENT_SIZE - this.metadataSize;
+
+          let seekPosition: number;
+          let segmentReadSize: number;
+
+          if (segmentIndex === 1) {
+            seekPosition = 0;
+            segmentReadSize = firstReadSize;
+          } else {
+            seekPosition = firstReadSize + ((seekIndex - 1) * Resource.MAX_EFFICIENT_SIZE);
+            segmentReadSize = Resource.MAX_EFFICIENT_SIZE;
+          }
+
+          // Read segment from file
+          const fd = fs.openSync((data as any).path, 'r');
+          const buffer = Buffer.alloc(segmentReadSize);
+          fs.readSync(fd, buffer, 0, segmentReadSize, seekPosition);
+          fs.closeSync(fd);
+          resourceData = buffer;
+          this.inputFile = data as fs.ReadStream;
+        }
+      } else if (Buffer.isBuffer(data)) {
+        dataSize = data.length;
+        this.totalSize = dataSize + this.metadataSize;
+        resourceData = data;
+        this.totalSegments = 1;
+        this.segmentIndex = 1;
+        this.split = false;
+      }
+    }
+
+    // Prepend metadata if present
+    if (resourceData !== undefined) {
+      if (this.hasMetadata) {
+        data = Buffer.concat([this.metadata!, resourceData]);
+      } else {
+        data = resourceData;
+      }
     }
 
     // Initialize data if provided
-    if (data !== undefined && data !== null) {
+    if (data !== undefined && data !== null && Buffer.isBuffer(data)) {
       this.initiator = true;
-      this.data = data;
+      this.callback = callback;
+      this.uncompressedData = data;
 
-      // Implementation for handling data would go here
-      // This is a complex section involving compression, encryption, etc.
+      const compressionBegan = Date.now();
+      if (this.autoCompress && dataSize! <= this.autoCompressLimit) {
+        console.log('Compressing resource data...');
+        // TODO: Implement bz2 compression - for now using uncompressed
+        // this.compressedData = bz2.compress(this.uncompressedData);
+        this.compressedData = this.uncompressedData;
+        console.log(`Compression completed in ${((Date.now() - compressionBegan) / 1000).toFixed(3)} seconds`);
+      } else {
+        this.compressedData = this.uncompressedData;
+      }
+
+      this.uncompressedSize = this.uncompressedData.length;
+      this.compressedSize = this.compressedData.length;
+
+      if (this.compressedSize < this.uncompressedSize && autoCompress) {
+        const savedBytes = this.uncompressedSize - this.compressedSize;
+        console.log(`Compression saved ${savedBytes} bytes, sending compressed`);
+
+        this.data = Buffer.concat([
+          Buffer.alloc(0), // Will be replaced with random hash from Identity
+          this.compressedData
+        ]);
+        // TODO: Get random hash from Identity.get_random_hash()
+        const randomHash = Buffer.alloc(Resource.RANDOM_HASH_SIZE);
+        this.data = Buffer.concat([randomHash, this.compressedData]);
+
+        this.compressed = true;
+      } else {
+        // TODO: Get random hash from Identity.get_random_hash()
+        const randomHash = Buffer.alloc(Resource.RANDOM_HASH_SIZE);
+        this.data = Buffer.concat([randomHash, this.uncompressedData]);
+
+        this.compressed = false;
+        this.compressedData = undefined;
+        if (this.autoCompress && dataSize! <= this.autoCompressLimit) {
+          console.log('Compression did not decrease size, sending uncompressed');
+        }
+      }
+
+      this.compressedData = undefined;
+      this.uncompressedData = undefined;
+
+      // Resources handle encryption directly to make optimal use of packet MTU
+      // on an entire encrypted stream. The Resource instance will use its
+      // underlying link directly to encrypt.
+      if (!this.link) {
+        throw new Error('Cannot encrypt resource data: link is undefined');
+      }
+      const encryptedData = this.link.encrypt(data as Buffer);
+      this.encrypted = true;
+
+      this.size = encryptedData.length;
+      this.sentParts = 0;
+      const hashmapEntries = Math.ceil(this.size! / this.sdu);
+      this.totalParts = hashmapEntries;
+
+      let hashmapOk = false;
+      let hashmapBytes = Buffer.alloc(0);
+      
+      while (!hashmapOk) {
+        const hashmapComputationBegan = Date.now();
+        console.log(`Starting resource hashmap computation with ${hashmapEntries} entries...`);
+        this.randomHash = Identity.getRandomHash().subarray(0, Resource.RANDOM_HASH_SIZE);
+        // TODO: Get full_hash from Identity.full_hash()
+        this.hash = Identity.fullHash(Buffer.concat([data, this.randomHash]));
+        this.expectedProof = Buffer.from(this.hash);
+        this.truncatedHash = this.hash.subarray(0, TRUNCATED_HASH_BYTES);
+
+        if (originalHash === undefined) {
+          this.originalHash = this.hash;
+        } else {
+          this.originalHash = originalHash;
+        }
+
+        this.parts = [];
+        hashmapBytes = Buffer.alloc(0);
+        const collisionGuardList: Buffer[] = [];
+
+        for (let i = 0; i < hashmapEntries; i++) {
+          const partData = encryptedData.subarray(i * this.sdu, (i + 1) * this.sdu);
+          const mapHash = this.getMapHash(partData);
+
+          if (collisionGuardList.some(h => h.equals(mapHash))) {
+            console.log('Found hash collision in resource map, remapping...');
+            hashmapOk = false;
+            break;
+          } else {
+            hashmapOk = true;
+            collisionGuardList.push(mapHash);
+            if (collisionGuardList.length > ResourceAdvertisement.COLLISION_GUARD_SIZE) {
+              collisionGuardList.shift();
+            }
+
+            const part = new Packet(link, partData, undefined, PacketContext.RESOURCE);
+            part.pack();
+            (part as any).mapHash = mapHash;
+
+            hashmapBytes = Buffer.concat([hashmapBytes, mapHash]);
+            this.parts.push(part as OutgoingResourcePart);
+          }
+        }
+
+        console.log(`Hashmap computation concluded in ${((Date.now() - hashmapComputationBegan) / 1000).toFixed(3)} seconds`);
+      }
+
+      // Convert hashmap bytes to array format for later use
+      this.hashmap = [];
+      for (let i = 0; i < hashmapBytes.length / Resource.MAPHASH_LEN; i++) {
+        this.hashmap.push(hashmapBytes.subarray(i * Resource.MAPHASH_LEN, (i + 1) * Resource.MAPHASH_LEN));
+      }
+
+      this.data = undefined;
+      if (advertise) {
+        this.advertise();
+      }
+    } else {
+      this.receiveLock = false;
     }
   }
 
@@ -460,7 +637,9 @@ export class Resource {
       }
       
       this.waitingForHmu = false;
-      this.requestNext();
+      this.requestNext().catch((e: Error) => {
+        rnsLog(`Error in requestNext: ${e.message}`, LogLevel.ERROR);
+      });
     }
   }
 
@@ -497,12 +676,12 @@ export class Resource {
     } else if (this.previousEifr !== undefined) {
       expectedInflightRate = this.previousEifr;
     } else {
-      const establishmentCost = this.link?.establishment_cost || 1000;
+      const establishmentCost = this.link?.establishmentCost ?? 1000;
       expectedInflightRate = (establishmentCost * 8) / rtt;
     }
     
     this.eifr = expectedInflightRate;
-    if (this.link) this.link.expected_rate = this.eifr;
+    if (this.link) this.link.expectedRate = this.eifr;
   }
 
   watchdogJob(): void {
@@ -537,11 +716,11 @@ export class Resource {
       this.status = ResourceStatus.COMPLETE;
       this.prove();
     } catch (e) {
-      console.error('Error while assembling received resource:', e);
+      rnsLog(`Error while assembling received resource: ${(e as Error).message}`, LogLevel.ERROR);
       this.status = ResourceStatus.CORRUPT;
     }
     
-    this.link?.resource_concluded(this);
+    this.link?.resourceConcluded(this);
   }
 
   prove(): void {
@@ -550,7 +729,7 @@ export class Resource {
     try {
       // Create and send proof packet
     } catch (e) {
-      console.error('Could not send proof packet, cancelling resource:', e);
+      rnsLog(`Could not send proof packet, cancelling resource: ${(e as Error).message}`, LogLevel.ERROR);
       this.cancel();
     }
   }
@@ -563,7 +742,7 @@ export class Resource {
       const proof = proof_data.subarray(hashLength);
       if (proof.equals(this.expectedProof!)) {
         this.status = ResourceStatus.COMPLETE;
-        this.link?.resource_concluded(this);
+        this.link?.resourceConcluded(this);
         
         if (this.segmentIndex === this.totalSegments) {
           this.callback?.(this);
@@ -575,24 +754,330 @@ export class Resource {
     }
   }
 
-  receivePart(_packet: any): void {
-    // Lock implementation
-    this.receivingPart = true;
-    this.lastActivity = Date.now() / 1000;
-    this.retriesLeft = this.maxRetries;
-    
-    // Process received part
-    // Implementation details would go here
-    
-    this.receivingPart = false;
+  async receivePart(packet: Packet): Promise<void> {
+    // Non-blocking wait for lock release
+    while (this.receiveLock) {
+      await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    this.receiveLock = true;
+
+    try {
+      this.receivingPart = true;
+      this.lastActivity = Date.now() / 1000;
+      this.retriesLeft = this.maxRetries;
+
+      if (this.reqResp === undefined) {
+        this.reqResp = this.lastActivity;
+        const rtt = this.reqResp - this.reqSent;
+        
+        this.partTimeoutFactor = Resource.PART_TIMEOUT_FACTOR_AFTER_RTT;
+        if (this.rtt === undefined) {
+          this.rtt = this.link?.rtt;
+          this.watchdogJob();
+        } else if (rtt < this.rtt) {
+          this.rtt = Math.max(this.rtt - this.rtt * 0.05, rtt);
+        } else if (rtt > this.rtt) {
+          this.rtt = Math.min(this.rtt + this.rtt * 0.05, rtt);
+        }
+
+        if (rtt > 0) {
+          const reqRespCost = (packet.raw?.length ?? 0) + this.reqSentBytes;
+          this.reqRespRttRate = reqRespCost / rtt;
+
+          if (this.reqRespRttRate > Resource.RATE_FAST && this.fastRateRounds < Resource.FAST_RATE_THRESHOLD) {
+            this.fastRateRounds += 1;
+
+            if (this.fastRateRounds === Resource.FAST_RATE_THRESHOLD) {
+              this.windowMax = Resource.WINDOW_MAX_FAST;
+            }
+          }
+        }
+      }
+
+      if (this.status !== ResourceStatus.FAILED) {
+        this.status = ResourceStatus.TRANSFERRING;
+        const partData = packet.data;
+        const partHash = this.getMapHash(partData);
+
+        const consecutiveIndex = this.consecutiveCompletedHeight >= 0 ? this.consecutiveCompletedHeight : 0;
+        let i = consecutiveIndex;
+        
+        for (const mapHash of this.hashmap!.slice(consecutiveIndex, consecutiveIndex + this.window)) {
+          if (mapHash && mapHash.equals(partHash)) {
+            if (this.parts[i] === null) {
+              // Insert data into parts list
+              this.parts[i] = partData;
+              this.rttRxdBytes += partData.length;
+              this.receivedCount += 1;
+              this.outstandingParts -= 1;
+
+              // Update consecutive completed pointer
+              if (i === this.consecutiveCompletedHeight + 1) {
+                this.consecutiveCompletedHeight = i;
+              }
+              
+              let cp = this.consecutiveCompletedHeight + 1;
+              while (cp < this.parts.length && this.parts[cp] !== null) {
+                this.consecutiveCompletedHeight = cp;
+                cp += 1;
+              }
+
+              if (this.progressCallback) {
+                try {
+                  this.progressCallback(this);
+                } catch (e) {
+                  rnsLog(`Error while executing progress callback from ${this}. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
+                }
+              }
+            }
+          }
+          i += 1;
+        }
+
+        this.receivingPart = false;
+
+        if (this.receivedCount === this.totalParts && !this.assemblyLock) {
+          this.assemblyLock = true;
+          this.assemble();
+        } else if (this.outstandingParts === 0) {
+          // Adjust window
+          if (this.window < this.windowMax) {
+            this.window += 1;
+            if ((this.window - this.windowMin) > (this.windowFlexibility - 1)) {
+              this.windowMin += 1;
+            }
+          }
+
+          if (this.reqSent !== 0) {
+            const rtt = Date.now() / 1000 - this.reqSent;
+            const reqTransferred = this.rttRxdBytes - this.rttRxdBytesAtPartReq;
+
+            if (rtt !== 0) {
+              this.reqDataRttRate = reqTransferred / rtt;
+              this.updateEifr();
+              this.rttRxdBytesAtPartReq = this.rttRxdBytes;
+
+              if (this.reqDataRttRate > Resource.RATE_FAST && this.fastRateRounds < Resource.FAST_RATE_THRESHOLD) {
+                this.fastRateRounds += 1;
+
+                if (this.fastRateRounds === Resource.FAST_RATE_THRESHOLD) {
+                  this.windowMax = Resource.WINDOW_MAX_FAST;
+                }
+              }
+
+              if (this.fastRateRounds === 0 && this.reqDataRttRate < Resource.RATE_VERY_SLOW && this.verySlowRateRounds < Resource.VERY_SLOW_RATE_THRESHOLD) {
+                this.verySlowRateRounds += 1;
+
+                if (this.verySlowRateRounds === Resource.VERY_SLOW_RATE_THRESHOLD) {
+                  this.windowMax = Resource.WINDOW_MAX_VERY_SLOW;
+                }
+              }
+            }
+          }
+
+          this.requestNext();
+        }
+      } else {
+        this.receivingPart = false;
+      }
+    } finally {
+      this.receiveLock = false;
+    }
   }
 
-  requestNext(): void {
+  // Called on incoming resource to send a request for more data
+  async requestNext(): Promise<void> {
+    // Wait for receiving_part to complete without blocking
     while (this.receivingPart) {
-      // Wait
+      await new Promise(resolve => setTimeout(resolve, 1));
     }
     
     if (this.status === ResourceStatus.FAILED) return;
+    
+    if (!this.waitingForHmu) {
+      this.outstandingParts = 0;
+      let hashmapExhausted = Resource.HASHMAP_IS_NOT_EXHAUSTED;
+      let requestedHashes = Buffer.alloc(0);
+      
+      let i = 0;
+      let pn = this.consecutiveCompletedHeight + 1;
+      const searchStart = pn;
+      const searchSize = this.window;
+      
+      for (const part of this.parts.slice(searchStart, searchStart + searchSize)) {
+        if (part === null) {
+          const partHash = this.hashmap![pn];
+          if (partHash !== null && partHash !== undefined) {
+            requestedHashes = Buffer.concat([requestedHashes, partHash]);
+            this.outstandingParts++;
+            i++;
+          } else {
+            hashmapExhausted = Resource.HASHMAP_IS_EXHAUSTED;
+          }
+        }
+        
+        pn++;
+        if (i >= this.window || hashmapExhausted === Resource.HASHMAP_IS_EXHAUSTED) {
+          break;
+        }
+      }
+      
+      let hmuPart = Buffer.from([hashmapExhausted]);
+      if (hashmapExhausted === Resource.HASHMAP_IS_EXHAUSTED) {
+        const lastMapHash = this.hashmap![this.hashmapHeight - 1] as Buffer;
+        hmuPart = Buffer.concat([hmuPart, lastMapHash]);
+        this.waitingForHmu = true;
+      }
+      
+      const requestData = Buffer.concat([hmuPart, this.hash!, requestedHashes]);
+      if (!this.link) {
+        throw new Error('Cannot send request: link is undefined');
+      }
+      const requestPacket = new Packet(this.link, requestData, undefined, PacketContext.RESOURCE_REQ);
+      
+      try {
+        await requestPacket.send();
+        this.lastActivity = Date.now() / 1000;
+        this.reqSent = this.lastActivity;
+        this.reqSentBytes = requestPacket.raw?.length ?? 0;
+        this.reqResp = undefined;
+      } catch (e) {
+        rnsLog(`Could not send resource request packet, cancelling resource: ${(e as Error).message}`, LogLevel.ERROR);
+        this.cancel();
+      }
+    }
+  }
+
+  // Called on outgoing resource to make it send more data
+  request(requestData: Buffer): void {
+    if (this.status === ResourceStatus.FAILED) return;
+
+    const rtt = Date.now() / 1000 - (this.advSent ?? 0);
+    if (this.rtt === undefined) {
+      this.rtt = rtt;
+    }
+
+    if (this.status !== ResourceStatus.TRANSFERRING) {
+      this.status = ResourceStatus.TRANSFERRING;
+      this.watchdogJob();
+    }
+
+    this.retriesLeft = this.maxRetries;
+
+    const wantsMoreHashmap = requestData[0] === Resource.HASHMAP_IS_EXHAUSTED;
+    const pad = wantsMoreHashmap ? 1 + Resource.MAPHASH_LEN : 1;
+
+    const hashLength = 32; // Identity.HASHLENGTH / 8
+    const requestedHashes = requestData.subarray(pad + hashLength);
+
+    // Define the search scope
+    const searchStart = this.receiverMinConsecutiveHeight;
+    const searchEnd = this.receiverMinConsecutiveHeight + ResourceAdvertisement.COLLISION_GUARD_SIZE;
+
+    const mapHashes: Buffer[] = [];
+    for (let i = 0; i < requestedHashes.length / Resource.MAPHASH_LEN; i++) {
+      const mapHash = requestedHashes.subarray(
+        i * Resource.MAPHASH_LEN,
+        (i + 1) * Resource.MAPHASH_LEN
+      );
+      mapHashes.push(mapHash);
+    }
+
+    const searchScope = this.parts.slice(searchStart, searchEnd) as OutgoingResourcePart[];
+    const requestedParts = searchScope.filter((part: OutgoingResourcePart) => 
+      mapHashes.some(hash => hash.equals(part.mapHash))
+    );
+
+    for (const part of requestedParts) {
+      try {
+        if (!part.sent) {
+          part.send();
+          this.sentParts++;
+        } else {
+          part.resend();
+        }
+
+        this.lastActivity = Date.now() / 1000;
+        this.lastPartSent = this.lastActivity;
+
+      } catch (e) {
+        rnsLog(`Resource could not send parts, cancelling transfer! ${(e as Error).message}`, LogLevel.ERROR);
+        this.cancel();
+        return;
+      }
+    }
+
+    if (wantsMoreHashmap) {
+      const lastMapHash = requestData.subarray(1, Resource.MAPHASH_LEN + 1);
+
+      let partIndex = this.receiverMinConsecutiveHeight;
+      const hmSearchStart = partIndex;
+      const hmSearchEnd = this.receiverMinConsecutiveHeight + ResourceAdvertisement.COLLISION_GUARD_SIZE;
+      
+      for (const part of this.parts.slice(hmSearchStart, hmSearchEnd) as OutgoingResourcePart[]) {
+        partIndex++;
+        if (part.mapHash.equals(lastMapHash)) {
+          break;
+        }
+      }
+
+      this.receiverMinConsecutiveHeight = Math.max(partIndex - 1 - Resource.WINDOW_MAX, 0);
+
+      if (partIndex % ResourceAdvertisement.HASHMAP_MAX_LEN !== 0) {
+        rnsLog('Resource sequencing error, cancelling transfer!', LogLevel.ERROR);
+        this.cancel();
+        return;
+      } else {
+        const segment = Math.floor(partIndex / ResourceAdvertisement.HASHMAP_MAX_LEN);
+
+        const hashmapStart = segment * ResourceAdvertisement.HASHMAP_MAX_LEN;
+        const hashmapEnd = Math.min((segment + 1) * ResourceAdvertisement.HASHMAP_MAX_LEN, this.parts.length);
+
+        let hashmap = Buffer.alloc(0);
+        for (let i = hashmapStart; i < hashmapEnd; i++) {
+          hashmap = Buffer.concat([
+            hashmap,
+            this.hashmap![i * Resource.MAPHASH_LEN] !== undefined 
+              ? this.hashmap![i * Resource.MAPHASH_LEN] as Buffer
+              : Buffer.alloc(Resource.MAPHASH_LEN)
+          ]);
+        }
+
+        const hmu = Buffer.concat([
+          this.hash!,
+          Buffer.from(msgpack.encode([segment, hashmap]))
+        ]);
+        if (!this.link) {
+          throw new Error('Cannot send HMU packet: link is undefined');
+        }
+        const hmuPacket = new Packet(this.link, hmu, undefined, PacketContext.RESOURCE_HMU);
+
+        try {
+          hmuPacket.send().catch((e: Error) => {
+            rnsLog(`Could not send resource HMU packet, cancelling resource: ${e.message}`, LogLevel.ERROR);
+            this.cancel();
+          });
+          this.lastActivity = Date.now() / 1000;
+        } catch (e) {
+          rnsLog(`Could not send resource HMU packet, cancelling resource: ${(e as Error).message}`, LogLevel.ERROR);
+          this.cancel();
+          return;
+        }
+      }
+    }
+
+    if (this.sentParts === this.parts.length) {
+      this.status = ResourceStatus.AWAITING_PROOF;
+      this.retriesLeft = 3;
+    }
+
+    if (this.progressCallback) {
+      try {
+        this.progressCallback(this);
+      } catch (e) {
+        rnsLog(`Error while executing progress callback from ${this}. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
+      }
+    }
   }
 
   cancel(): void {
@@ -600,21 +1085,46 @@ export class Resource {
       this.status = ResourceStatus.FAILED;
       
       if (this.initiator) {
-        this.link?.cancel_outgoing_resource(this);
+        if (this.link && (this.link as any).status === LinkState.ACTIVE) {
+          try {
+            const cancelPacket = new Packet(this.link, this.hash!, undefined, PacketContext.RESOURCE_ICL);
+            cancelPacket.send().catch((e: Error) => {
+              rnsLog(`Could not send resource cancel packet, the contained exception was: ${e.message}`, LogLevel.ERROR);
+            });
+          } catch (e) {
+            rnsLog(`Could not send resource cancel packet, the contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
+          }
+        }
+        this.link?.cancelOutgoingResource(this);
       } else {
-        this.link?.cancel_incoming_resource(this);
+        this.link?.cancelIncomingResource(this);
       }
       
-      this.callback?.(this);
+      if (this.callback) {
+        try {
+          this.link?.resourceConcluded(this);
+          this.callback(this);
+        } catch (e) {
+          rnsLog(`Error while executing callbacks on resource cancel from ${this}. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
+        }
+      }
     }
   }
 
   _rejected(): void {
-    if (this.status < ResourceStatus.COMPLETE && this.initiator) {
-      this.status = ResourceStatus.REJECTED;
-      this.link?.cancel_outgoing_resource(this);
-      this.link?.resource_concluded(this);
-      this.callback?.(this);
+    if (this.status < ResourceStatus.COMPLETE) {
+      if (this.initiator) {
+        this.status = ResourceStatus.REJECTED;
+        this.link?.cancelOutgoingResource(this);
+        if (this.callback) {
+          try {
+            this.link?.resourceConcluded(this);
+            this.callback(this);
+          } catch (e) {
+            rnsLog(`Error while executing callbacks on resource reject from ${this}. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
+          }
+        }
+      }
     }
   }
 
@@ -623,7 +1133,7 @@ export class Resource {
   }
 
   setProgressCallback(callback: (resource: Resource) => void): void {
-    this.callback = callback;
+    this.progressCallback = callback;
   }
 
   getProgress(): number {
@@ -631,7 +1141,52 @@ export class Resource {
       return 1.0;
     }
     
-    // Calculate progress based on parts sent/received
+    if (this.initiator) {
+      if (!this.split) {
+        this.processedParts = this.sentParts;
+        this.progressTotalParts = this.totalParts ?? 0;
+      } else {
+        const processedSegments = this.segmentIndex - 1;
+        
+        const currentSegmentParts = this.totalParts || 0;
+        const maxPartsPerSegment = Math.ceil(Resource.MAX_EFFICIENT_SIZE / this.sdu);
+        
+        const previouslyProcessedParts = processedSegments * maxPartsPerSegment;
+        
+        let currentSegmentFactor: number;
+        if (currentSegmentParts < maxPartsPerSegment) {
+          currentSegmentFactor = maxPartsPerSegment / currentSegmentParts;
+        } else {
+          currentSegmentFactor = 1;
+        }
+        
+        this.processedParts = previouslyProcessedParts + this.sentParts * currentSegmentFactor;
+        this.progressTotalParts = this.totalSegments * maxPartsPerSegment;
+      }
+    } else {
+      if (!this.split) {
+        this.processedParts = this.receivedCount;
+        this.progressTotalParts = this.totalParts ?? 0;
+      } else {
+        const processedSegments = this.segmentIndex - 1;
+        
+        const currentSegmentParts = this.totalParts ?? 0;
+        const maxPartsPerSegment = Math.ceil(Resource.MAX_EFFICIENT_SIZE / this.sdu);
+        
+        const previouslyProcessedParts = processedSegments * maxPartsPerSegment;
+        
+        let currentSegmentFactor: number;
+        if (currentSegmentParts < maxPartsPerSegment) {
+          currentSegmentFactor = maxPartsPerSegment / currentSegmentParts;
+        } else {
+          currentSegmentFactor = 1;
+        }
+        
+        this.processedParts = previouslyProcessedParts + this.receivedCount * currentSegmentFactor;
+        this.progressTotalParts = this.totalSegments * maxPartsPerSegment;
+      }
+    }
+    
     const progress = Math.min(1.0, this.processedParts / this.progressTotalParts);
     return progress;
   }
@@ -640,21 +1195,20 @@ export class Resource {
     if (this.status === ResourceStatus.COMPLETE && this.segmentIndex === this.totalSegments) {
       return 1.0;
     }
-    
     const processedParts = this.initiator ? this.sentParts : this.receivedCount;
     return Math.min(1.0, processedParts / (this.totalParts || 1));
   }
 
   getTransferSize(): number {
-    return this.size || 0;
+    return this.size ?? 0;
   }
 
   getDataSize(): number {
-    return this.totalSize || 0;
+    return this.totalSize ?? 0;
   }
 
   getParts(): number {
-    return this.totalParts || 0;
+    return this.totalParts ?? 0;
   }
 
   getSegments(): number {
@@ -670,8 +1224,8 @@ export class Resource {
   }
 
   toString(): string {
-    const hashStr = this.hash?.toString('hex').substring(0, 8) || '';
-    const linkStr = this.link?.link_id?.toString('hex').substring(0, 8) || '';
+    const hashStr = this.hash?.toString('hex') ?? '';
+    const linkStr = this.link?.linkId?.toString('hex') ?? '';
     return `<${hashStr}/${linkStr}>`;
   }
 
@@ -729,11 +1283,43 @@ export class ResourceAdvertisement {
     return adv.d;
   }
 
+  getTransferSize(): number | undefined {
+    return this.t;
+  }
+
+  getDataSize(): number | undefined {
+    return this.d;
+  }
+
+  getParts(): number | undefined {
+    return this.n;
+  }
+
+  getSegments(): number | undefined {
+    return this.l;
+  }
+
+  getHash(): Buffer | undefined {
+    return this.h;
+  }
+
+  isCompressed(): boolean {
+    return this.c ?? false;
+  }
+
+  hasMetadata(): boolean {
+    return this.x ?? false;
+  }
+
+  getLink(): any {
+    return this.link;
+  }
+
   constructor(resource?: Resource, _request_id?: Buffer, _is_response: boolean = false) {
     if (resource) {
       this.t = resource.size;
       this.d = resource.totalSize;
-      this.n = resource.parts?.length ?? 0  ;
+      this.n = resource.parts.length;
       this.h = resource.hash;
       this.r = resource.randomHash;
       this.o = resource.originalHash;
@@ -769,12 +1355,12 @@ export class ResourceAdvertisement {
 
   pack(segment: number = 0): Buffer {
     const hashmap_start = segment * ResourceAdvertisement.HASHMAP_MAX_LEN;
-    const hashmap_end = Math.min((segment + 1) * ResourceAdvertisement.HASHMAP_MAX_LEN, this.n || 0);
+    const hashmap_end = Math.min((segment + 1) * ResourceAdvertisement.HASHMAP_MAX_LEN, this.n ?? 0);
     
     const hashmap = this.m?.subarray(
       hashmap_start * Resource.MAPHASH_LEN,
       hashmap_end * Resource.MAPHASH_LEN
-    ) || Buffer.alloc(0);
+    ) ?? Buffer.alloc(0);
 
     const dictionary = {
       t: this.t,

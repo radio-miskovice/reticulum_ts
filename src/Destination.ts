@@ -401,17 +401,9 @@ export class Destination {
       this.pathResponses.set(tagStr, [Date.now() / 1000, announceData]);
     }
 
-    const announceContext = pathResponse ? PacketContext.PATH_RESPONSE : PacketContext.NONE;
     const contextFlag = ratchet.length > 0 ? ContextFlag.SET : ContextFlag.UNSET;
-
-    const announcePacket = new Packet(
-      this,
-      announceData,
-      PacketType.ANNOUNCE,
-      announceContext,
-      attachedInterface,
-      contextFlag
-    );
+    const announcePacket = Packet.createAnnouncePacket(
+      this, announceData, pathResponse, attachedInterface, contextFlag);
 
     if (send) {
       announcePacket.send().catch(e => {
