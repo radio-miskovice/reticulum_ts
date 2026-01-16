@@ -4,7 +4,7 @@ import { LogLevel, rnsLog } from './RNS';
 import { Token } from './Cryptography';
 import { Identity } from './Identity';
 import { Transport } from './Transport';
-import { Packet, PacketType, PacketContext, ContextFlag } from './Packet';
+import { Packet, PacketType, ContextFlag } from './Packet';
 import { Link } from './Link';
 import * as msgpack from '@msgpack/msgpack';
 

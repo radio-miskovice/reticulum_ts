@@ -746,10 +746,10 @@ export class Transport {
 
   static sharedConnectionDisappeared(): void {
     for (const link of Transport.activeLinks) {
-      link.teardown();
+      link.teardownLink();
     }
     for (const link of Transport.pendingLinks) {
-      link.teardown();
+      link.teardownLink();
     }
 
     Transport.announceTable = new Map();

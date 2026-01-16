@@ -1,19 +1,21 @@
 import * as crypto from "crypto";
 import { EventEmitter } from "events";
+import * as msgpack from "@msgpack/msgpack";
 import { Identity } from "./Identity";
 import {
   Destination,
   DestinationType,
   RequestAllow,
   Direction,
+  Prove,
 } from "./Destination";
 import { Packet, PacketType, PacketContext, PacketReceipt, PacketReceiptStatus } from "./Packet";
 import { Resource, ResourceAdvertisement, ResourceStatus } from "./Resource";
 import { Transport } from "./Transport";
 import { Reticulum } from "./Reticulum";
 import { Channel, LinkChannelOutlet } from "./Channel";
-import { Token, exportPublicBytes } from "./Cryptography";
-import { rnsLog, LogLevel } from "./RNS";
+import { Token, exportPublicBytes, publicKeyFromBytes } from "./Cryptography";
+import { rnsLog, LogLevel, prettyHexrep } from "./RNS";
 import { MTU } from "./Constants";
 import { Interface } from "./interfaces/Interface";
 
@@ -79,6 +81,14 @@ enum Mode {
   PQ_RESERVED_4 = 0x07,
 }
 
+/**
+ * Keepalive packet data enumeration
+ */
+enum Keepalive {
+  REQUEST = 0xff,
+  RESPONSE = 0xfe,
+}
+
 // Placeholder imports - these would need to be implemented
 
 interface LinkCallbacks {
@@ -99,7 +109,11 @@ interface RequestReceiptCallbacks {
 
 export class Link extends EventEmitter {
   // Constants
-  static readonly RESOURCE_STRATEGIES = [ResourceAccept.NONE, ResourceAccept.APP, ResourceAccept.ALL];
+  static readonly RESOURCE_STRATEGIES = [
+    ResourceAccept.NONE,
+    ResourceAccept.APP,
+    ResourceAccept.ALL,
+  ];
   static readonly CURVE = Identity.CURVE;
   static readonly ECPUBSIZE = 64;
   static readonly KEYSIZE = 32;
@@ -136,69 +150,69 @@ export class Link extends EventEmitter {
   static readonly MODE_BYTEMASK = 0xe0;
 
   // Instance properties
-  mode: number;
-  rtt?: number;
-  mtu: number;
-  mdu: number = 0;
-  establishmentCost = 0;
-  establishmentRate?: number;
-  expectedRate?: number;
-  callbacks: LinkCallbacks = {};
-  resourceStrategy = ResourceAccept.NONE;
-  lastResourceWindow?: number;
-  lastResourceEifr?: number;
-  outgoingResources: Resource[] = [];
-  incomingResources: Resource[] = [];
-  pendingRequests: RequestReceipt[] = [];
-  lastInbound = 0;
-  lastOutbound = 0;
-  lastKeepalive = 0;
-  lastProof = 0;
-  lastData = 0;
-  tx = 0;
-  rx = 0;
-  txbytes = 0;
-  rxbytes = 0;
-  rssi?: number;
-  snr?: number;
-  q?: number;
-  trafficTimeoutFactor = Link.TRAFFIC_TIMEOUT_FACTOR;
-  keepaliveTimeoutFactor = Link.KEEPALIVE_TIMEOUT_FACTOR;
-  keepalive = Link.KEEPALIVE;
-  staleTime = Link.STALE_TIME;
-  watchdogLock = false;
-  status: LinkState = LinkState.PENDING;
-  activatedAt?: number;
-  type: DestinationType = DestinationType.LINK;
-  owner?: Destination;
-  destination?: Destination;
-  expectedHops?: number;
-  attachedInterface?: Interface;
-  linkId!: Buffer;
-  hash!: Buffer;
-  initiator: boolean;
-  prv?: crypto.KeyObject;
-  sigPrv?: crypto.KeyObject;
-  pub?: crypto.KeyObject;
-  pubBytes?: Buffer;
-  sigPub?: crypto.KeyObject;
-  sigPubBytes?: Buffer;
-  peerPub?: crypto.KeyObject;
-  peerPubBytes?: Buffer;
-  peerSigPub?: crypto.KeyObject;
-  peerSigPubBytes?: Buffer;
-  token?: Token;
-  sharedKey?: Buffer;
-  derivedKey?: Buffer;
-  establishmentTimeout!: number;
-  requestTime!: number;
-  packet?: Packet;
-  requestData?: Buffer;
-  teardownReason?: number;
-  private __remoteIdentity?: Identity;
-  private __trackPhyStats = false;
-  private _channel?: Channel;
-  private watchdogTimer?: NodeJS.Timeout;
+  mode: number; // Encryption mode used by the link
+  rtt?: number; // Round-trip time in seconds
+  mtu: number; // Maximum transmission unit in bytes
+  mdu: number = 0; // Maximum data unit in bytes
+  establishmentCost = 0; // Resource cost to establish the link
+  establishmentRate?: number; // Rate at which link was established (bits/second)
+  expectedRate?: number; // Expected data rate (bits/second)
+  callbacks: LinkCallbacks = {}; // Callback functions for link events
+  resourceStrategy = ResourceAccept.NONE; // Strategy for accepting resources
+  lastResourceWindow?: number; // Byte count of last completed resource
+  lastResourceEifr?: number; // Effective isotropic frequency response of last resource
+  outgoingResources: Resource[] = []; // Array of outgoing resource transfers
+  incomingResources: Resource[] = []; // Array of incoming resource transfers
+  pendingRequests: RequestReceipt[] = []; // Array of pending requests awaiting responses
+  lastInbound = 0; // Timestamp of last inbound packet (seconds)
+  lastOutbound = 0; // Timestamp of last outbound packet (seconds)
+  lastKeepalive = 0; // Timestamp of last keepalive (seconds)
+  lastProof = 0; // Timestamp of last proof (seconds)
+  lastData = 0; // Timestamp of last data transmission (seconds)
+  tx = 0; // Number of transmitted packets
+  rx = 0; // Number of received packets
+  txbytes = 0; // Total bytes transmitted
+  rxbytes = 0; // Total bytes received
+  rssi?: number; // Received signal strength indicator (dBm)
+  snr?: number; // Signal-to-noise ratio (dB)
+  q?: number; // Link quality (0.0 to 1.0)
+  trafficTimeoutFactor = Link.TRAFFIC_TIMEOUT_FACTOR; // Multiplier for traffic timeout calculation
+  keepaliveTimeoutFactor = Link.KEEPALIVE_TIMEOUT_FACTOR; // Multiplier for keepalive timeout
+  keepalive = Link.KEEPALIVE; // Keepalive interval (seconds)
+  staleTime = Link.STALE_TIME; // Time before link considered stale (seconds)
+  watchdogLock = false; // Lock for watchdog timer operation
+  status: LinkState = LinkState.PENDING; // Current link state
+  activatedAt?: number; // Timestamp when link was activated (seconds)
+  type: DestinationType = DestinationType.LINK; // Type of this destination
+  owner?: Destination; // Owner destination for incoming links
+  destination?: Destination; // Destination this link connects to
+  expectedHops?: number; // Expected number of hops to destination
+  attachedInterface?: Interface; // Interface through which link communicates
+  linkId!: Buffer; // Unique link identifier (32 bytes)
+  hash!: Buffer; // Hash of link (32 bytes)
+  initiator: boolean; // Whether this side initiated the link
+  prv?: crypto.KeyObject; // X25519 private key for ECDH
+  sigPrv?: crypto.KeyObject; // Ed25519 private signing key
+  pub?: crypto.KeyObject; // X25519 public key
+  pubBytes?: Buffer; // X25519 public key bytes (32 bytes)
+  sigPub?: crypto.KeyObject; // Ed25519 public signing key
+  sigPubBytes?: Buffer; // Ed25519 public key bytes (32 bytes)
+  peerPub?: crypto.KeyObject; // Peer's X25519 public key
+  peerPubBytes?: Buffer; // Peer's X25519 public key bytes (32 bytes)
+  peerSigPub?: crypto.KeyObject; // Peer's Ed25519 public signing key
+  peerSigPubBytes?: Buffer; // Peer's Ed25519 public key bytes (32 bytes)
+  token?: Token; // Shared token for key derivation
+  sharedKey?: Buffer; // Shared key from key agreement (32 bytes)
+  derivedKey?: Buffer; // Derived key for encryption
+  establishmentTimeout!: number; // Timeout for link establishment (seconds)
+  requestTime!: number; // Timestamp of link request (seconds)
+  packet?: Packet; // The packet that initiated this link
+  requestData?: Buffer; // Data payload from link request
+  teardownReason?: number; // Reason code for link teardown
+  private _remoteIdentity?: Identity; // Cached remote identity
+  private _trackPhyStats = false; // Whether to track physical layer statistics
+  private _channel?: Channel; // Channel instance for this link
+  private watchdogTimer?: NodeJS.Timeout; // Timer handle for watchdog
 
   /**
    * Creates a new Link instance to establish encrypted communication with a destination.
@@ -312,8 +326,8 @@ export class Link extends EventEmitter {
       Transport.registerLink(this);
       this.requestTime = Date.now() / 1000;
       this.startWatchdog();
-      this.packet.send().catch(e => {
-        rnsLog(`Error while sending link request packet: ${e}`, LogLevel.ERROR);
+      this.packet.send().catch((e) => {
+        rnsLog(`Error while sending link request packet: ${(e as Error).message}`, LogLevel.ERROR);
       });
       this.hadOutbound();
     }
@@ -448,29 +462,74 @@ export class Link extends EventEmitter {
         link.setLinkId(packet);
 
         if (data.length === Link.ECPUBSIZE + Link.LINK_MTU_SIZE) {
-          link.mtu = Link.mtuFromLrPacket(packet) || Reticulum.MTU;
+          rnsLog(
+            "Link request includes MTU signalling",
+            LogLevel.DEBUG
+          );
+          try {
+            link.mtu = Link.mtuFromLrPacket(packet) || Reticulum.MTU;
+          } catch (e) {
+            rnsLog(
+              `Error extracting MTU from link request: ${(e as Error).message}`,
+              LogLevel.ERROR
+            );
+            link.mtu = Reticulum.MTU;
+          }
         }
 
         link.mode = Link.modeFromLrPacket(packet);
+        rnsLog(
+          `Incoming link request with mode ${Link.MODE_DESCRIPTIONS[link.mode]}`,
+          LogLevel.DEBUG
+        );
+
         link.updateMdu();
         link.destination = packet.destination;
         link.establishmentTimeout =
           Link.ESTABLISHMENT_TIMEOUT_PER_HOP * Math.max(1, packet.hops) +
           Link.KEEPALIVE;
         link.establishmentCost += packet.raw?.length ?? 0;
+
+        rnsLog(
+          `Validating link request ${prettyHexrep(link.linkId)}`,
+          LogLevel.DEBUG
+        );
+        rnsLog(
+          `Link MTU configured to ${link.mtu} bytes`,
+          LogLevel.EXTREME
+        );
+        rnsLog(
+          `Establishment timeout is ${link.establishmentTimeout.toFixed(2)}s for incoming link request ${prettyHexrep(link.linkId)}`,
+          LogLevel.EXTREME
+        );
+
         link.handshake();
         link.attachedInterface = packet.receivingInterface;
         link.prove();
         link.requestTime = Date.now() / 1000;
         Transport.registerLink(link);
         link.lastInbound = Date.now() / 1000;
-        link.__updatePhyStats(packet, true);
+        link.updatePhysicalStats(packet, true);
         link.startWatchdog();
+
+        rnsLog(
+          `Incoming link request ${link.toString()} accepted on ${link.attachedInterface?.toString() ?? "unknown interface"}`,
+          LogLevel.DEBUG
+        );
 
         return link;
       } catch (e) {
+        rnsLog(
+          `Validating link request failed: ${(e as Error).message}`,
+          LogLevel.VERBOSE
+        );
         return undefined;
       }
+    } else {
+      rnsLog(
+        `Invalid link request payload size of ${data.length} bytes, dropping request`,
+        LogLevel.DEBUG
+      );
     }
     return undefined;
   }
@@ -492,24 +551,16 @@ export class Link extends EventEmitter {
   // Instance methods
   /**
    * Loads peer's public keys for the link.
-   * @param {Buffer} peerPubBytes - Peer's public encryption key bytes
-   * @param {Buffer} peerSigPubBytes - Peer's public signature key bytes
+   * @param {Buffer} peerPubBytes - Peer's public encryption key bytes (X25519, 32 bytes)
+   * @param {Buffer} peerSigPubBytes - Peer's public signature key bytes (Ed25519, 32 bytes)
    * @returns {void}
    */
   loadPeer(peerPubBytes: Buffer, peerSigPubBytes: Buffer): void {
     this.peerPubBytes = peerPubBytes;
-    this.peerPub = crypto.createPublicKey({
-      key: peerPubBytes,
-      format: "der",
-      type: "spki",
-    });
+    this.peerPub = publicKeyFromBytes(peerPubBytes, "X25519");
 
     this.peerSigPubBytes = peerSigPubBytes;
-    this.peerSigPub = crypto.createPublicKey({
-      key: peerSigPubBytes,
-      format: "der",
-      type: "spki",
-    });
+    this.peerSigPub = publicKeyFromBytes(peerSigPubBytes, "Ed25519");
   }
 
   /**
@@ -529,11 +580,13 @@ export class Link extends EventEmitter {
   handshake(): void {
     if (this.status === LinkState.PENDING && this.prv) {
       this.status = LinkState.HANDSHAKE;
+      // Perform ECDH using X25519: compute shared secret from our private key and peer's public key
       this.sharedKey = crypto.diffieHellman({
         privateKey: this.prv,
         publicKey: this.peerPub!,
       });
 
+      // Determine key length based on encryption mode (AES-128 needs 32 bytes, AES-256 needs 64 bytes)
       let derivedKeyLength: number;
       if (this.mode === Mode.AES128_CBC) {
         derivedKeyLength = 32;
@@ -543,6 +596,8 @@ export class Link extends EventEmitter {
         throw new TypeError(`Invalid link mode ${this.mode}`);
       }
 
+      // Use HKDF-SHA256 to derive encryption key from shared secret
+      // This extracts entropy from the shared secret and expands it to the required length
       this.derivedKey = Buffer.from(
         crypto.hkdfSync(
           "sha256",
@@ -551,6 +606,11 @@ export class Link extends EventEmitter {
           this.getContext() || Buffer.alloc(0),
           derivedKeyLength
         )
+      );
+    } else {
+      rnsLog(
+        `Handshake attempt on ${this.toString()} with invalid state ${this.status}`,
+        LogLevel.ERROR
       );
     }
   }
@@ -574,7 +634,9 @@ export class Link extends EventEmitter {
       const signature = this.owner?.identity?.sign(signedData);
 
       if (!signature) {
-        throw new Error("Failed to sign proof data: owner or identity not available");
+        throw new Error(
+          "Failed to sign proof data: owner or identity not available"
+        );
       }
 
       const proofData = Buffer.concat([
@@ -592,7 +654,7 @@ export class Link extends EventEmitter {
       this.establishmentCost += proof.raw?.length ?? 0;
       this.hadOutbound();
     } catch (e) {
-      rnsLog(`Error while sending link proof: ${e}`, LogLevel.ERROR);
+      rnsLog(`Error while sending link proof: ${(e as Error).message}`, LogLevel.ERROR);
     }
   }
 
@@ -605,8 +667,8 @@ export class Link extends EventEmitter {
     const signature = this.sign(packet.packetHash!);
     const proofData = Buffer.concat([packet.packetHash!, signature]);
     const proof = new Packet(this, proofData, PacketType.PROOF);
-    proof.send().catch(e => {
-      rnsLog(`Error while sending packet proof: ${e}`, LogLevel.ERROR);
+    proof.send().catch((e) => {
+      rnsLog(`Error while sending packet proof: ${(e as Error).message}`, LogLevel.ERROR);
     });
     this.hadOutbound();
   }
@@ -623,6 +685,11 @@ export class Link extends EventEmitter {
         let confirmedMtu: number | undefined;
         const mode = Link.modeFromLpPacket(packet);
 
+        rnsLog(
+          `Validating link request proof with mode ${Link.MODE_DESCRIPTIONS[mode]}`,
+          LogLevel.DEBUG
+        );
+
         if (mode !== this.mode) {
           throw new TypeError(
             `Invalid link mode ${mode} in link request proof`
@@ -632,23 +699,32 @@ export class Link extends EventEmitter {
         const sigLen = Math.floor(Identity.SIGLENGTH / 8);
         const ecHalf = Math.floor(Link.ECPUBSIZE / 2);
 
+        // Check if peer included MTU negotiation in proof (extra Link.LINK_MTU_SIZE bytes after signature+pubkey)
+        // If present, extract and confirm MTU, otherwise use default
         if (packet.data.length === sigLen + ecHalf + Link.LINK_MTU_SIZE) {
           confirmedMtu = Link.mtuFromLpPacket(packet) ?? MTU;
           signallingBytes = Link.signallingBytes(confirmedMtu!, mode);
           packet.data = packet.data.subarray(0, sigLen + ecHalf);
+          rnsLog(
+            `Destination confirmed link MTU of ${confirmedMtu} bytes`,
+            LogLevel.DEBUG
+          );
         }
 
         if (this.initiator && packet.data.length === sigLen + ecHalf) {
+          // Extract peer's X25519 public key (second half of proof data)
           const peerPubBytes = packet.data.subarray(sigLen, sigLen + ecHalf);
+          // Extract peer's Ed25519 signing key from their destination identity
           const peerSigPubBytes =
             this.destination!.identity!.getPublicKey().subarray(
               ecHalf,
               Link.ECPUBSIZE
             );
           this.loadPeer(peerPubBytes, peerSigPubBytes!);
-          this.handshake();
+          this.handshake(); // as a side effect, this.status is set to HANDSHAKE!
 
           this.establishmentCost += packet.raw?.length ?? 0;
+          // Reconstruct signed data for signature verification (order matters for crypto)
           const signedData = Buffer.concat([
             this.linkId,
             this.peerPubBytes!,
@@ -657,25 +733,30 @@ export class Link extends EventEmitter {
           ]);
           const signature = packet.data.subarray(0, sigLen);
 
+          // Verify Ed25519 signature using peer's signing key to ensure authenticity and prevent MITM
           if (this.destination!.identity!.validate(signature, signedData)) {
-            // after previous invocation of this.handshake() the status is now
-            // guaranteed to be LinkState.HANDSHAKE
-            // -- the following code is commented out to avoid TypeScript error --
-            // -- although it is part of the original python implementation --
             // if (this.status !== LinkState.HANDSHAKE) {
-            //   throw new Error('Invalid link state for proof validation');
+            //   throw new Error("Invalid link state for proof validation");
             // }
 
             this.rtt = Date.now() / 1000 - this.requestTime;
             this.attachedInterface = packet.receivingInterface;
-            this.__remoteIdentity = this.destination!.identity;
+            this._remoteIdentity = this.destination!.identity;
             this.mtu = confirmedMtu ?? MTU;
             this.updateMdu();
+            // Transition to ACTIVE state after successful proof verification
             this.status = LinkState.ACTIVE;
             this.activatedAt = Date.now() / 1000;
             this.lastProof = this.activatedAt;
+            // Register with Transport layer so packets to our destination can be routed through this link
             Transport.activateLink(this);
 
+            rnsLog(
+              `Link ${this} established with ${this.destination}, RTT is ${(this.rtt * 1000).toFixed(1)}ms`,
+              LogLevel.DEBUG
+            );
+
+            // Calculate establishment rate (cost per RTT) for link quality metrics
             if (
               this.rtt &&
               this.establishmentCost &&
@@ -685,25 +766,46 @@ export class Link extends EventEmitter {
               this.establishmentRate = this.establishmentCost / this.rtt;
             }
 
-            this.__updateKeepalive();
+            this.updateKeepalive();
 
-            // Send RTT packet
-            const rttData = Buffer.from(JSON.stringify(this.rtt));
-            const rttPacket = new Packet(this, rttData, PacketContext.LRRTT);
-            rttPacket.send().catch(e => {
-              rnsLog(`Error while sending RTT packet: ${e}`, LogLevel.ERROR);
+            // Send RTT packet for peer to confirm link establishment is bidirectional
+            const rttData = Buffer.from(msgpack.encode(this.rtt));
+            const rttPacket = new Packet(
+              this,
+              rttData,
+              PacketType.DATA,
+              PacketContext.LRRTT
+            );
+            rttPacket.send().catch((e) => {
+              rnsLog(
+                `Error while sending RTT packet: ${(e as Error).message}`,
+                LogLevel.ERROR
+              );
             });
             this.hadOutbound();
-            this.__updatePhyStats(packet);
+            this.updatePhysicalStats(packet);
 
             if (this.callbacks.linkEstablished) {
               setImmediate(() => this.callbacks.linkEstablished!(this));
             }
+          } else {
+            rnsLog(
+              `Invalid link proof signature received by ${this.toString()}. Ignoring.`,
+              LogLevel.DEBUG
+            );
           }
         }
       }
     } catch (e) {
       this.status = LinkState.CLOSED;
+      rnsLog(
+        `An error occurred while validating link request proof on ${this.toString()}.`,
+        LogLevel.ERROR
+      );
+      rnsLog(
+        `The contained exception was: ${(e as Error).message}`,
+        LogLevel.ERROR
+      );
     }
   }
 
@@ -724,8 +826,8 @@ export class Link extends EventEmitter {
         PacketType.DATA,
         PacketContext.LINKIDENTIFY
       );
-      proof.send().catch(e => {
-        rnsLog(`Error while sending proof packet: ${e}`, LogLevel.ERROR);
+      proof.send().catch((e) => {
+        rnsLog(`Error while sending proof packet: ${(e as Error).message}`, LogLevel.ERROR);
       });
       this.hadOutbound();
     }
@@ -750,7 +852,9 @@ export class Link extends EventEmitter {
     timeout?: number
   ): Promise<RequestReceipt | false> {
     try {
-      const requestPathHash = Identity.truncatedHash(Buffer.from(path, "utf-8"));
+      const requestPathHash = Identity.truncatedHash(
+        Buffer.from(path, "utf-8")
+      );
       const unpackedRequest = [Date.now() / 1000, requestPathHash, data];
       const packedRequest = Buffer.from(JSON.stringify(unpackedRequest));
 
@@ -783,6 +887,10 @@ export class Link extends EventEmitter {
         });
       } else {
         const requestId = Identity.truncatedHash(packedRequest);
+        rnsLog(
+          `Sending request ${prettyHexrep(requestId)} as resource.`,
+          LogLevel.DEBUG
+        );
         const requestResource = new Resource(packedRequest, this, {
           requestId,
           isResponse: false,
@@ -800,7 +908,7 @@ export class Link extends EventEmitter {
         });
       }
     } catch (e) {
-      rnsLog(`Error while sending request: ${e}`, LogLevel.ERROR);
+      rnsLog(`Error while sending request: ${(e as Error).message}`, LogLevel.ERROR);
       return false;
     }
   }
@@ -847,14 +955,23 @@ export class Link extends EventEmitter {
           this.establishmentRate = this.establishmentCost / this.rtt;
         }
 
-        this.__updateKeepalive();
+        this.updateKeepalive();
 
         if (this.owner?.callbacks.linkEstablished) {
-          this.owner.callbacks.linkEstablished(this);
+          try {
+            this.owner.callbacks.linkEstablished(this);
+          } catch (e) {
+            rnsLog(
+              `Error occurred in external link establishment callback: ${
+                (e as Error).message
+              }`,
+              LogLevel.ERROR
+            );
+          }
         }
       }
     } catch (e) {
-      this.teardown();
+      this.teardownLink();
     }
   }
 
@@ -864,7 +981,7 @@ export class Link extends EventEmitter {
    * @returns {void}
    */
   trackPhyStats(track: boolean): void {
-    this.__trackPhyStats = track;
+    this._trackPhyStats = track;
   }
 
   /**
@@ -872,7 +989,7 @@ export class Link extends EventEmitter {
    * @returns {number|undefined} RSSI value or undefined if not tracked
    */
   getRssi(): number | undefined {
-    return this.__trackPhyStats ? this.rssi : undefined;
+    return this._trackPhyStats ? this.rssi : undefined;
   }
 
   /**
@@ -880,7 +997,7 @@ export class Link extends EventEmitter {
    * @returns {number|undefined} SNR value or undefined if not tracked
    */
   getSnr(): number | undefined {
-    return this.__trackPhyStats ? this.snr : undefined;
+    return this._trackPhyStats ? this.snr : undefined;
   }
 
   /**
@@ -888,7 +1005,7 @@ export class Link extends EventEmitter {
    * @returns {number|undefined} Quality metric or undefined if not tracked
    */
   getQ(): number | undefined {
-    return this.__trackPhyStats ? this.q : undefined;
+    return this._trackPhyStats ? this.q : undefined;
   }
 
   /**
@@ -994,7 +1111,7 @@ export class Link extends EventEmitter {
    * @returns {Identity|undefined} The remote identity or undefined
    */
   getRemoteIdentity(): Identity | undefined {
-    return this.__remoteIdentity;
+    return this._remoteIdentity;
   }
 
   /**
@@ -1013,28 +1130,33 @@ export class Link extends EventEmitter {
 
   /**
    * Sends a teardown packet to close the link.
+   * implements original python method __teardown_packet
    * @private
    * @returns {void}
    */
-  private __teardownPacket(): void {
+  private sendTeardownPacket(): void {
     const teardownPacket = new Packet(
       this,
       this.linkId,
+      PacketType.DATA,
       PacketContext.LINKCLOSE
     );
-    teardownPacket.send().catch(e => {
-      rnsLog(`Error while sending link teardown packet: ${e}`, LogLevel.ERROR);
+    teardownPacket.send().catch((e) => {
+      rnsLog(`Error while sending link teardown packet: ${(e as Error).message}`, LogLevel.ERROR);
     });
     this.hadOutbound();
   }
 
   /**
-   * Tears down the link and closes the connection.
+   * Tears down the link, closes the connection
+   * and purges encryption keys. New keys will
+   * be used if a new link to the same destination is established.
+   * original method name in python: teardown()
    * @returns {void}
    */
-  teardown(): void {
+  teardownLink(): void {
     if (this.status !== LinkState.PENDING && this.status !== LinkState.CLOSED) {
-      this.__teardownPacket();
+      this.sendTeardownPacket();
     }
     this.status = LinkState.CLOSED;
     this.teardownReason = this.initiator
@@ -1045,10 +1167,11 @@ export class Link extends EventEmitter {
 
   /**
    * Processes a received teardown packet from the remote peer.
+   * Original method name in python: teardown_packet()
    * @param {Packet} packet - The teardown packet
    * @returns {void}
    */
-  teardownPacket(packet: Packet): void {
+  teardownPacketReceived(packet: Packet): void {
     try {
       const plaintext = this.decrypt(packet.data);
       if (plaintext && plaintext.equals(this.linkId)) {
@@ -1056,7 +1179,7 @@ export class Link extends EventEmitter {
         this.teardownReason = this.initiator
           ? Reason.DESTINATION_CLOSED
           : Reason.INITIATOR_CLOSED;
-        this.__updatePhyStats(packet);
+        this.updatePhysicalStats(packet);
         this.linkClosed();
       }
     } catch (e) {
@@ -1082,10 +1205,12 @@ export class Link extends EventEmitter {
     this.sharedKey = undefined;
     this.derivedKey = undefined;
 
-    if (this.destination?.direction === Direction.IN) {
-      const index = this.destination.links.indexOf(this);
-      if (index > -1) {
-        this.destination.links.splice(index, 1);
+    if (this.destination != null) {
+      if (this.destination.direction === Direction.IN) {
+        const index = this.destination.links.indexOf(this);
+        if (index > -1) {
+          this.destination.links.splice(index, 1);
+        }
       }
     }
 
@@ -1093,7 +1218,12 @@ export class Link extends EventEmitter {
       try {
         this.callbacks.linkClosed(this);
       } catch (e) {
-        // Log error
+        rnsLog(
+          `Error while executing link closed callback from ${this}: ${
+            (e as Error).message
+          }`,
+          LogLevel.ERROR
+        );
       }
     }
   }
@@ -1103,34 +1233,39 @@ export class Link extends EventEmitter {
    * @returns {void}
    */
   startWatchdog(): void {
-    this.watchdogTimer = setInterval(() => this.__watchdogJob(), 100);
+    this.watchdogJob();
   }
 
   /**
    * Periodic job to monitor link state and handle timeouts.
    * @private
-   * @returns {void}
+   * @returns {Promise<void>}
    */
-  private __watchdogJob(): void {
+  private watchdogJob(): void {
     if (this.status === LinkState.CLOSED) {
-      if (this.watchdogTimer) {
-        clearInterval(this.watchdogTimer);
-      }
+      return; // if the link is closed, the watchdog job will not be scheduled again
+    }
+
+    // Wait if watchdog lock is set (during packet processing)
+    if (this.watchdogLock) {
+      const rttWait = this.rtt || 0.025; // Use RTT if available, otherwise 25ms minimum
+      setTimeout(() => this.watchdogJob(), Math.max(rttWait, 0.025) * 1000);
       return;
     }
 
-    if (this.watchdogLock) {
-      return;
-    }
+    let sleepTime: number | undefined;
 
     if (
       this.status === LinkState.PENDING ||
       this.status === LinkState.HANDSHAKE
     ) {
-      if (Date.now() / 1000 >= this.requestTime + this.establishmentTimeout) {
+      const nextCheck = this.requestTime + this.establishmentTimeout;
+      sleepTime = nextCheck - Date.now() / 1000;
+      if (Date.now() / 1000 >= nextCheck) {
         this.status = LinkState.CLOSED;
         this.teardownReason = Reason.TIMEOUT;
         this.linkClosed();
+        sleepTime = 0.001;
       }
     } else if (this.status === LinkState.ACTIVE) {
       const activatedAt = this.activatedAt || 0;
@@ -1146,21 +1281,46 @@ export class Link extends EventEmitter {
         }
 
         if (now >= lastInbound + this.staleTime) {
+          const rttValue = this.rtt || 0;
+          sleepTime =
+            rttValue * Link.KEEPALIVE_TIMEOUT_FACTOR + Link.STALE_GRACE;
           this.status = LinkState.STALE;
+        } else {
+          sleepTime = this.keepalive;
         }
+      } else {
+        sleepTime = lastInbound + this.keepalive - now;
       }
     } else if (this.status === LinkState.STALE) {
-      this.__teardownPacket();
+      sleepTime = 0.001;
+      this.sendTeardownPacket();
       this.status = LinkState.CLOSED;
       this.teardownReason = Reason.TIMEOUT;
       this.linkClosed();
     }
 
-    if (!this.__trackPhyStats) {
+    // Validate sleep time
+    if (sleepTime === 0) {
+      rnsLog("Warning! Link watchdog sleep time of 0!", LogLevel.ERROR);
+    }
+    if (sleepTime === undefined || sleepTime < 0) {
+      rnsLog(`Timing error! Tearing down link ${this} now.`, LogLevel.ERROR);
+      this.teardownLink();
+      sleepTime = 0.1;
+    }
+
+    // Cap sleep time to maximum
+    sleepTime = Math.min(sleepTime, Link.WATCHDOG_MAX_SLEEP);
+
+    // Clear physical stats if not tracking
+    if (!this._trackPhyStats) {
       this.rssi = undefined;
       this.snr = undefined;
       this.q = undefined;
     }
+
+    // Schedule next watchdog run
+    setTimeout(() => this.watchdogJob(), sleepTime * 1000);
   }
 
   /**
@@ -1170,8 +1330,8 @@ export class Link extends EventEmitter {
    * @param {boolean} [forceUpdate=false] - Whether to force update even if not tracking
    * @returns {void}
    */
-  private __updatePhyStats(packet: Packet, forceUpdate = false): void {
-    if (this.__trackPhyStats || forceUpdate) {
+  private updatePhysicalStats(packet: Packet, forceUpdate = false): void {
+    if (this._trackPhyStats || forceUpdate) {
       if (packet.rssi !== undefined) this.rssi = packet.rssi;
       if (packet.snr !== undefined) this.snr = packet.snr;
       if (packet.q !== undefined) this.q = packet.q;
@@ -1183,7 +1343,7 @@ export class Link extends EventEmitter {
    * @private
    * @returns {void}
    */
-  private __updateKeepalive(): void {
+  private updateKeepalive(): void {
     this.keepalive = Math.max(
       Math.min(
         this.rtt! * (Link.KEEPALIVE_MAX / Link.KEEPALIVE_MAX_RTT),
@@ -1201,11 +1361,12 @@ export class Link extends EventEmitter {
   sendKeepalive(): void {
     const keepalivePacket = new Packet(
       this,
-      Buffer.from([0xff]),
+      Buffer.from([Keepalive.REQUEST]),
+      PacketType.DATA,
       PacketContext.KEEPALIVE
     );
-    keepalivePacket.send().catch(e => {
-      rnsLog(`Error while sending keepalive packet: ${e}`, LogLevel.ERROR);
+    keepalivePacket.send().catch((e) => {
+      rnsLog(`Error while sending keepalive packet: ${(e as Error).message}`, LogLevel.ERROR);
     });
     this.hadOutbound(true);
   }
@@ -1232,10 +1393,10 @@ export class Link extends EventEmitter {
           allowed = true;
         } else if (allow === RequestAllow.LIST) {
           if (
-            this.__remoteIdentity &&
-            this.__remoteIdentity.hash &&
+            this._remoteIdentity &&
+            this._remoteIdentity.hash &&
             allowedList &&
-            allowedList.includes(this.__remoteIdentity.hash)
+            allowedList.includes(this._remoteIdentity.hash)
           ) {
             allowed = true;
           }
@@ -1247,7 +1408,7 @@ export class Link extends EventEmitter {
             requestData,
             requestId,
             this.linkId,
-            this.__remoteIdentity,
+            this._remoteIdentity,
             requestedAt
           );
 
@@ -1261,9 +1422,11 @@ export class Link extends EventEmitter {
                 packedResponse,
                 PacketType.DATA,
                 PacketContext.RESPONSE
-              ).send().catch(e => {
-                rnsLog(`Error while sending packet: ${e}`, LogLevel.ERROR);
-              });
+              )
+                .send()
+                .catch((e) => {
+                  rnsLog(`Error while sending packet: ${(e as Error).message}`, LogLevel.ERROR);
+                });
             } else {
               new Resource(packedResponse, this, {
                 requestId,
@@ -1335,19 +1498,22 @@ export class Link extends EventEmitter {
    * @returns {void}
    */
   receive(packet: Packet): void {
+    // Lock to prevent concurrent modifications during packet processing
     this.watchdogLock = true;
 
     if (
       this.status !== LinkState.CLOSED &&
-      !(
+      !(  
+        // Skip processing keepalive requests from peer in responder mode (they don't need handling)
         this.initiator &&
         packet.context === PacketContext.KEEPALIVE &&
-        packet.data.equals(Buffer.from([0xff]))
+        packet.data.equals(Buffer.from([Keepalive.REQUEST]))
       )
     ) {
       if (packet.receivingInterface !== this.attachedInterface) {
         // Log warning
       } else {
+        // Update link activity timestamps for keepalive/stale detection
         this.lastInbound = Date.now() / 1000;
         if (packet.context !== PacketContext.KEEPALIVE) {
           this.lastData = this.lastInbound;
@@ -1355,23 +1521,449 @@ export class Link extends EventEmitter {
         this.rx++;
         this.rxbytes += packet.data.length;
 
+        // Transition from STALE back to ACTIVE if we receive data
         if (this.status === LinkState.STALE) {
           this.status = LinkState.ACTIVE;
         }
 
-        // Handle different packet types and contexts
-        if (packet.context === PacketContext.RESOURCE) {
-          for (const resource of this.incomingResources) {
-            resource.receivePart(packet).catch((e: Error) => {
-              rnsLog(`Error processing resource part: ${e.message}`, LogLevel.ERROR);
-            });
-          }
+        // Route packet to appropriate handler based on context type
+        switch (packet.context) {
+          // Link lifecycle management
+          case PacketContext.LINKIDENTIFY:
+            this.handleLinkIdentify(packet);
+            break;
+          case PacketContext.KEEPALIVE:
+            this.handleKeepalive(packet);
+            break;
+          case PacketContext.LINKCLOSE:
+            this.teardownPacketReceived(packet);
+            this.updatePhysicalStats(packet);
+            break;
+
+          // Data and channel messages
+          case PacketContext.NONE:
+            this.handlePacketData(packet);
+            break;
+          case PacketContext.CHANNEL:
+            this.handleChannel(packet);
+            break;
+
+          // Request/Response handling
+          case PacketContext.REQUEST:
+            this.handleRequestPacket(packet);
+            break;
+          case PacketContext.RESPONSE:
+            this.handleResponsePacket(packet);
+            break;
+
+          // Link measurements
+          case PacketContext.LRRTT:
+            this.handleLrrtt(packet);
+            break;
+
+          // Resource operations
+          case PacketContext.RESOURCE:
+            this.handleResource(packet);
+            break;
+          case PacketContext.RESOURCE_ADV:
+            this.handleResourceAdv(packet);
+            break;
+          case PacketContext.RESOURCE_REQ:
+            this.handleResourceReq(packet);
+            break;
+          case PacketContext.RESOURCE_HMU:
+            this.handleResourceHmu(packet);
+            break;
+          case PacketContext.RESOURCE_ICL:
+            this.handleResourceIcl(packet);
+            break;
+          case PacketContext.RESOURCE_RCL:
+            this.handleResourceRcl(packet);
+            break;
         }
-        // TODO: Add handling for other packet contexts (RESOURCE_ADV, RESOURCE_REQ, etc.)
       }
     }
 
+    // Handle PROOF packet type
+    if (
+      packet.packetType === PacketType.PROOF &&
+      packet.context === PacketContext.RESOURCE_PRF
+    ) {
+      this.handleResourcePrf(packet);
+    }
+
     this.watchdogLock = false;
+  }
+
+  /**
+   * Handles RESOURCE packet context - distributes packet to incoming resources.
+   * @param {Packet} packet - The packet containing resource data
+   */
+  private handleResource(packet: Packet): void {
+    for (const resource of this.incomingResources) {
+      resource.receivePart(packet).catch((e: Error) => {
+        rnsLog(`Error processing resource part: ${e.message}`, LogLevel.ERROR);
+      });
+    }
+  }
+
+  /**
+   * Handles PacketContext.NONE - regular data packets received over the link.
+   * @param {Packet} packet - The data packet
+   */
+  private handlePacketData(packet: Packet): void {
+    const plaintext = this.decrypt(packet.data);
+    if (plaintext !== undefined) {
+      packet.ratchetId = this.linkId;
+      this.updatePhysicalStats(packet, true);
+
+      // Call packet callback if registered
+      if (this.callbacks.packet) {
+        try {
+          this.callbacks.packet(plaintext, packet);
+        } catch (error) {
+          rnsLog(
+            `Error while executing packet callback from ${this}: ${
+              (error as Error).message
+            }`,
+            LogLevel.ERROR
+          );
+        }
+      }
+
+      // Handle proof strategy
+      if (this.destination) {
+        if (this.destination.proofStrategy === Prove.ALL) {
+          packet.prove();
+        } else if (this.destination.proofStrategy === Prove.APP) {
+          if (this.destination.callbacks.proofRequested) {
+            try {
+              if (this.destination.callbacks.proofRequested(packet)) {
+                packet.prove();
+              }
+            } catch (error) {
+              rnsLog(
+                `Error while executing proof request callback from ${this}: ${
+                  (error as Error).message
+                }`,
+                LogLevel.ERROR
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Handles KEEPALIVE packet context - responds to keepalive requests.
+   * @param {Packet} packet - The keepalive packet
+   */
+  private handleKeepalive(packet: Packet): void {
+    if (
+      !this.initiator &&
+      packet.data.equals(Buffer.from([Keepalive.REQUEST]))
+    ) {
+      const keepalivePacket = new Packet(
+        this,
+        Buffer.from([Keepalive.RESPONSE]),
+        PacketType.DATA,
+        PacketContext.KEEPALIVE
+      );
+      keepalivePacket.send().catch((e) => {
+        rnsLog(`Error while sending keepalive response: ${(e as Error).message}`, LogLevel.ERROR);
+      });
+      this.hadOutbound(true);
+    }
+  }
+
+  /**
+   * Handles REQUEST packet context - processes incoming requests.
+   * @param {Packet} packet - The packet containing the request
+   */
+  private handleRequestPacket(packet: Packet): void {
+    try {
+      const requestId = packet.getTruncatedHash();
+      const packedRequest = this.decrypt(packet.data);
+      if (packedRequest !== undefined) {
+        const unpackedRequest = msgpack.decode(packedRequest) as any[];
+        this.handleRequest(requestId, unpackedRequest);
+        this.updatePhysicalStats(packet, true);
+      }
+    } catch (error) {
+      rnsLog(
+        `Error occurred while handling request: ${(error as Error).message}`,
+        LogLevel.ERROR
+      );
+    }
+  }
+
+  /**
+   * Handles RESPONSE packet context - processes incoming responses.
+   * @param {Packet} packet - The packet containing the response
+   */
+  private handleResponsePacket(packet: Packet): void {
+    try {
+      const packedResponse = this.decrypt(packet.data);
+      if (packedResponse !== undefined) {
+        const unpackedResponse = msgpack.decode(packedResponse) as any[];
+        const requestId = unpackedResponse[0] as Buffer;
+        const responseData = unpackedResponse[1];
+        const transferSize =
+          Buffer.from(msgpack.encode(responseData)).length - 2;
+        this.handleResponse(
+          requestId,
+          responseData,
+          transferSize,
+          transferSize
+        );
+        this.updatePhysicalStats(packet, true);
+      }
+    } catch (error) {
+      rnsLog(
+        `Error occurred while handling response: ${(error as Error).message}`,
+        LogLevel.ERROR
+      );
+    }
+  }
+
+  /**
+   * Handles LRRTT packet context - Link Round-Trip Time measurement.
+   * @param {Packet} packet - The RTT packet
+   */
+  private handleLrrtt(packet: Packet): void {
+    if (!this.initiator) {
+      this.rttPacket(packet);
+      this.updatePhysicalStats(packet, true);
+    }
+  }
+
+  /**
+   * Handles RESOURCE_ADV packet context - Resource advertisement.
+   * @param {Packet} packet - The packet containing resource advertisement
+   */
+  private handleResourceAdv(packet: Packet): void {
+    const plaintext = this.decrypt(packet.data);
+    if (plaintext !== undefined) {
+      packet.plaintext = plaintext;
+      this.updatePhysicalStats(packet, true);
+
+      if (ResourceAdvertisement.isRequest(packet)) {
+        Resource.accept(packet, this.resourceConcluded.bind(this));
+      } else if (ResourceAdvertisement.isResponse(packet)) {
+        const requestId = ResourceAdvertisement.readRequestId(packet);
+        for (const pendingRequest of this.pendingRequests) {
+          if (pendingRequest.requestId?.equals(requestId!)) {
+            const responseResource = Resource.accept(
+              packet,
+              this.responseResourceConcluded.bind(this),
+              pendingRequest.responseResourceProgress?.bind(pendingRequest),
+              requestId
+            );
+            if (responseResource) {
+              if (pendingRequest.responseSize === null) {
+                pendingRequest.responseSize =
+                  ResourceAdvertisement.readSize(packet);
+              }
+              if (pendingRequest.responseTransferSize === null) {
+                pendingRequest.responseTransferSize = 0;
+              }
+              pendingRequest.responseTransferSize! +=
+                ResourceAdvertisement.readTransferSize(packet)!;
+              if (pendingRequest.startedAt === null) {
+                pendingRequest.startedAt = Date.now() / 1000;
+              }
+              if (pendingRequest.responseResourceProgress) {
+                pendingRequest.responseResourceProgress(responseResource);
+              }
+            }
+          }
+        }
+      } else if (this.resourceStrategy === ResourceAccept.NONE) {
+        // Do nothing
+      } else if (this.resourceStrategy === ResourceAccept.APP) {
+        if (this.callbacks.resource) {
+          try {
+            const resourceAdvertisement = ResourceAdvertisement.unpack(
+              packet.plaintext
+            );
+            resourceAdvertisement.link = this;
+            if (this.callbacks.resource(resourceAdvertisement)) {
+              Resource.accept(packet, this.callbacks.resourceConcluded);
+            } else {
+              Resource.reject(packet);
+            }
+          } catch (error) {
+            rnsLog(
+              `Error while executing resource accept callback from ${this}: ${
+                (error as Error).message
+              }`,
+              LogLevel.ERROR
+            );
+          }
+        }
+      } else if (this.resourceStrategy === ResourceAccept.ALL) {
+        Resource.accept(packet, this.callbacks.resourceConcluded);
+      }
+    }
+  }
+
+  /**
+   * Handles RESOURCE_REQ packet context - Resource request from remote peer.
+   * @param {Packet} packet - The packet containing resource request
+   */
+  private handleResourceReq(packet: Packet): void {
+    const plaintext = this.decrypt(packet.data);
+    if (plaintext !== undefined) {
+      this.updatePhysicalStats(packet, true);
+
+      let resourceHash: Buffer;
+      if (plaintext[0] === Resource.HASHMAP_IS_EXHAUSTED) {
+        resourceHash = plaintext.subarray(
+          1 + Resource.MAPHASH_LEN,
+          Identity.HASHLENGTH / 8 + 1 + Resource.MAPHASH_LEN
+        );
+      } else {
+        resourceHash = plaintext.subarray(1, Identity.HASHLENGTH / 8 + 1);
+      }
+
+      for (const resource of this.outgoingResources) {
+        if (resource.hash?.equals(resourceHash)) {
+          // Check that this request has not been received before to avoid sequencing errors
+          if (
+            !resource.reqHashlist.some((hash) =>
+              hash.equals(packet.packetHash!)
+            )
+          ) {
+            resource.reqHashlist.push(packet.packetHash!);
+            resource.request(plaintext);
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Handles RESOURCE_HMU packet context - Resource hashmap update.
+   * @param {Packet} packet - The packet containing hashmap update
+   */
+  private handleResourceHmu(packet: Packet): void {
+    const plaintext = this.decrypt(packet.data);
+    if (plaintext !== undefined) {
+      this.updatePhysicalStats(packet, true);
+      const resourceHash = plaintext.subarray(0, Identity.HASHLENGTH / 8);
+      for (const resource of this.incomingResources) {
+        if (resourceHash.equals(resource.hash!)) {
+          resource.hashmapUpdatePacket(plaintext);
+        }
+      }
+    }
+  }
+
+  /**
+   * Handles LINKIDENTIFY packet context - validates and stores remote peer identity.
+   * @param {Packet} packet - The packet containing the identity data
+   */
+  private handleLinkIdentify(packet: Packet): void {
+    const plaintext = this.decrypt(packet.data);
+    if (plaintext !== undefined) {
+      if (
+        !this.initiator &&
+        plaintext.length === Identity.KEYSIZE_BYTES + Identity.SIGLENGTH / 8
+      ) {
+        const publicKey = plaintext.subarray(0, Identity.KEYSIZE_BYTES);
+        const signedData = Buffer.concat([this.linkId, publicKey]);
+        const signature = plaintext.subarray(
+          Identity.KEYSIZE_BYTES,
+          Identity.KEYSIZE_BYTES + Identity.SIGLENGTH / 8
+        );
+
+        const identity = new Identity(false);
+        identity.loadPublicKey(publicKey);
+
+        if (identity.validate(signature, signedData)) {
+          this._remoteIdentity = identity;
+          if (this.callbacks.remoteIdentified) {
+            try {
+              this.callbacks.remoteIdentified(this, this._remoteIdentity);
+            } catch (error) {
+              rnsLog(
+                `Error while executing remote identified callback from ${this}: ${
+                  (error as Error).message
+                }`,
+                LogLevel.ERROR
+              );
+            }
+          }
+          this.updatePhysicalStats(packet, true);
+        }
+      }
+    }
+  }
+
+  /**
+   * Handles RESOURCE_ICL packet context - Incoming resource cancel.
+   * @param {Packet} packet - The packet containing resource cancel request
+   */
+  private handleResourceIcl(packet: Packet): void {
+    const plaintext = this.decrypt(packet.data);
+    if (plaintext !== undefined) {
+      this.updatePhysicalStats(packet);
+      const resourceHash = plaintext.subarray(0, Identity.HASHLENGTH / 8);
+      for (const resource of this.incomingResources) {
+        if (resourceHash.equals(resource.hash!)) {
+          resource.cancel();
+        }
+      }
+    }
+  }
+
+  /**
+   * Handles RESOURCE_RCL packet context - Remote resource cancel/reject.
+   * @param {Packet} packet - The packet containing resource rejection
+   */
+  private handleResourceRcl(packet: Packet): void {
+    const plaintext = this.decrypt(packet.data);
+    if (plaintext !== undefined) {
+      this.updatePhysicalStats(packet);
+      const resourceHash = plaintext.subarray(0, Identity.HASHLENGTH / 8);
+      for (const resource of this.outgoingResources) {
+        if (resourceHash.equals(resource.hash!)) {
+          resource._rejected();
+        }
+      }
+    }
+  }
+
+  /**
+   * Handles CHANNEL packet context - Channel message data.
+   * @param {Packet} packet - The packet containing channel data
+   */
+  private handleChannel(packet: Packet): void {
+    if (!this._channel) {
+      rnsLog(`Channel data received without open channel`, LogLevel.DEBUG);
+    } else {
+      packet.prove();
+      const plaintext = this.decrypt(packet.data);
+      if (plaintext !== undefined) {
+        this.updatePhysicalStats(packet);
+        this._channel._receive(plaintext);
+      }
+    }
+  }
+
+  /**
+   * Handles RESOURCE_PRF packet context - Resource proof for outgoing resources.
+   * @param {Packet} packet - The PROOF packet containing resource proof
+   */
+  private handleResourcePrf(packet: Packet): void {
+    const resourceHash = packet.data.subarray(0, Identity.HASHLENGTH / 8);
+    for (const resource of this.outgoingResources) {
+      if (resourceHash.equals(resource.hash!)) {
+        resource.validateProof(packet.data);
+        this.updatePhysicalStats(packet, true);
+      }
+    }
   }
 
   /**
@@ -1402,7 +1994,6 @@ export class Link extends EventEmitter {
     }
   }
 
-  /************* FIX crypto stuff below *****************/
   /**
    * Signs a message using the link's signature private key.
    * @param {Buffer} message - The message to sign
@@ -1509,20 +2100,55 @@ export class Link extends EventEmitter {
       this.lastResourceEifr = resource.eifr;
       const index = this.incomingResources.indexOf(resource);
       if (index > -1) this.incomingResources.splice(index, 1);
-      if (resource.size && resource.startedTransferring) {
-        this.expectedRate =
-          (resource.size * 8) /
-          Math.max(concludedAt - resource.startedTransferring, 0.0001);
-      }
+      this.expectedRate =
+        (resource.size! * 8) /
+        Math.max(concludedAt - resource.startedTransferring!, 0.0001);
     }
 
     if (this.outgoingResources.includes(resource)) {
       const index = this.outgoingResources.indexOf(resource);
       if (index > -1) this.outgoingResources.splice(index, 1);
-      if (resource.size && resource.startedTransferring) {
-        this.expectedRate =
-          (resource.size * 8) /
-          Math.max(concludedAt - resource.startedTransferring, 0.0001);
+      this.expectedRate =
+        (resource.size! * 8) /
+        Math.max(concludedAt - resource.startedTransferring!, 0.0001);
+    }
+  }
+
+  /**
+   * Handles conclusion of a response resource transfer.
+   * @param {Resource} resource - The concluded response resource
+   * @returns {void}
+   */
+  responseResourceConcluded(resource: Resource): void {
+    if (resource.status === ResourceStatus.COMPLETE) {
+      // If the response resource has metadata, this is a file response
+      if (resource.hasMetadata) {
+        this.handleResponse(
+          resource.requestId!,
+          resource.data,
+          resource.totalSize!,
+          resource.size!,
+          resource.metadata
+        );
+      } else {
+        // Unpack the response data and pass to handler
+        if (resource.data && Buffer.isBuffer(resource.data)) {
+          const packedResponse = resource.data;
+          const unpackedResponse = msgpack.decode(packedResponse) as any[];
+          const requestId = unpackedResponse[0] as Buffer;
+          const responseData = unpackedResponse[1];
+          this.handleResponse(requestId, responseData, resource.totalSize!, resource.size!);
+        }
+      }
+    } else {
+      rnsLog(
+        `Incoming response resource failed with status: ${resource.status.toString(16)}`,
+        LogLevel.DEBUG
+      );
+      for (const pendingRequest of this.pendingRequests) {
+        if (pendingRequest.requestId?.equals(resource.requestId!)) {
+          pendingRequest.requestTimedOut();
+        }
       }
     }
   }
@@ -1563,10 +2189,16 @@ export class Link extends EventEmitter {
    * @returns {boolean} True if resource is already incoming
    */
   hasIncomingResource(resource: Resource): boolean {
-    // if resource has no hash, return false
-    // oherwise check if any incoming resource has the same hash
-    return (resource.hash != undefined) && 
-      this.incomingResources.some((r) => r.hash && r.hash.equals(resource.hash!));
+    for (const incomingResource of this.incomingResources) {
+      if (
+        incomingResource.hash &&
+        resource.hash &&
+        incomingResource.hash.equals(resource.hash)
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -1594,6 +2226,11 @@ export class Link extends EventEmitter {
     const index = this.outgoingResources.indexOf(resource);
     if (index > -1) {
       this.outgoingResources.splice(index, 1);
+    } else {
+      rnsLog(
+        "Attempt to cancel a non-existing outgoing resource",
+        LogLevel.ERROR
+      );
     }
   }
 
@@ -1606,6 +2243,11 @@ export class Link extends EventEmitter {
     const index = this.incomingResources.indexOf(resource);
     if (index > -1) {
       this.incomingResources.splice(index, 1);
+    } else {
+      rnsLog(
+        "Attempt to cancel a non-existing incoming resource",
+        LogLevel.ERROR
+      );
     }
   }
 
@@ -1618,7 +2260,7 @@ export class Link extends EventEmitter {
   }
 
   toString(): string {
-    return this.linkId.toString("hex");
+    return prettyHexrep(this.linkId);
   }
 }
 
@@ -1626,7 +2268,7 @@ export class Link extends EventEmitter {
  * RequestReceipt tracks the status of a request sent over a link.
  */
 export class RequestReceipt {
-  callbacks: RequestReceiptCallbacks = {};
+  callbacks: RequestReceiptCallbacks;
   concludedAt?: number;
   hash?: Buffer;
   link: Link;
@@ -1674,6 +2316,7 @@ export class RequestReceipt {
     this.timeout = options.timeout;
     this.requestSize = options.requestSize;
     this.sentAt = Date.now() / 1000;
+    this.callbacks = {} as RequestReceiptCallbacks;
 
     if (this.packetReceipt) {
       this.hash = this.packetReceipt.truncatedHash;
@@ -1699,13 +2342,23 @@ export class RequestReceipt {
    */
   requestResourceConcluded(resource: Resource): void {
     if (resource.status === ResourceStatus.COMPLETE) {
+      rnsLog(
+        `Request ${prettyHexrep(this.requestId!)} successfully sent as resource.`,
+        LogLevel.DEBUG
+      );
       if (this.startedAt === null) {
         this.startedAt = Date.now() / 1000;
       }
       this.status = RRStatus.DELIVERED;
       this.__resourceResponseTimeout = Date.now() / 1000 + this.timeout;
-      setInterval(() => this.__responseTimeoutJob(), 100);
+      const timeoutHandle = setInterval(() => this.__responseTimeoutJob(), 100);
+      // Store handle for potential cleanup if needed
+      (this as any).__timeoutHandle = timeoutHandle;
     } else {
+      rnsLog(
+        `Sending request ${prettyHexrep(this.requestId!)} as resource failed with status: ${resource.status.toString(16)}`,
+        LogLevel.DEBUG
+      );
       this.status = RRStatus.FAILED;
       this.concludedAt = Date.now() / 1000;
       const index = this.link.pendingRequests.indexOf(this);
@@ -1715,7 +2368,10 @@ export class RequestReceipt {
         try {
           this.callbacks.failed(this);
         } catch (e) {
-          // Log error
+          rnsLog(
+            `Error while executing request failed callback from ${this.toString()}. The contained exception was: ${(e as Error).message}`,
+            LogLevel.ERROR
+          );
         }
       }
     }
@@ -1749,7 +2405,10 @@ export class RequestReceipt {
       try {
         this.callbacks.failed(this);
       } catch (e) {
-        rnsLog("Error in requestTimedOut failed callback: " + e);
+        rnsLog(
+          `Error while executing request timed out callback from ${this.toString()}. The contained exception was: ${(e as Error).message}`,
+          LogLevel.ERROR
+        );
       }
     }
   }
@@ -1780,7 +2439,10 @@ export class RequestReceipt {
         try {
           this.callbacks.progress(this);
         } catch (e) {
-          // Log error
+          rnsLog(
+            `Error while executing response progress callback from ${this.toString()}. The contained exception was: ${(e as Error).message}`,
+            LogLevel.ERROR
+          );
         }
       }
     } else if (resource) {
@@ -1815,7 +2477,10 @@ export class RequestReceipt {
         try {
           this.callbacks.progress(this);
         } catch (e) {
-          // Log error
+          rnsLog(
+            `Error while executing response progress callback from ${this.toString()}. The contained exception was: ${(e as Error).message}`,
+            LogLevel.ERROR
+          );
         }
       }
 
@@ -1823,10 +2488,21 @@ export class RequestReceipt {
         try {
           this.callbacks.response(this);
         } catch (e) {
-          // Log error
+          rnsLog(
+            `Error while executing response received callback from ${this.toString()}. The contained exception was: ${(e as Error).message}`,
+            LogLevel.ERROR
+          );
         }
       }
     }
+  }
+
+  /**
+   * Gets a string representation of this request receipt.
+   * @returns {string} String representation
+   */
+  toString(): string {
+    return prettyHexrep(this.requestId!);
   }
 
   /**

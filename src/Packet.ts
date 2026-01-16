@@ -45,7 +45,6 @@ import { Destination, DestinationType } from "./Destination";
 import { Transport, TransportType } from "./Transport";
 import { Link, LinkState } from "./Link";
 import { Reticulum } from "./Reticulum";
-import { Context } from "vm";
 import { Interface } from "./interfaces/Interface";
 
 /** Packet type enumeration */
@@ -181,7 +180,7 @@ export class Packet {
       destination, data, PacketType.ANNOUNCE, announceContext,
       TransportType.BROADCAST, PacketHeader.HEADER_1, undefined, attachedInterface, true, contextFlag);
   }
-  
+
   /**
    * Creates a new Packet instance.
    *
