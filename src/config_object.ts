@@ -63,9 +63,9 @@ function parseKeyValueLine(line: string): [string, string | number | boolean] {
   return [key, value];
 }
 
-export function booleanFrom(value: string | undefined): boolean | undefined {
+export function booleanFrom(value: string | undefined): boolean {
   if (value === undefined) {
-    return undefined;
+    return false;
   }
   const val = value.toLowerCase();
   if (val === "true" || val === "1" || val === "yes") {

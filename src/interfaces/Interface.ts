@@ -1,0 +1,403 @@
+import { Identity } from '../Identity';
+import { Transport } from '../Transport';
+import { Reticulum } from '../Reticulum';
+import { rnsLog, LogLevel } from '../RNS';
+import { MTU } from '../Constants';
+
+// filepath: /C:/Users/jvavruska/dev/@reticulum/reticulum-ts/src/interfaces/Interface.ts
+// Reticulum License
+//
+// Copyright (c) 2016-2025 Mark Qvist
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// - The Software shall not be used in any kind of system which includes amongst
+//   its functions the ability to purposefully do harm to human beings.
+//
+// - The Software shall not be used, directly or indirectly, in the creation of
+//   an artificial intelligence, machine learning or language model training
+//   dataset, including but not limited to any use that contributes to the
+//   training or development of such a model or algorithm.
+//
+// - The above copyright notice and this permission notice shall be included in
+//   all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+
+interface AnnounceQueueEntry {
+  destination: Buffer;
+  time: number; // timestamp in seconds
+  hops: number;
+  emitted: number; // timestamp in seconds
+  raw: Buffer;
+}
+
+interface AnnouncePacket {
+  destinationHash: Buffer;
+  hops: number;
+  raw: Buffer;
+  receivingInterface: Interface;
+}
+
+export enum IFMode {
+  FULL = 0x01,
+  POINT_TO_POINT = 0x02,
+  ACCESS_POINT = 0x03,
+  ROAMING = 0x04,
+  BOUNDARY = 0x05,
+  GATEWAY = 0x06
+}
+
+export class Interface {
+  IN: boolean = false;
+  OUT: boolean = false;
+  FWD: boolean = false;
+  RPT: boolean = false;
+  name?: string;
+
+  // Which interface modes a Transport Node should actively discover paths for.
+  static readonly DISCOVER_PATHS_FOR = [
+    IFMode.ACCESS_POINT,
+    IFMode.GATEWAY,
+    IFMode.ROAMING
+  ];
+
+  // How many samples to use for announce frequency calculations
+  static readonly IA_FREQ_SAMPLES = 6;
+  static readonly OA_FREQ_SAMPLES = 6;
+
+  // Maximum amount of ingress limited announces to hold at any given time.
+  static readonly MAX_HELD_ANNOUNCES = 256;
+
+  // How long a spawned interface will be considered to be newly created.
+  // Two hours by default.
+  static readonly IC_NEW_TIME = 2 * 60 * 60;
+  static readonly IC_BURST_FREQ_NEW = 3.5;
+  static readonly IC_BURST_FREQ = 12;
+  static readonly IC_BURST_HOLD = 1 * 60;
+  static readonly IC_BURST_PENALTY = 5 * 60;
+  static readonly IC_HELD_RELEASE_INTERVAL = 30;
+
+  AUTOCONFIGURE_MTU: boolean = false;
+  FIXED_MTU: boolean = false;
+
+  rxb: number = 0;
+  txb: number = 0;
+  created: number;
+  detached: boolean = false;
+  online: boolean = false;
+  bitrate: number = 62500;
+  hwMtu: number = MTU ; // use default MTU in base class to prevent `undefined` issues
+                        // the actual value will be set in subclasses
+
+  parentInterface?: Interface;
+  spawnedInterfaces?: Interface[];
+  tunnelId?: Buffer;
+  ingressControl: boolean = true;
+  icMaxHeldAnnounces: number = Interface.MAX_HELD_ANNOUNCES;
+  icBurstHold: number = Interface.IC_BURST_HOLD;
+  icBurstActive: boolean = false;
+  icBurstActivated: number = 0;
+  icHeldRelease: number = 0;
+  icBurstFreqNew: number = Interface.IC_BURST_FREQ_NEW;
+  icBurstFreq: number = Interface.IC_BURST_FREQ;
+  icNewTime: number = Interface.IC_NEW_TIME;
+  icBurstPenalty: number = Interface.IC_BURST_PENALTY;
+  icHeldReleaseInterval: number = Interface.IC_HELD_RELEASE_INTERVAL;
+  heldAnnounces: Map<Buffer, AnnouncePacket> = new Map();
+
+  iaFreqDeque: number[] = [];
+  oaFreqDeque: number[] = [];
+
+  announceQueue: AnnounceQueueEntry[] = [];
+  announceCap: number = Reticulum.ANNOUNCE_CAP;
+  announceAllowedAt: number = 0;
+
+  // Interface mode
+  mode?: IFMode;
+
+  // Interface Access Control properties
+  ifacSize?: number;
+  ifacNetname?: string;
+  ifacNetkey?: string;
+  ifacKey?: Buffer;
+  ifacIdentity?: any;
+  ifacSignature?: Buffer;
+
+  // Announce rate control
+  announceRateTarget?: number;
+  announceRateGrace?: number;
+  announceRatePenalty?: number;
+
+  // Interface-specific properties (used by some interface types)
+  clients?: number;
+  peers?: any[];
+
+  constructor() {
+    this.created = Date.now() / 1000;
+  }
+
+  getHash(): Buffer {
+    return Identity.fullHash(Buffer.from(this.toString(), 'utf-8'));
+  }
+
+  // This is a generic function for determining when an interface
+  // should activate ingress limiting. Since this can vary for
+  // different interface types, this function should be overwritten
+  // in case a particular interface requires a different approach.
+  shouldIngressLimit(): boolean {
+    if (this.ingressControl) {
+      const freqThreshold = this.age() < this.icNewTime 
+        ? this.icBurstFreqNew 
+        : this.icBurstFreq;
+      const iaFreq = this.incomingAnnounceFrequency();
+
+      if (this.icBurstActive) {
+        if (iaFreq < freqThreshold && Date.now() / 1000 > this.icBurstActivated + this.icBurstHold) {
+          this.icBurstActive = false;
+          this.icHeldRelease = Date.now() / 1000 + this.icBurstPenalty;
+        }
+        return true;
+      } else {
+        if (iaFreq > freqThreshold) {
+          this.icBurstActive = true;
+          this.icBurstActivated = Date.now() / 1000;
+          return true;
+        } else {
+          return false;
+        }
+      }
+    } else {
+      return false;
+    }
+  }
+
+  optimiseMtu(): void {
+    if (this.AUTOCONFIGURE_MTU) {
+      if (this.bitrate >= 1_000_000_000) {
+        this.hwMtu = 524288;
+      } else if (this.bitrate > 750_000_000) {
+        this.hwMtu = 262144;
+      } else if (this.bitrate > 400_000_000) {
+        this.hwMtu = 131072;
+      } else if (this.bitrate > 200_000_000) {
+        this.hwMtu = 65536;
+      } else if (this.bitrate > 100_000_000) {
+        this.hwMtu = 32768;
+      } else if (this.bitrate > 10_000_000) {
+        this.hwMtu = 16384;
+      } else if (this.bitrate > 5_000_000) {
+        this.hwMtu = 8192;
+      } else if (this.bitrate > 2_000_000) {
+        this.hwMtu = 4096;
+      } else if (this.bitrate > 1_000_000) {
+        this.hwMtu = 2048;
+      } else if (this.bitrate > 62_500) {
+        this.hwMtu = 1024;
+      } 
+    }
+    rnsLog(`${this.toString()} hardware MTU set to ${this.hwMtu}`, LogLevel.DEBUG);
+  }
+
+  age(): number {
+    return Date.now() / 1000 - this.created;
+  }
+
+  holdAnnounce(announcePacket: AnnouncePacket): void {
+    if (this.heldAnnounces.has(announcePacket.destinationHash)) {
+      this.heldAnnounces.set(announcePacket.destinationHash, announcePacket);
+    } else if (this.heldAnnounces.size < this.icMaxHeldAnnounces) {
+      this.heldAnnounces.set(announcePacket.destinationHash, announcePacket);
+    }
+  }
+
+  processHeldAnnounces(): void {
+    try {
+      if (!this.shouldIngressLimit() && this.heldAnnounces.size > 0 && Date.now() / 1000 > this.icHeldRelease) {
+        const freqThreshold = this.age() < this.icNewTime 
+          ? this.icBurstFreqNew 
+          : this.icBurstFreq;
+        const iaFreq = this.incomingAnnounceFrequency();
+        
+        if (iaFreq < freqThreshold) {
+          let selectedAnnouncePacket: AnnouncePacket | null = null;
+          let minHops = Transport.PATHFINDER_M;
+          
+          for (const [, announcePacket] of this.heldAnnounces) {
+            if (announcePacket.hops < minHops) {
+              minHops = announcePacket.hops;
+              selectedAnnouncePacket = announcePacket;
+            }
+          }
+
+          if (selectedAnnouncePacket !== null) {
+            rnsLog(`Releasing held announce packet ${selectedAnnouncePacket} from ${this}`, LogLevel.EXTREME);
+            this.icHeldRelease = Date.now() / 1000 + this.icHeldReleaseInterval;
+            this.heldAnnounces.delete(selectedAnnouncePacket.destinationHash);
+            
+            setImmediate(() => {
+              Transport.inbound(selectedAnnouncePacket!.raw, selectedAnnouncePacket!.receivingInterface);
+            });
+          }
+        }
+      }
+    } catch (e) {
+      rnsLog(`An error occurred while processing held announces for ${this}`, LogLevel.ERROR);
+      rnsLog(`The contained exception was: ${e}`, LogLevel.ERROR);
+    }
+  }
+
+  receivedAnnounce(fromSpawned: boolean = false): void {
+    this.iaFreqDeque.push(Date.now() / 1000);
+    if (this.iaFreqDeque.length > Interface.IA_FREQ_SAMPLES) {
+      this.iaFreqDeque.shift();
+    }
+    
+    if (this.parentInterface != undefined) {
+      this.parentInterface.receivedAnnounce(true);
+    }
+  }
+
+  sentAnnounce(fromSpawned: boolean = false): void {
+    this.oaFreqDeque.push(Date.now() / 1000);
+    if (this.oaFreqDeque.length > Interface.OA_FREQ_SAMPLES) {
+      this.oaFreqDeque.shift();
+    }
+    
+    if (this.parentInterface !== undefined) {
+      this.parentInterface.sentAnnounce(true);
+    }
+  }
+
+  incomingAnnounceFrequency(): number {
+    if (this.iaFreqDeque.length <= 1) {
+      return 0;
+    } else {
+      const dqLen = this.iaFreqDeque.length;
+      let deltaSum = 0;
+      
+      for (let i = 1; i < dqLen; i++) {
+        deltaSum += this.iaFreqDeque[i] - this.iaFreqDeque[i - 1];
+      }
+      deltaSum += Date.now() / 1000 - this.iaFreqDeque[dqLen - 1];
+      
+      if (deltaSum === 0) {
+        return 0;
+      } else {
+        return 1 / (deltaSum / dqLen);
+      }
+    }
+  }
+
+  outgoingAnnounceFrequency(): number {
+    if (this.oaFreqDeque.length <= 1) {
+      return 0;
+    } else {
+      const dqLen = this.oaFreqDeque.length;
+      let deltaSum = 0;
+      
+      for (let i = 1; i < dqLen; i++) {
+        deltaSum += this.oaFreqDeque[i] - this.oaFreqDeque[i - 1];
+      }
+      deltaSum += Date.now() / 1000 - this.oaFreqDeque[dqLen - 1];
+      
+      if (deltaSum === 0) {
+        return 0;
+      } else {
+        return 1 / (deltaSum / dqLen);
+      }
+    }
+  }
+
+  processAnnounceQueue(): void {
+    try {
+      const now = Date.now() / 1000;
+      const stale: AnnounceQueueEntry[] = [];
+      
+      for (const a of this.announceQueue) {
+        if (now > a.time + Reticulum.QUEUED_ANNOUNCE_LIFE) {
+          stale.push(a);
+        }
+      }
+
+      for (const s of stale) {
+        const index = this.announceQueue.indexOf(s);
+        if (index > -1) {
+          this.announceQueue.splice(index, 1);
+        }
+      }
+
+      if (this.announceQueue.length > 0) {
+        const minHops = Math.min(...this.announceQueue.map(e => e.hops));
+        const entries = this.announceQueue
+          .filter(e => e.hops === minHops)
+          .sort((a, b) => a.time - b.time);
+        const selected = entries[0];
+
+        const txTime = (selected.raw.length * 8) / this.bitrate;
+        const waitTime = txTime / this.announceCap;
+        this.announceAllowedAt = now + waitTime;
+
+        this.processOutgoing(selected.raw);
+        this.sentAnnounce();
+
+        const index = this.announceQueue.indexOf(selected);
+        if (index > -1) {
+          this.announceQueue.splice(index, 1);
+        }
+
+        if (this.announceQueue.length > 0) {
+          setTimeout(() => this.processAnnounceQueue(), waitTime * 1000);
+        }
+      }
+    } catch (e) {
+      this.announceQueue = [];
+      rnsLog(`Error while processing announce queue on ${this}. The contained exception was: ${e}`, LogLevel.ERROR);
+      rnsLog('The announce queue for this interface has been cleared.', LogLevel.ERROR);
+    }
+  }
+
+  finalInit(): void {
+    // Override in subclasses
+  }
+
+  detach(): void {
+    // Override in subclasses
+  }
+
+  processOutgoing(data: Buffer): void {
+    // Override in subclasses
+    throw new Error('processOutgoing must be implemented by subclass');
+  }
+
+  toString(): string {
+    return this.name || 'Interface';
+  }
+
+  static getConfigObj(configIn: any): any {
+    // TypeScript doesn't have a direct equivalent to Python's ConfigObj
+    // This would need to be implemented based on your config parsing needs
+    if (typeof configIn === 'object' && configIn !== null) {
+      return configIn;
+    } else {
+      try {
+        return JSON.parse(configIn);
+      } catch (e) {
+        rnsLog(`Could not parse supplied configuration data. The contained exception was: ${e}`, LogLevel.ERROR);
+        throw new Error('Invalid configuration data supplied');
+      }
+    }
+  }
+}

@@ -1,0 +1,419 @@
+import { Interface } from './Interface';
+import { Socket } from 'net';
+import * as net from 'net';
+
+// Reticulum License
+//
+// Copyright (c) 2016-2025 Mark Qvist
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// - The Software shall not be used in any kind of system which includes amongst
+//   its functions the ability to purposefully do harm to human beings.
+//
+// - The Software shall not be used, directly or indirectly, in the creation of
+//   an artificial intelligence, machine learning or language model training
+//   dataset, including but not limited to any use that contributes to the
+//   training or development of such a model or algorithm.
+//
+// - The above copyright notice and this permission notice shall be included in
+//   all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+
+class KISS {
+  static readonly FEND = 0xC0;
+  static readonly FESC = 0xDB;
+  static readonly TFEND = 0xDC;
+  static readonly TFESC = 0xDD;
+  static readonly CMD_UNKNOWN = 0xFE;
+  static readonly CMD_DATA = 0x00;
+  static readonly CMD_TXDELAY = 0x01;
+  static readonly CMD_P = 0x02;
+  static readonly CMD_SLOTTIME = 0x03;
+  static readonly CMD_TXTAIL = 0x04;
+  static readonly CMD_FULLDUPLEX = 0x05;
+  static readonly CMD_SETHARDWARE = 0x06;
+  static readonly CMD_READY = 0x0F;
+  static readonly CMD_RETURN = 0xFF;
+
+  static escape(data: Buffer): Buffer {
+    let result = data;
+    result = Buffer.from(result.toString('binary').replace(/\xdb/g, '\xdb\xdd'), 'binary');
+    result = Buffer.from(result.toString('binary').replace(/\xc0/g, '\xdb\xdc'), 'binary');
+    return result;
+  }
+}
+
+class AX25 {
+  static readonly PID_NOLAYER3 = 0xF0;
+  static readonly CTRL_UI = 0x03;
+  static readonly CRC_CORRECT = Buffer.from([0xF0, 0xB8]);
+  static readonly HEADER_SIZE = 16;
+}
+
+interface AX25KISSConfig {
+  name: string;
+  preamble?: number;
+  txtail?: number;
+  persistence?: number;
+  slottime?: number;
+  flow_control?: boolean;
+  host?: string;
+  port?: number;
+  callsign?: string;
+  ssid?: number;
+}
+
+export class AX25KISSInterface extends Interface {
+  static readonly MAX_CHUNK = 32768;
+  static readonly BITRATE_GUESS = 1200;
+  static readonly DEFAULT_IFAC_SIZE = 8;
+  static readonly HW_MTU = 564;
+
+  private owner: any;
+  private host: string;
+  private port: number;
+  private socket?: Socket;
+  name: string;
+  private srcCall: Buffer;
+  private srcSsid: number;
+  private dstCall: Buffer;
+  private dstSsid: number;
+  private timeout: number;
+  online: boolean = false;
+  bitrate: number;
+  private packetQueue: Buffer[] = [];
+  private flowControl: boolean;
+  private interfaceReady: boolean = false;
+  private flowControlTimeout: number = 5;
+  private flowControlLocked: number;
+  private preamble: number;
+  private txtail: number;
+  private persistence: number;
+  private slottime: number;
+
+  constructor(owner: any, configuration: AX25KISSConfig) {
+    super();
+
+    const name = configuration.name;
+    const preamble = configuration.preamble ?? 350;
+    const txtail = configuration.txtail ?? 20;
+    const persistence = configuration.persistence ?? 64;
+    const slottime = configuration.slottime ?? 20;
+    const flowControl = configuration.flow_control ?? false;
+    const host = configuration.host ?? 'localhost';
+    const port = configuration.port ?? 8001;
+    const callsign = configuration.callsign ?? '';
+    const ssid = configuration.ssid ?? -1;
+
+    this.hwMtu = AX25KISSInterface.HW_MTU;
+
+    this.owner = owner;
+    this.name = name;
+    this.srcCall = Buffer.from(callsign.toUpperCase(), 'ascii');
+    this.srcSsid = ssid;
+    this.dstCall = Buffer.from('APZRNS', 'ascii');
+    this.dstSsid = 0;
+    this.host = host;
+    this.port = port;
+    this.timeout = 100;
+    this.bitrate = AX25KISSInterface.BITRATE_GUESS;
+    this.flowControl = flowControl;
+    this.flowControlLocked = Date.now() / 1000;
+    this.preamble = preamble;
+    this.txtail = txtail;
+    this.persistence = persistence;
+    this.slottime = slottime;
+
+    if (this.srcCall.length < 3 || this.srcCall.length > 6) {
+      throw new Error(`Invalid callsign for ${this.toString()}`);
+    }
+
+    if (this.srcSsid < 0 || this.srcSsid > 15) {
+      throw new Error(`Invalid SSID for ${this.toString()}`);
+    }
+
+    this.openSocket();
+  }
+
+  private openSocket(): void {
+    console.log(`Opening TCP connection to ${this.host}:${this.port}...`);
+    
+    this.socket = net.createConnection({
+      host: this.host,
+      port: this.port,
+    });
+
+    this.socket.on('connect', () => {
+      this.configureDevice();
+    });
+
+    this.socket.on('error', (err) => {
+      console.error(`TCP connection error: ${err.message}`);
+      this.online = false;
+    });
+  }
+
+  private async configureDevice(): Promise<void> {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    
+    this.readLoop();
+    this.online = true;
+    
+    console.log(`TCP connection to ${this.host}:${this.port} established`);
+    console.log('Configuring AX.25 KISS interface parameters...');
+    
+    await this.setPreamble(this.preamble);
+    await this.setTxTail(this.txtail);
+    await this.setPersistence(this.persistence);
+    await this.setSlotTime(this.slottime);
+    await this.setFlowControl(this.flowControl);
+    
+    this.interfaceReady = true;
+    console.log('AX.25 KISS interface configured');
+  }
+
+  private async setPreamble(preamble: number): Promise<void> {
+    const preambleMs = preamble;
+    let preambleValue = Math.floor(preambleMs / 10);
+    preambleValue = Math.max(0, Math.min(255, preambleValue));
+
+    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_TXDELAY, preambleValue, KISS.FEND]);
+    await this.writeSocket(kissCommand);
+  }
+
+  private async setTxTail(txtail: number): Promise<void> {
+    const txtailMs = txtail;
+    let txtailValue = Math.floor(txtailMs / 10);
+    txtailValue = Math.max(0, Math.min(255, txtailValue));
+
+    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_TXTAIL, txtailValue, KISS.FEND]);
+    await this.writeSocket(kissCommand);
+  }
+
+  private async setPersistence(persistence: number): Promise<void> {
+    const persistenceValue = Math.max(0, Math.min(255, persistence));
+    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_P, persistenceValue, KISS.FEND]);
+    await this.writeSocket(kissCommand);
+  }
+
+  private async setSlotTime(slottime: number): Promise<void> {
+    const slottimeMs = slottime;
+    let slottimeValue = Math.floor(slottimeMs / 10);
+    slottimeValue = Math.max(0, Math.min(255, slottimeValue));
+
+    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_SLOTTIME, slottimeValue, KISS.FEND]);
+    await this.writeSocket(kissCommand);
+  }
+
+  private async setFlowControl(flowControl: boolean): Promise<void> {
+    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_READY, 0x01, KISS.FEND]);
+    await this.writeSocket(kissCommand);
+  }
+
+  private writeSocket(data: Buffer): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (!this.socket) {
+        reject(new Error('TCP connection not open'));
+        return;
+      }
+      this.socket.write(data, (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+  }
+
+  private processIncoming(data: Buffer): void {
+    if (data.length > AX25.HEADER_SIZE) {
+      this.rxb += data.length;
+      this.owner.inbound(data.subarray(AX25.HEADER_SIZE), this);
+    }
+  }
+
+  processOutgoing(data: Buffer): void {
+    const datalen = data.length;
+    
+    if (this.online && this.interfaceReady) {
+      if (this.flowControl) {
+        this.interfaceReady = false;
+        this.flowControlLocked = Date.now() / 1000;
+      }
+
+      const encodedDstSsid = Buffer.from([0x60 | (this.dstSsid << 1)]);
+      const encodedSrcSsid = Buffer.from([0x60 | (this.srcSsid << 1) | 0x01]);
+
+      let addr = Buffer.alloc(0);
+
+      for (let i = 0; i < 6; i++) {
+        if (i < this.dstCall.length) {
+          addr = Buffer.concat([addr, Buffer.from([this.dstCall[i] << 1])]);
+        } else {
+          addr = Buffer.concat([addr, Buffer.from([0x20])]);
+        }
+      }
+      addr = Buffer.concat([addr, encodedDstSsid]);
+
+      for (let i = 0; i < 6; i++) {
+        if (i < this.srcCall.length) {
+          addr = Buffer.concat([addr, Buffer.from([this.srcCall[i] << 1])]);
+        } else {
+          addr = Buffer.concat([addr, Buffer.from([0x20])]);
+        }
+      }
+      addr = Buffer.concat([addr, encodedSrcSsid]);
+
+      let frameData: Buffer<ArrayBufferLike> = Buffer.concat([
+        addr,
+        Buffer.from([AX25.CTRL_UI]),
+        Buffer.from([AX25.PID_NOLAYER3]),
+        data
+      ]) as Buffer<ArrayBufferLike>;
+
+      frameData = this.escapeKissData(frameData);
+      const kissFrame = Buffer.concat([
+        Buffer.from([KISS.FEND, 0x00]),
+        frameData,
+        Buffer.from([KISS.FEND])
+      ]);
+
+      this.socket?.write(kissFrame);
+      this.txb += datalen;
+    } else {
+      this.queue(data);
+    }
+  }
+
+  private escapeKissData(data: Buffer): Buffer<ArrayBufferLike> {
+    let result : Buffer<ArrayBufferLike> = Buffer.from([]) as Buffer<ArrayBufferLike>;
+    for (const byte of data) {
+      if (byte === 0xdb) {
+        result = Buffer.concat([result, Buffer.from([0xdb, 0xdd])]) as Buffer<ArrayBufferLike>;
+      } else if (byte === 0xc0) {
+        result = Buffer.concat([result, Buffer.from([0xdb, 0xdc])]) as Buffer<ArrayBufferLike>;
+      } else {
+        result = Buffer.concat([result, Buffer.from([byte])]) as Buffer<ArrayBufferLike>;
+      }
+    }
+    return result;
+  }
+
+  private queue(data: Buffer): void {
+    this.packetQueue.push(data);
+  }
+
+  private processQueue(): void {
+    if (this.packetQueue.length > 0) {
+      const data = this.packetQueue.shift()!;
+      this.interfaceReady = true;
+      this.processOutgoing(data);
+    } else if (this.packetQueue.length === 0) {
+      this.interfaceReady = true;
+    }
+  }
+
+  private readLoop(): void {
+    let inFrame = false;
+    let escape = false;
+    let command = KISS.CMD_UNKNOWN;
+    let dataBuffer = Buffer.alloc(0);
+    let lastReadMs = Date.now();
+
+    this.socket?.on('data', (chunk: Buffer) => {
+      for (let i = 0; i < chunk.length; i++) {
+        const byte = chunk[i];
+        lastReadMs = Date.now();
+
+        if (inFrame && byte === KISS.FEND && command === KISS.CMD_DATA) {
+          inFrame = false;
+          this.processIncoming(dataBuffer);
+        } else if (byte === KISS.FEND) {
+          inFrame = true;
+          command = KISS.CMD_UNKNOWN;
+          dataBuffer = Buffer.alloc(0);
+        } else if (inFrame && dataBuffer.length < AX25KISSInterface.HW_MTU + AX25.HEADER_SIZE) {
+          if (dataBuffer.length === 0 && command === KISS.CMD_UNKNOWN) {
+            command = byte & 0x0F;
+          } else if (command === KISS.CMD_DATA) {
+            if (byte === KISS.FESC) {
+              escape = true;
+            } else {
+              if (escape) {
+                if (byte === KISS.TFEND) {
+                  dataBuffer = Buffer.concat([dataBuffer, Buffer.from([KISS.FEND])]);
+                } else if (byte === KISS.TFESC) {
+                  dataBuffer = Buffer.concat([dataBuffer, Buffer.from([KISS.FESC])]);
+                } else {
+                  dataBuffer = Buffer.concat([dataBuffer, Buffer.from([byte])]);
+                }
+                escape = false;
+              } else {
+                dataBuffer = Buffer.concat([dataBuffer, Buffer.from([byte])]);
+              }
+            }
+          } else if (command === KISS.CMD_READY) {
+            this.processQueue();
+          }
+        }
+      }
+    });
+
+    const checkTimeout = setInterval(() => {
+      const timeSinceLast = Date.now() - lastReadMs;
+      if (dataBuffer.length > 0 && timeSinceLast > this.timeout) {
+        dataBuffer = Buffer.alloc(0);
+        inFrame = false;
+        command = KISS.CMD_UNKNOWN;
+        escape = false;
+      }
+
+      if (this.flowControl && !this.interfaceReady) {
+        if (Date.now() / 1000 > this.flowControlLocked + this.flowControlTimeout) {
+          console.warn(`Interface ${this.toString()} is unlocking flow control due to time-out.`);
+          this.processQueue();
+        }
+      }
+    }, 50);
+
+    this.socket?.on('close', () => {
+      clearInterval(checkTimeout);
+      this.online = false;
+      this.reconnectSocket();
+    });
+  }
+
+  private async reconnectSocket(): Promise<void> {
+    while (!this.online) {
+      await new Promise(resolve => setTimeout(resolve, 5000));
+      console.log(`Attempting to reconnect to ${this.host}:${this.port}...`);
+      try {
+        this.openSocket();
+      } catch (e) {
+        console.error(`Error while reconnecting socket: ${e}`);
+      }
+    }
+    console.log(`Reconnected TCP socket for ${this.toString()}`);
+  }
+  
+
+  shouldIngressLimit(): boolean {
+    return false;
+  }
+
+  toString(): string {
+    return `AX25KISSInterface[${this.name}]`;
+  }
+}

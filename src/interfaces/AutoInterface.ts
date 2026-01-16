@@ -1,0 +1,703 @@
+import { Interface } from './Interface';
+import { Identity } from '../Identity';
+import { Transport } from '../Transport';
+import { Reticulum } from '../Reticulum';
+// import { Cryptography } from '../Cryptography';
+
+import { rnsLog, LogLevel } from '../RNS';
+import * as dgram from 'dgram';
+import * as os from 'os';
+import { promisify } from 'util';
+
+// filepath: c:\Users\jvavruska\dev\@reticulum\reticulum-ts\src\interfaces\AutoInterface.ts
+// Reticulum License
+//
+// Copyright (c) 2016-2025 Mark Qvist
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// - The Software shall not be used in any kind of system which includes amongst
+//   its functions the ability to purposefully do harm to human beings.
+//
+// - The Software shall not be used, directly or indirectly, in the creation of
+//   an artificial intelligence, machine learning or language model training
+//   dataset, including but not limited to any use that contributes to the
+//   training or development of such a model or algorithm.
+//
+// - The above copyright notice and this permission notice shall be included in
+//   all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+
+interface PeerInfo {
+  ifname: string;
+  lastHeard: number;
+  lastOutbound: number;
+}
+
+interface InterfaceConfig {
+  name: string;
+  group_id?: string;
+  discovery_scope?: string;
+  discovery_port?: number;
+  multicast_address_type?: string;
+  data_port?: number;
+  devices?: string[];
+  ignored_devices?: string[];
+  configured_bitrate?: number;
+}
+
+export class AutoInterface extends Interface {
+  static readonly HW_MTU = 1196;
+  static readonly FIXED_MTU = true;
+
+  static readonly DEFAULT_DISCOVERY_PORT = 29716;
+  static readonly DEFAULT_DATA_PORT = 42671;
+  static readonly DEFAULT_GROUP_ID = Buffer.from("reticulum", "utf-8");
+  static readonly DEFAULT_IFAC_SIZE = 16;
+
+  static readonly SCOPE_LINK = "2";
+  static readonly SCOPE_ADMIN = "4";
+  static readonly SCOPE_SITE = "5";
+  static readonly SCOPE_ORGANISATION = "8";
+  static readonly SCOPE_GLOBAL = "e";
+
+  static readonly MULTICAST_PERMANENT_ADDRESS_TYPE = "0";
+  static readonly MULTICAST_TEMPORARY_ADDRESS_TYPE = "1";
+
+  static readonly PEERING_TIMEOUT = 22.0;
+  static readonly ANNOUNCE_INTERVAL = 1.6;
+  static readonly PEER_JOB_INTERVAL = 4.0;
+  static readonly MCAST_ECHO_TIMEOUT = 6.5;
+
+  static readonly ALL_IGNORE_IFS = ["lo0"];
+  static readonly DARWIN_IGNORE_IFS = ["awdl0", "llw0", "lo0", "en5"];
+  static readonly ANDROID_IGNORE_IFS = ["dummy0", "lo", "tun0"];
+
+  static readonly BITRATE_GUESS = 10 * 1000 * 1000;
+
+  static readonly MULTI_IF_DEQUE_LEN = 48;
+  static readonly MULTI_IF_DEQUE_TTL = 0.75;
+
+  name: string;
+  owner: any;
+  online: boolean = false;
+  finalInitDone: boolean = false;
+  peers: Map<string, PeerInfo> = new Map();
+  linkLocalAddresses: string[] = [];
+  adoptedInterfaces: Map<string, string> = new Map();
+  interfaceServers: Map<string, dgram.Socket> = new Map();
+  multicastEchoes: Map<string, number> = new Map();
+  initialEchoes: Map<string, number> = new Map();
+  timedOutInterfaces: Map<string, boolean> = new Map();
+  spawnedInterfaces: Map<string, AutoInterfacePeer> = new Map();
+  writeLock: Promise<void> = Promise.resolve();
+  mifDeque: Buffer[] = [];
+  mifDequeTimes: Array<[Buffer, number]> = [];
+  carrierChanged: boolean = false;
+
+  outboundUdpSocket?: dgram.Socket;
+
+  announceRateTarget?: number;
+  announceInterval: number = AutoInterface.ANNOUNCE_INTERVAL;
+  peerJobInterval: number = AutoInterface.PEER_JOB_INTERVAL;
+  peeringTimeout: number = AutoInterface.PEERING_TIMEOUT;
+  multicastEchoTimeout: number = AutoInterface.MCAST_ECHO_TIMEOUT;
+  reversePeeringInterval: number = this.announceInterval * 3.25;
+
+  allowedInterfaces: string[];
+  ignoredInterfaces: string[];
+  groupId: Buffer;
+  discoveryPort: number;
+  unicastDiscoveryPort: number;
+  multicastAddressType: string;
+  dataPort: number;
+  discoveryScope: string;
+  groupHash: Buffer;
+  mcastDiscoveryAddress: string;
+
+  ifacSize?: number;
+  ifacNetname?: string;
+  ifacNetkey?: string;
+  announceRateGrace?: number;
+  announceRatePenalty?: number;
+  mode?: number;
+  receives: boolean;
+
+  constructor(owner: any, configuration: InterfaceConfig) {
+    super();
+    const c = Interface.getConfigObj(configuration);
+
+    this.hwMtu = AutoInterface.HW_MTU;
+    this.IN = true;
+    this.OUT = false;
+    this.name = c.name;
+    this.owner = owner;
+
+    // Increase peering timeout on Android
+    if (os.platform() === 'android') {
+      this.peeringTimeout *= 1.25;
+    }
+
+    this.allowedInterfaces = c.devices || [];
+    this.ignoredInterfaces = c.ignored_devices || [];
+
+    this.groupId = c.group_id 
+      ? Buffer.from(c.group_id, 'utf-8') 
+      : AutoInterface.DEFAULT_GROUP_ID;
+
+    this.discoveryPort = c.discovery_port || AutoInterface.DEFAULT_DISCOVERY_PORT;
+    this.unicastDiscoveryPort = this.discoveryPort + 1;
+
+    const matLower = c.multicast_address_type?.toLowerCase();
+    if (matLower === "permanent") {
+      this.multicastAddressType = AutoInterface.MULTICAST_PERMANENT_ADDRESS_TYPE;
+    } else {
+      this.multicastAddressType = AutoInterface.MULTICAST_TEMPORARY_ADDRESS_TYPE;
+    }
+
+    this.dataPort = c.data_port || AutoInterface.DEFAULT_DATA_PORT;
+
+    const dsLower = c.discovery_scope?.toLowerCase();
+    switch (dsLower) {
+      case "admin": this.discoveryScope = AutoInterface.SCOPE_ADMIN; break;
+      case "site": this.discoveryScope = AutoInterface.SCOPE_SITE; break;
+      case "organisation": this.discoveryScope = AutoInterface.SCOPE_ORGANISATION; break;
+      case "global": this.discoveryScope = AutoInterface.SCOPE_GLOBAL; break;
+      default: this.discoveryScope = AutoInterface.SCOPE_LINK;
+    }
+
+    this.groupHash = Identity.fullHash(this.groupId);
+    const g = this.groupHash;
+    let gt = "0";
+    gt += ":" + this.toHex(g.readUInt16BE(2));
+    gt += ":" + this.toHex(g.readUInt16BE(4));
+    gt += ":" + this.toHex(g.readUInt16BE(6));
+    gt += ":" + this.toHex(g.readUInt16BE(8));
+    gt += ":" + this.toHex(g.readUInt16BE(10));
+    gt += ":" + this.toHex(g.readUInt16BE(12));
+    this.mcastDiscoveryAddress = `ff${this.multicastAddressType}${this.discoveryScope}:${gt}`;
+
+    let suitableInterfaces = 0;
+    const networkInterfaces = os.networkInterfaces();
+
+    for (const [ifname, addresses] of Object.entries(networkInterfaces)) {
+      try {
+        if (this.shouldSkipInterface(ifname)) {
+          continue;
+        }
+
+        if (!addresses) continue;
+
+        const ipv6Addresses = addresses.filter(addr => addr.family === 'IPv6');
+        let linkLocalAddr: string | null = null;
+
+        for (const address of ipv6Addresses) {
+          if (address.address.startsWith('fe80:')) {
+            linkLocalAddr = this.descopeLinklocal(address.address);
+            this.linkLocalAddresses.push(linkLocalAddr);
+            this.adoptedInterfaces.set(ifname, linkLocalAddr);
+            this.multicastEchoes.set(ifname, Date.now() / 1000);
+            
+            rnsLog(`${this} Selecting link-local address ${linkLocalAddr} for interface ${ifname}`, LogLevel.EXTREME);
+            break;
+          }
+        }
+
+        if (!linkLocalAddr) {
+          rnsLog(`${this} No link-local IPv6 address configured for ${ifname}, skipping interface`, LogLevel.EXTREME);
+          continue;
+        }
+
+        this.setupDiscoveryListeners(ifname, linkLocalAddr);
+        suitableInterfaces++;
+
+      } catch (e) {
+        rnsLog(`Could not configure the system interface ${ifname} for use with ${this}, skipping it. The contained exception was: ${e}`, LogLevel.ERROR);
+      }
+    }
+
+    if (suitableInterfaces === 0) {
+      rnsLog(`${this} could not autoconfigure. This interface currently provides no connectivity.`, LogLevel.WARNING);
+    } else {
+      this.receives = true;
+      this.bitrate = c.configured_bitrate || AutoInterface.BITRATE_GUESS;
+    }
+  }
+
+  private toHex(value: number): string {
+    return value.toString(16).padStart(2, '0');
+  }
+
+  private shouldSkipInterface(ifname: string): boolean {
+    if (os.platform() === 'darwin' && AutoInterface.DARWIN_IGNORE_IFS.includes(ifname) && !this.allowedInterfaces.includes(ifname)) {
+      rnsLog(`${this} skipping Darwin AWDL or tethering interface ${ifname}`, LogLevel.EXTREME);
+      return true;
+    }
+    
+    if (os.platform() === 'android' && AutoInterface.ANDROID_IGNORE_IFS.includes(ifname) && !this.allowedInterfaces.includes(ifname)) {
+      rnsLog(`${this} skipping Android system interface ${ifname}`, LogLevel.EXTREME);
+      return true;
+    }
+
+    if (this.ignoredInterfaces.includes(ifname)) {
+      rnsLog(`${this} ignoring disallowed interface ${ifname}`, LogLevel.EXTREME);
+      return true;
+    }
+
+    if (AutoInterface.ALL_IGNORE_IFS.includes(ifname)) {
+      rnsLog(`${this} skipping interface ${ifname}`, LogLevel.EXTREME);
+      return true;
+    }
+
+    if (this.allowedInterfaces.length > 0 && !this.allowedInterfaces.includes(ifname)) {
+      rnsLog(`${this} ignoring interface ${ifname} since it was not allowed`, LogLevel.EXTREME);
+      return true;
+    }
+
+    return false;
+  }
+
+  private descopeLinklocal(linkLocalAddr: string): string {
+    // Drop scope specifier expressed as %ifname
+    linkLocalAddr = linkLocalAddr.split('%')[0];
+    // Drop embedded scope specifier
+    linkLocalAddr = linkLocalAddr.replace(/fe80:[0-9a-f]*::/, 'fe80::');
+    return linkLocalAddr;
+  }
+
+  private setupDiscoveryListeners(ifname: string, linkLocalAddr: string): void {
+    // Setup unicast discovery socket
+    const unicastSocket = dgram.createSocket({ type: 'udp6', reuseAddr: true });
+    unicastSocket.bind(this.unicastDiscoveryPort, linkLocalAddr, () => {
+      rnsLog(`${this} Creating unicast discovery listener on ${ifname} with address ${linkLocalAddr}`, LogLevel.EXTREME);
+      this.discoveryHandler(unicastSocket, ifname, false);
+    });
+
+    // Setup multicast discovery socket
+    const mcastSocket = dgram.createSocket({ type: 'udp6', reuseAddr: true });
+    mcastSocket.bind(this.discoveryPort, () => {
+      rnsLog(`${this} Creating multicast discovery listener on ${ifname} with address ${this.mcastDiscoveryAddress}`, LogLevel.EXTREME);
+      try {
+        mcastSocket.addMembership(this.mcastDiscoveryAddress, linkLocalAddr);
+        mcastSocket.setMulticastInterface(`::%${ifname}`);
+      } catch (e) {
+        rnsLog(`Error setting up multicast on ${ifname}: ${e}`, LogLevel.ERROR);
+      }
+      this.discoveryHandler(mcastSocket, ifname, true);
+    });
+  }
+
+  private discoveryHandler(socket: dgram.Socket, ifname: string, announce: boolean): void {
+    if (announce) {
+      this.announceHandler(ifname);
+    }
+
+    socket.on('message', (data, rinfo) => {
+      if (this.finalInitDone) {
+        const peeringHash = data.subarray(0, Identity.HASHLENGTH / 8);
+        const expectedHash = Identity.fullHash(Buffer.concat([this.groupId, Buffer.from(rinfo.address, 'utf-8')]));
+        
+        if (peeringHash.equals(expectedHash)) {
+          this.addPeer(rinfo.address, ifname);
+        } else {
+          rnsLog(`${this} received peering packet on ${ifname} from ${rinfo.address}, but authentication hash was incorrect.`, LogLevel.DEBUG);
+        }
+      }
+    });
+
+    socket.on('error', (err) => {
+      rnsLog(`Discovery socket error on ${ifname}: ${err}`, LogLevel.ERROR);
+    });
+  }
+
+  private async announceHandler(ifname: string): Promise<void> {
+    while (true) {
+      await this.peerAnnounce(ifname);
+      await this.sleep(this.announceInterval * 1000);
+    }
+  }
+
+  private async peerAnnounce(ifname: string): Promise<void> {
+    try {
+      const linkLocalAddress = this.adoptedInterfaces.get(ifname);
+      if (!linkLocalAddress) return;
+
+      const discoveryToken = Identity.fullHash(Buffer.concat([this.groupId, Buffer.from(linkLocalAddress, 'utf-8')]));
+      const announceSocket = dgram.createSocket('udp6');
+      
+      announceSocket.setMulticastInterface(`::%${ifname}`);
+      await promisify(announceSocket.send.bind(announceSocket))(
+        discoveryToken, 
+        this.discoveryPort, 
+        this.mcastDiscoveryAddress
+      );
+      announceSocket.close();
+    } catch (e) {
+      if (!this.timedOutInterfaces.get(ifname)) {
+        rnsLog(`${this} Detected possible carrier loss on ${ifname}: ${e}`, LogLevel.WARNING);
+      }
+    }
+  }
+
+  private async reverseAnnounce(ifname: string, peerAddr: string): Promise<void> {
+    try {
+      const linkLocalAddress = this.adoptedInterfaces.get(ifname);
+      if (!linkLocalAddress) return;
+
+      const discoveryToken = Identity.fullHash(Buffer.concat([this.groupId, Buffer.from(linkLocalAddress, 'utf-8')]));
+      const announceSocket = dgram.createSocket('udp6');
+      
+      await promisify(announceSocket.send.bind(announceSocket))(
+        discoveryToken,
+        this.unicastDiscoveryPort,
+        `${peerAddr}%${ifname}`
+      );
+      announceSocket.close();
+    } catch (e) {
+      rnsLog(`Could not send reverse peering packet to ${peerAddr} on ${ifname}: ${e}`, LogLevel.ERROR);
+    }
+  }
+
+  async finalInit(): Promise<void> {
+    const peeringWait = this.announceInterval * 1.2;
+    rnsLog(`${this} discovering peers for ${peeringWait.toFixed(2)} seconds...`, LogLevel.VERBOSE);
+
+    for (const [ifname, localAddr] of this.adoptedInterfaces) {
+      const dataSocket = dgram.createSocket({ type: 'udp6', reuseAddr: true });
+      dataSocket.bind(this.dataPort, localAddr, () => {
+        rnsLog(`${this} Data server listening on ${localAddr}:${this.dataPort}`, LogLevel.EXTREME);
+      });
+
+      dataSocket.on('message', (data, rinfo) => {
+        this.processIncoming(data, rinfo.address);
+      });
+
+      this.interfaceServers.set(ifname, dataSocket);
+    }
+
+    this.peerJobs();
+    await this.sleep(peeringWait * 1000);
+
+    this.online = true;
+    this.finalInitDone = true;
+  }
+
+  private async peerJobs(): Promise<void> {
+    while (true) {
+      await this.sleep(this.peerJobInterval * 1000);
+      const now = Date.now() / 1000;
+      const timedOutPeers: string[] = [];
+
+      // Check for timed out peers
+      for (const [peerAddr, peer] of this.peers) {
+        if (now > peer.lastHeard + this.peeringTimeout) {
+          timedOutPeers.push(peerAddr);
+        }
+      }
+
+      // Remove timed out peers
+      for (const peerAddr of timedOutPeers) {
+        const removedPeer = this.peers.get(peerAddr);
+        this.peers.delete(peerAddr);
+        
+        const spawnedInterface = this.spawnedInterfaces.get(peerAddr);
+        if (spawnedInterface) {
+          spawnedInterface.detach();
+          spawnedInterface.teardown();
+        }
+        
+        rnsLog(`${this} removed peer ${peerAddr} on ${removedPeer?.ifname}`, LogLevel.DEBUG);
+      }
+
+      // Send reverse peering packets
+      for (const [peerAddr, peer] of this.peers) {
+        try {
+          if (now > peer.lastOutbound + this.reversePeeringInterval) {
+            await this.reverseAnnounce(peer.ifname, peerAddr);
+            peer.lastOutbound = Date.now() / 1000;
+          }
+        } catch (e) {
+          rnsLog(`Error while sending reverse peering packet to ${peerAddr}: ${e}`, LogLevel.ERROR);
+        }
+      }
+
+      // Check multicast echo timeouts
+      for (const [ifname] of this.adoptedInterfaces) {
+        const lastMulticastEcho = this.multicastEchoes.get(ifname) || 0;
+        const multicastEchoReceived = this.initialEchoes.has(ifname);
+
+        if (now - lastMulticastEcho > this.multicastEchoTimeout) {
+          if (this.timedOutInterfaces.get(ifname) === false) {
+            this.carrierChanged = true;
+            rnsLog(`Multicast echo timeout for ${ifname}. Carrier lost.`, LogLevel.WARNING);
+          }
+          this.timedOutInterfaces.set(ifname, true);
+        } else {
+          if (this.timedOutInterfaces.get(ifname) === true) {
+            this.carrierChanged = true;
+            rnsLog(`${this} Carrier recovered on ${ifname}`, LogLevel.WARNING);
+          }
+          this.timedOutInterfaces.set(ifname, false);
+        }
+
+        if (!multicastEchoReceived) {
+          rnsLog(`${this} No multicast echoes received on ${ifname}. The networking hardware or a firewall may be blocking multicast traffic.`, LogLevel.ERROR);
+        }
+      }
+    }
+  }
+
+  get peerCount(): number {
+    return this.spawnedInterfaces.size;
+  }
+
+  addPeer(addr: string, ifname: string): void {
+    if (this.linkLocalAddresses.includes(addr)) {
+      const matchedIfname = Array.from(this.adoptedInterfaces.entries())
+        .find(([_, address]) => address === addr)?.[0];
+
+      if (matchedIfname) {
+        this.multicastEchoes.set(matchedIfname, Date.now() / 1000);
+        if (!this.initialEchoes.has(matchedIfname)) {
+          this.initialEchoes.set(matchedIfname, Date.now() / 1000);
+        }
+      } else {
+        rnsLog(`${this} received multicast echo on unexpected interface ${ifname}`, LogLevel.WARNING);
+      }
+    } else {
+      if (!this.peers.has(addr)) {
+        this.peers.set(addr, {
+          ifname,
+          lastHeard: Date.now() / 1000,
+          lastOutbound: Date.now() / 1000
+        });
+
+        const spawnedInterface = new AutoInterfacePeer(this, addr, ifname);
+        spawnedInterface.OUT = this.OUT;
+        spawnedInterface.IN = this.IN;
+        spawnedInterface.parent_interface = this;
+        spawnedInterface.bitrate = this.bitrate;
+
+        spawnedInterface.ifacSize = this.ifacSize;
+        spawnedInterface.ifacNetname = this.ifacNetname;
+        spawnedInterface.ifacNetkey = this.ifacNetkey;
+
+        if (spawnedInterface.ifacNetname || spawnedInterface.ifacNetkey) {
+          let ifacOrigin = Buffer.alloc(0);
+          if (spawnedInterface.ifacNetname) {
+            ifacOrigin = Buffer.concat([ifacOrigin, Identity.fullHash(Buffer.from(spawnedInterface.ifacNetname, 'utf-8'))]);
+          }
+          if (spawnedInterface.ifacNetkey) {
+            ifacOrigin = Buffer.concat([ifacOrigin, Identity.fullHash(Buffer.from(spawnedInterface.ifacNetkey, 'utf-8'))]);
+          }
+
+          const ifacOriginHash = Identity.fullHash(ifacOrigin);
+          spawnedInterface.ifacKey = Cryptography.hkdf(
+            64,
+            ifacOriginHash,
+            Reticulum.IFAC_SALT,
+            null
+          );
+          spawnedInterface.ifacIdentity = Identity.fromBytes(spawnedInterface.ifacKey);
+          spawnedInterface.ifacSignature = spawnedInterface.ifacIdentity.sign(Identity.fullHash(spawnedInterface.ifacKey));
+        }
+
+        spawnedInterface.announceRateTarget = this.announceRateTarget;
+        spawnedInterface.announceRateGrace = this.announceRateGrace;
+        spawnedInterface.announceRatePenalty = this.announceRatePenalty;
+        spawnedInterface.mode = this.mode;
+        spawnedInterface.hwMtu = this.hwMtu;
+        spawnedInterface.online = true;
+
+        Transport.interfaces.push(spawnedInterface);
+
+        const existingInterface = this.spawnedInterfaces.get(addr);
+        if (existingInterface) {
+          existingInterface.detach();
+          existingInterface.teardown();
+        }
+        this.spawnedInterfaces.set(addr, spawnedInterface);
+
+        rnsLog(`${this} added peer ${addr} on ${ifname}`, LogLevel.DEBUG);
+      } else {
+        this.refreshPeer(addr);
+      }
+    }
+  }
+
+  refreshPeer(addr: string): void {
+    try {
+      const peer = this.peers.get(addr);
+      if (peer) {
+        peer.lastHeard = Date.now() / 1000;
+      }
+    } catch (e) {
+      rnsLog(`An error occurred while refreshing peer ${addr} on ${this}: ${e}`, LogLevel.ERROR);
+    }
+  }
+
+  processIncoming(data: Buffer, addr?: string): void {
+    if (this.online && addr && this.spawnedInterfaces.has(addr)) {
+      this.spawnedInterfaces.get(addr)!.processIncoming(data, addr);
+    }
+  }
+
+  processOutgoing(data: Buffer): void {
+    // Override if needed
+  }
+
+  shouldIngressLimit(): boolean {
+    return false;
+  }
+
+  detach(): void {
+    this.online = false;
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  toString(): string {
+    return `AutoInterface[${this.name}]`;
+  }
+}
+
+export class AutoInterfacePeer extends Interface {
+  owner: AutoInterface;
+  addr: string;
+  ifname: string;
+  peerAddr?: string;
+
+  ifacSize?: number;
+  ifacNetname?: string;
+  ifacNetkey?: string;
+  ifacKey?: Buffer;
+  ifacIdentity?: Identity;
+  ifacSignature?: Buffer;
+  announceRateTarget?: number | null;
+  announceRateGrace?: number;
+  announceRatePenalty?: number;
+  mode?: number;
+  writeLock: any;
+
+  constructor(owner: AutoInterface, addr: string, ifname: string) {
+    super();
+    this.owner = owner;
+    this.parent_interface = owner;
+    this.addr = addr;
+    this.ifname = ifname;
+    this.hwMtu = owner.hwMtu;
+    this.FIXED_MTU = AutoInterface.FIXED_MTU;
+  }
+
+  toString(): string {
+    return `AutoInterfacePeer[${this.ifname}/${this.addr}]`;
+  }
+
+  processIncoming(data: Buffer, addr?: string): void {
+    if (this.online && this.owner.online) {
+      const dataHash = Identity.fullHash(data);
+      let dequeHit = false;
+
+      const hashIndex = this.owner.mifDeque.findIndex(h => h.equals(dataHash));
+      if (hashIndex !== -1) {
+        for (const [hash, time] of this.owner.mifDequeTimes) {
+          if (hash.equals(dataHash) && Date.now() / 1000 < time + AutoInterface.MULTI_IF_DEQUE_TTL) {
+            dequeHit = true;
+            break;
+          }
+        }
+      }
+
+      if (!dequeHit) {
+        this.owner.refreshPeer(this.addr);
+        
+        this.owner.mifDeque.push(dataHash);
+        if (this.owner.mifDeque.length > AutoInterface.MULTI_IF_DEQUE_LEN) {
+          this.owner.mifDeque.shift();
+        }
+        
+        this.owner.mifDequeTimes.push([dataHash, Date.now() / 1000]);
+        if (this.owner.mifDequeTimes.length > AutoInterface.MULTI_IF_DEQUE_LEN) {
+          this.owner.mifDequeTimes.shift();
+        }
+
+        this.rxb += data.length;
+        this.owner.rxb += data.length;
+        this.owner.owner.inbound(data, this);
+      }
+    }
+  }
+
+  processOutgoing(data: Buffer): void {
+    if (this.online) {
+      this.writeLock = this.writeLock.then(async () => {
+        try {
+          if (!this.owner.outboundUdpSocket) {
+            this.owner.outboundUdpSocket = dgram.createSocket('udp6');
+          }
+          
+          if (!this.peerAddr) {
+            this.peerAddr = `${this.addr}%${this.ifname}`;
+          }
+
+          await promisify(this.owner.outboundUdpSocket.send.bind(this.owner.outboundUdpSocket))(
+            data,
+            this.owner.dataPort,
+            this.peerAddr
+          );
+
+          this.txb += data.length;
+          this.owner.txb += data.length;
+        } catch (e) {
+          rnsLog(`Could not transmit on ${this}. The contained exception was: ${e}`, LogLevel.ERROR);
+        }
+      });
+    }
+  }
+
+  detach(): void {
+    this.online = false;
+    this.detached = true;
+  }
+
+  teardown(): void {
+    if (!this.detached) {
+      rnsLog(`The interface ${this} experienced an unrecoverable error and is being torn down.`, LogLevel.ERROR);
+      if (Reticulum.panicOnInterfaceError) {
+        // Implement panic if needed
+      }
+    } else {
+      rnsLog(`The interface ${this} is being torn down.`, LogLevel.VERBOSE);
+    }
+
+    this.online = false;
+    this.OUT = false;
+    this.IN = false;
+
+    this.owner.spawnedInterfaces.delete(this.addr);
+
+    const index = Transport.interfaces.indexOf(this);
+    if (index > -1) {
+      Transport.interfaces.splice(index, 1);
+    }
+  }
+
+  shouldIngressLimit(): boolean {
+    return false;
+  }
+}

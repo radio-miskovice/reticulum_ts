@@ -1,14 +1,16 @@
-/*************************
- *
+import * as os from "os";
+import * as path from "path";
+import * as fs from "fs";
+
+/**
  * Reticulum License
  *
- * Copyright(c) 2016 - 2025 Mark Qvist
- * Translation to Typescript 2025 Jindra Vavruska
+ * Copyright (c) 2016-2025 Mark Qvist
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files(the "Software"), to deal
+ * of this software and associated documentation files (the "Software"), to deal
  * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and / or sell
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  * copies of the Software, and to permit persons to whom the Software is
  * furnished to do so, subject to the following conditions:
  *
@@ -25,635 +27,925 @@
  *
  * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.IN NO EVENT SHALL THE
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
  * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
  * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  */
-import {
-  ANNOUNCE_CAP,
-  IFAC_MIN_SIZE,
-  IFAC_SALT,
-  LINK_MTU_DISCOVERY,
-  MINIMUM_BITRATE,
-  MTU,
-  TRUNCATED_HASHBYTES,
-} from "./Constants";
-import * as RNS from "./RNS";
 
-import { config } from "process";
-import { LOGLEVEL, setLogLevel, log as logrns } from "./RNS";
 import { Transport } from "./Transport";
-import { homedir } from "os";
-import * as fs from "fs";
-import * as path from "path";
-import * as os from "os";
-import * as Utils from "./platform_utilities";
-import { booleanFrom, parseConfig } from "./config_object";
-import * as Interfaces from "./Interfaces";
 import { Identity } from "./Identity";
-import * as crypto from "crypto";
+import { Interface, IFMode } from "./interfaces/Interface";
+import * as RNS from "./RNS";
+import { booleanFrom, parseConfig } from "./config_object";
+import { LogLevel, rnsLog } from "./RNS";
+
+export let loglevel = LogLevel.NOTICE;
 
 /**
- *     This class is used to initialise access to Reticulum within a
-    program. You must create exactly one instance of this class before
-    carrying out any other RNS operations, such as creating destinations
-    or sending traffic. Every independently executed program must create
-    their own instance of the Reticulum class, but Reticulum will
-    automatically handle inter-program communication on the same system,
-    and expose all connected programs to external interfaces as well.
-
-    As soon as an instance of this class is created, Reticulum will start
-    opening and configuring any hardware devices specified in the supplied
-    configuration.
-
-    Currently the first running instance must be kept running while other
-    local instances are connected, as the first created instance will
-    act as a master instance that directly communicates with external
-    hardware such as modems, TNCs and radios. If a master instance is
-    asked to exit, it will not exit until all client processes have
-    terminated (unless killed forcibly).
-
-    If you are running Reticulum on a system with several different
-    programs that use RNS starting and terminating at different times,
-    it will be advantageous to run a master RNS instance as a daemon for
-    other programs to use on demand.
+ * This class is used to initialise access to Reticulum within a
+ * program. You must create exactly one instance of this class before
+ * carrying out any other RNS operations, such as creating destinations
+ * or sending traffic.
  */
 
-const USERDIR = homedir();
-const DEFAULT_DIR = "/etc/reticulum/";
-const RESOURCE_CACHE = 24 * 60 * 60; // 1 day in seconds
-const JOB_INTERVAL = 5 * 60;
-const CLEAN_INTERVAL = 15 * 60;
-const PERSIST_INTERVAL = 60 * 60 * 12;
-const GRACIOUS_PERSIST_INTERVAL = 60 * 5;
-
-interface RnsOptions {
-  configdir: string;
-  loglevel: LOGLEVEL;
-  logdest: string;
-  verbose: boolean;
-  requireSharedInstance: boolean;
-  sharedInstanceType: string;
-}
-
-type RnsFileConfig = {
-  [key: string]: any;
-};
-
 export class Reticulum {
-  static router?: any;
-  static config?: any;
-  static userDir?: string = USERDIR;
-  static configDir?: string;
-  static configPath?: string;
-  static storagePath: string | undefined;
-  static cachePath?: string;
-  static resourcePath?: string;
-  static interfacePath?: string;
-  private static instance?: Reticulum;
-  private static interfaceDetachRan: boolean = false;
-  private static exitHandlerRan: boolean = false;
-  static transportEnabled: boolean = false;
-  static linkMtuDiscovery: boolean = true;
-  static remoteManagementAllowed: boolean = false;
-  static useImplicitProof: boolean = true;
-  static allowProbes: boolean = false;
-  static panicOnInterfaceError: boolean = false;
-  static instanceName?: string;
-  static forceSharedInstanceBitrate?: number;
-  localInterfacePort: number;
-  localControlPort: number;
-  localSocketPath: string | undefined;
-  shareInstance: boolean;
-  sharedInstanceType: string | undefined;
-  rpcListener: string | undefined;
-  rpcKey: Buffer | undefined;
-  rpcType: string;
-  rpcSocketPath: string | undefined;
-  rpcHost: string = "127.0.0.1";
-  useAfUnix: boolean;
-  ifacSalt: Buffer<ArrayBuffer>;
-  requestedLoglevel: LOGLEVEL;
-  requestedVerbosity: boolean;
-  isSharedInstance: boolean;
-  sharedInstanceInterface: undefined;
-  requireShared: boolean;
-  isConnectedToSharedInstance: boolean;
-  isStandaloneInstance: boolean;
-  jobsThread: undefined;
-  lastDataPersist: number;
-  lastCacheClean: number;
-  sharedInstancePort?: number;
-  // This exit handler is called whenever Reticulum is asked to
-  // shut down, and will in turn call exit handlers in other
-  // classes, saving necessary information to disk and carrying
-  // out cleanup operations.
-  static exitHandler() {
-    if (!Reticulum.exitHandlerRan) {
-      Reticulum.exitHandlerRan = true;
-      if (!Reticulum.interfaceDetachRan) Transport.detachInterfaces();
+  /**
+   * The MTU that Reticulum adheres to, and will expect other peers to
+   * adhere to. By default, the MTU is 500 bytes.
+   */
+  static readonly MTU = 500;
+
+  /**
+   * Whether automatic link MTU discovery is enabled by default in this
+   * release.
+   */
+  static readonly LINK_MTU_DISCOVERY = true;
+
+  static readonly MAX_QUEUED_ANNOUNCES = 16384;
+  static readonly QUEUED_ANNOUNCE_LIFE = 60 * 60 * 24;
+
+  /**
+   * The maximum percentage of interface bandwidth that, at any given time,
+   * may be used to propagate announces.
+   */
+  static readonly ANNOUNCE_CAP = 2;
+
+  /**
+   * Minimum bitrate required across a medium for Reticulum to be able
+   * to successfully establish links. Currently 5 bits per second.
+   */
+  static readonly MINIMUM_BITRATE = 5;
+
+  static readonly DEFAULT_PER_HOP_TIMEOUT = 6;
+
+  static readonly TRUNCATED_HASHLENGTH = 128;
+
+  static readonly HEADER_MINSIZE =
+    2 + 1 + (Reticulum.TRUNCATED_HASHLENGTH / 8) * 1;
+  static readonly HEADER_MAXSIZE =
+    2 + 1 + (Reticulum.TRUNCATED_HASHLENGTH / 8) * 2;
+  static readonly IFAC_MIN_SIZE = 1;
+  static readonly IFAC_SALT = Buffer.from(
+    "adf54d882c9a9b80771eb4995d702d4a3e733391b2a0f53f416d9f907e55cff8",
+    "hex"
+  );
+
+  static readonly MDU =
+    Reticulum.MTU - Reticulum.HEADER_MAXSIZE - Reticulum.IFAC_MIN_SIZE;
+
+  static readonly RESOURCE_CACHE = 24 * 60 * 60;
+  static readonly JOB_INTERVAL = 5 * 60;
+  static readonly CLEAN_INTERVAL = 15 * 60;
+  static readonly PERSIST_INTERVAL = 60 * 60 * 12;
+  static readonly GRACIOUS_PERSIST_INTERVAL = 60 * 5;
+
+  static router: any = null;
+  static config: any = null;
+
+  static userdir = os.homedir();
+  static configdir?: string;
+  static configpath = "";
+  static storagepath = "";
+  static cachepath = "";
+  static interfacepath = "";
+
+  private static __instance?: Reticulum;
+  private static __interface_detach_ran = false;
+  private static __exit_handler_ran = false;
+  private static __transport_enabled = false;
+  private static __link_mtu_discovery = Reticulum.LINK_MTU_DISCOVERY;
+  private static __remote_management_enabled = false;
+  private static __use_implicit_proof = true;
+  private static __allow_probes = false;
+
+  static panic_on_interface_error = false;
+
+  private local_interface_port = 37428;
+  private local_control_port = 37429;
+  private local_socket_path?: string;
+  private share_instance = true;
+  private shared_instance_type?: string;
+  private rpc_listener: any = null;
+  private rpc_key?: Buffer;
+  private rpc_type = "AF_INET";
+  private use_af_unix = false;
+  private ifac_salt = Reticulum.IFAC_SALT;
+  private requested_loglevel?: number;
+  private requested_verbosity?: number;
+  private is_shared_instance = false;
+  private shared_instance_interface: any = null;
+  private require_shared = false;
+  private is_connected_to_shared_instance = false;
+  private is_standalone_instance = false;
+  private jobs_thread?: NodeJS.Timeout;
+  private last_data_persist = Date.now() / 1000;
+  private last_cache_clean = 0;
+  private rpc_addr: any = null;
+  static panicOnInterfaceError: any;
+
+  // Static Methods
+
+  static exitHandler(): void {
+    if (!Reticulum.__exit_handler_ran) {
+      Reticulum.__exit_handler_ran = true;
+      // Cleanup operations would go here
+      if (!Reticulum.__interface_detach_ran) {
+        Reticulum.__interface_detach_ran = true;
+        // Detach interfaces here
+        Transport.detachInterfaces;
+      }
+      Transport.exitHandler();
+      Identity.exit_handler();
     }
   }
 
-  static signalHandler( signal, frame ) {
+  static signalHandler(signal: string): void {
     Transport.detachInterfaces();
-    Reticulum.interfaceDetachRan = true;
+    Reticulum.__interface_detach_ran = true;
     RNS.exit(0);
   }
 
+  /**
+   *
+   * @returns
+   */
   static getInstance(): Reticulum | undefined {
-    return Reticulum.instance;
+    return Reticulum.__instance;
   }
 
-  constructor(configdir?: string, options?: Partial<RnsOptions>) {
-    if (Reticulum.instance)
+  static shouldUseImplicitProof(): boolean {
+    return Reticulum.__use_implicit_proof;
+  }
+
+  static transportEnabled(): boolean {
+    return Reticulum.__transport_enabled;
+  }
+
+  static linkMtuDiscovery(): boolean {
+    return Reticulum.__link_mtu_discovery;
+  }
+
+  static remoteManagementEnabled(): boolean {
+    return Reticulum.__remote_management_enabled;
+  }
+
+  static probeDestinationEnabled(): boolean {
+    return Reticulum.__allow_probes;
+  }
+
+  // Constructor
+
+  /**
+   * Initialises and starts a Reticulum instance. This must be
+   * done before any other operations, and Reticulum will not
+   * pass any traffic before being instantiated.
+   *
+   * @param configdir Full path to a Reticulum configuration directory.
+   * @param loglevel The minimum log level to output.
+   * @param logdest Specifies where logging output should be sent.
+   * @param verbosity The verbosity level of console output.
+   * @param require_shared_instance Whether to require connection to a shared instance.
+   * @param shared_instance_type The type of shared instance to connect to.
+   */
+  constructor(
+    options: {
+      configdir?: string;
+      loglevel?: number;
+      logdest?: any;
+      verbosity?: number;
+      require_shared_instance?: boolean;
+      shared_instance_type?: string;
+    } = {}
+  ) {
+    if (Reticulum.__instance !== undefined) {
       throw new Error(
         "Attempt to reinitialise Reticulum, when it was already running"
       );
-    Reticulum.instance = this;
-    // TODO: python RNS.vendor.platformutils.platform_checks()
-    if (configdir) {
-      Reticulum.configDir = configdir;
-    } else {
-      if (
-        fs
-          .statSync(path.join(DEFAULT_DIR, "config"), { throwIfNoEntry: false })
-          ?.isFile()
-      )
-        Reticulum.configDir = DEFAULT_DIR;
-      else if (
-        fs
-          .statSync(path.join(USERDIR, ".config", "reticulum", "config"), {
-            throwIfNoEntry: false,
-          })
-          ?.isFile()
-      )
-        Reticulum.configDir = path.join(USERDIR, ".config", "reticulum");
-      else Reticulum.configDir = path.join(USERDIR, ".reticulum");
     }
-    Reticulum.configPath = path.join(Reticulum.configDir, "config");
-    Reticulum.storagePath = path.join(Reticulum.configDir, "storage");
-    Reticulum.cachePath = path.join(Reticulum.storagePath, "cache");
-    Reticulum.interfacePath = path.join(Reticulum.storagePath, "interfaces");
-    Reticulum.resourcePath = path.join(Reticulum.storagePath, "resources");
-    Reticulum.config = config || {};
 
-    Reticulum.transportEnabled = false;
-    Reticulum.linkMtuDiscovery = LINK_MTU_DISCOVERY;
-    Reticulum.remoteManagementAllowed = false;
-    Reticulum.useImplicitProof = true;
-    Reticulum.allowProbes = true;
-    Reticulum.panicOnInterfaceError = false;
+    Reticulum.__instance = this;
 
-    this.localInterfacePort = 37428;
-    this.localControlPort = 37429;
-    this.localSocketPath = undefined;
-    this.shareInstance = true;
-    this.sharedInstanceType = options?.sharedInstanceType;
-    this.rpcListener = undefined;
-    this.rpcKey = undefined;
-    this.rpcType = "AF_INET";
-    this.useAfUnix = false;
+    if (options.configdir) {
+      Reticulum.configdir = options.configdir;
+    } else {
+      const etcPath = "/etc/reticulum";
+      const configPath = path.join(Reticulum.userdir, ".config", "reticulum");
+      const defaultPath = path.join(Reticulum.userdir, ".reticulum");
 
-    this.ifacSalt = IFAC_SALT;
-
-    this.requestedLoglevel = options?.loglevel ?? LOGLEVEL.INFO;
-    this.requestedVerbosity = options?.verbose ?? false;
-    if (this.requestedLoglevel != null) {
-      if (this.requestedLoglevel > LOGLEVEL.EXTREME) {
-        this.requestedLoglevel = LOGLEVEL.EXTREME;
-      }
-      if (this.requestedLoglevel < LOGLEVEL.CRITICAL) {
-        this.requestedLoglevel = LOGLEVEL.CRITICAL;
+      if (fs.existsSync(path.join(etcPath, "config"))) {
+        Reticulum.configdir = etcPath;
+      } else if (fs.existsSync(path.join(configPath, "config"))) {
+        Reticulum.configdir = configPath;
+      } else {
+        Reticulum.configdir = defaultPath;
       }
     }
-    setLogLevel(this.requestedLoglevel); // sets global variable in RNS
-    this.isSharedInstance = false;
-    this.sharedInstanceInterface = undefined;
-    this.requireShared = options?.requireSharedInstance || false;
-    this.isConnectedToSharedInstance = false;
-    this.isStandaloneInstance = false;
-    this.jobsThread = undefined;
-    this.lastDataPersist = Date.now();
-    this.lastCacheClean = 0;
 
-    this.createDirectories();
-    this.readApplyConfigFile(); // replaces both read and parse config file, and applyConfig() from RNS/Reticulum.py
-    // TODO: load configuration from file, continue
-    //  here RNS/Reticulum.py line #313
-    RNS.log(`Configuration loaded from ${Reticulum.configPath}`, LOGLEVEL.VERBOSE)
-    Identity.loadKnownDestinations();
-    Transport.start(this);
-    if (this.useAfUnix) {
-      this.rpcAddr = `\0rns/${this.localSocketPath}/rpc`;
-      this.rpcType = "AF_UNIX";
-    } else {
-      this.rpcType = "AF_INET";
-    }
-    process.on("exit", Reticulum.exitHandler);
-    process.on("SIGINT", Reticulum.signalHandler);
-    process.on("SIGTERM", Reticulum.signalHandler);
+    Reticulum.configpath = path.join(Reticulum.configdir, "config");
+    Reticulum.storagepath = path.join(Reticulum.configdir, "storage");
+    Reticulum.cachepath = path.join(Reticulum.configdir, "storage", "cache");
+    Reticulum.interfacepath = path.join(Reticulum.configdir, "interfaces");
+
+    this.require_shared = options.require_shared_instance ?? false;
+    this.shared_instance_type = options.shared_instance_type;
+    this.requested_loglevel = options.loglevel;
+    this.requested_verbosity = options.verbosity;
+
+    this.__ensureDirectories();
+    this.__loadConfig();
+    this.__applyConfig();
+    this.__startLocalInterface();
+
+    process.on("SIGINT", () => Reticulum.signalHandler("SIGINT"));
+    process.on("SIGTERM", () => Reticulum.signalHandler("SIGTERM"));
+    process.on("exit", () => Reticulum.exitHandler());
   }
 
-  /**
-   * Create necessary directories if they do not exist
-   */
-  private createDirectories() {
-    const directories = [
-      Reticulum.configDir,
-      Reticulum.storagePath,
-      Reticulum.cachePath,
-      Reticulum.interfacePath,
-      Reticulum.resourcePath,
-      path.join(Reticulum.cachePath || "", "announces"),
+  private __ensureDirectories(): void {
+    const dirs = [
+      Reticulum.storagepath,
+      Reticulum.cachepath,
+      path.join(Reticulum.cachepath, "announces"),
+      path.join(Reticulum.storagepath, "resources"),
+      path.join(Reticulum.storagepath, "identities"),
+      Reticulum.interfacepath,
     ];
-    for (let dir of directories) {
-      if (dir && fs.statSync(dir, { throwIfNoEntry: false }) == undefined) {
+
+    dirs.forEach((dir) => {
+      if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
+    });
+  }
+
+  private __loadConfig(): void {
+    if (fs.existsSync(Reticulum.configpath)) {
+      try {
+        const configContent = fs.readFileSync(Reticulum.configpath, "utf-8");
+        Reticulum.config = parseConfig(configContent);
+      } catch (e) {
+        console.error("Could not parse configuration:", e);
+        process.exit(1);
+      }
+    } else {
+      this.__createDefaultConfig();
     }
   }
 
-  /**
-   * Read configuration file and apply settings
-   */
-  private readApplyConfigFile() {
-    // Read configuration file and apply settings
-    let value: string | number | undefined = undefined; // temporary support variable
-    if (
-      Reticulum.configPath &&
-      fs.statSync(Reticulum.configPath, { throwIfNoEntry: false })?.isFile()
-    ) {
-      const configContent = fs.readFileSync(Reticulum.configPath, "utf-8");
-      const parsedConfig: RnsFileConfig = parseConfig(configContent);
-      // merge parsedConfig into Reticulum.config
-      const reticulumConfig = parsedConfig["reticulum"];
-      if (reticulumConfig) {
-        // Part 1: Instance settings
-        this.shareInstance =
-          booleanFrom(reticulumConfig["share_instance"]) ?? this.shareInstance;
-        if (os.platform() !== "win32") {
-          this.localSocketPath = reticulumConfig["instance_name"];
-        }
-        if (reticulumConfig["shared_instance_type"]?.match(/^(tcp|unix)$/i)) {
-          this.sharedInstanceType =
-            reticulumConfig["shared_instance_type"] ?? this.sharedInstanceType;
-        }
-        value = parseInt(reticulumConfig["shared_instance_port"]);
-        if (!Number.isNaN(value)) {
-          this.sharedInstancePort = value;
-        }
-        value = parseInt(reticulumConfig["instance_control_port"]);
-        if (!Number.isNaN(value)) {
-          this.localControlPort = value;
-        }
-        const key = reticulumConfig["rpc_key"];
-        if (key.match(/^([0-9a-fA-F]{2})+$/)) {
-          const keyBuffer = Buffer.from(key, "hex");
-          if (keyBuffer.length == 32) {
-            this.rpcKey = keyBuffer;
+  private __createDefaultConfig(): void {
+    const defaultConfig = this.__getDefaultConfig();
+    fs.writeFileSync(Reticulum.configpath, defaultConfig);
+  }
+
+  private __getDefaultConfig(): string {
+    return `# This is the default Reticulum config file.
+
+[reticulum]
+enable_transport = False
+share_instance = Yes
+instance_name = default
+
+[logging]
+loglevel = 4
+
+[interfaces]
+  [[Default Interface]]
+    type = AutoInterface
+    enabled = Yes
+`;
+  }
+
+  private __applyConfig(): void {
+    // Apply configuration settings
+    if (Reticulum.config?.logging) {
+      for (const option in Reticulum.config.logging) {
+        const value = Reticulum.config.logging[option];
+        if (option === "loglevel" && this.requested_loglevel === null) {
+          loglevel = parseInt(value);
+          if (this.requested_verbosity !== undefined) {
+            loglevel += this.requested_verbosity;
+          }
+          if (loglevel < 0) {
+            loglevel = 0;
+          }
+          if (loglevel > 7) {
+            loglevel = 7;
           }
         }
-        if (Utils.useAfUnixSockets()) {
-          this.useAfUnix = !(this.sharedInstanceType == "tcp");
-        } else {
-          this.useAfUnix = false;
-          this.sharedInstanceType = "tcp";
+      }
+    }
+
+    if (Reticulum.config?.reticulum) {
+      for (const option in Reticulum.config.reticulum) {
+        const value = Reticulum.config.reticulum[option];
+
+        if (option === "share_instance") {
+          this.share_instance = booleanFrom(value);
         }
-        if (this.useAfUnix && this.localSocketPath == undefined) {
-          this.localSocketPath = "default";
+
+        if (option === "instance_name") {
+          this.local_socket_path = value;
         }
-        // Part 2: Reticulum static settings
-        Reticulum.transportEnabled =
-          booleanFrom(reticulumConfig["enable_transport"]) ??
-          Reticulum.transportEnabled;
-        Reticulum.linkMtuDiscovery =
-          booleanFrom(reticulumConfig["link_mtu_discovery"]) ??
-          Reticulum.linkMtuDiscovery;
-        Reticulum.remoteManagementAllowed =
-          booleanFrom(reticulumConfig["allow_remote_management"]) ??
-          Reticulum.remoteManagementAllowed;
-        Reticulum.useImplicitProof =
-          booleanFrom(reticulumConfig["use_implicit_proof"]) ??
-          Reticulum.useImplicitProof;
-        Reticulum.allowProbes =
-          booleanFrom(reticulumConfig["allow_probes"]) ?? Reticulum.allowProbes;
-        Reticulum.panicOnInterfaceError =
-          booleanFrom(reticulumConfig["panic_on_interface_error"]) ??
-          Reticulum.panicOnInterfaceError;
-        value = parseInt(reticulumConfig["force_shared_instance_bitrate"]);
-        if (!Number.isNaN(value)) this.forceSharedInstanceBitrate = value;
-        // TODO: continue from RNS/Reticulum.py line #535
-        this.startLocalInterface();
-        // RNS/Reticulum.py line #537
-        if (this.isSharedInstance || this.isStandaloneInstance) {
-          logrns("Brining up system interfaces", LOGLEVEL.VERBOSE);
-          let interfaceNames = [];
-          for (let ifname in reticulumConfig["interfaces"]) {
-            ifname = ifname.trim();
-            if (ifname.length > 0 && interfaceNames.indexOf(ifname) < 0) {
-              interfaceNames.push(ifname);
-              let mode = Interfaces.MODE.FULL; // default mode
-              const ifConfig = reticulumConfig["interfaces"][ifname]; // ifConfig is identical to Reticulum._apply_config variable "c"
-              const modeValue = ifConfig["mode"] ?? ifConfig["interface_mode"];
-              switch (modeValue?.toLowerCase()) {
-                case "full":
-                  mode = Interfaces.MODE.FULL;
-                  break;
-                case "pointtopoint":
-                case "point to point":
-                case "point_to_point":
-                case "ptp":
-                case "p2p":
-                  mode = Interfaces.MODE.P2P;
-                  break;
-                case "accesspoint":
-                case "access point":
-                case "access_point":
-                case "ap":
-                  mode = Interfaces.MODE.ACCESS_POINT;
-                  break;
-                case "roaming":
-                  mode = Interfaces.MODE.ROAMING;
-                  break;
-                case "boundary":
-                  mode = Interfaces.MODE.BOUNDARY;
-                  break;
-                case "gateway":
-                case "gw":
-                  mode = Interfaces.MODE.GATEWAY;
-                  break;
-              }
-              let ifacSize: number | undefined = parseInt(
-                ifConfig["ifac_size"]
+
+        if (option === "shared_instance_type") {
+          if (this.shared_instance_type === null) {
+            const typeValue = value.toLowerCase();
+            if (typeValue === "tcp" || typeValue === "unix") {
+              this.shared_instance_type = typeValue;
+            }
+          }
+        }
+
+        if (option === "shared_instance_port") {
+          this.local_interface_port = parseInt(value);
+        }
+
+        if (option === "instance_control_port") {
+          this.local_control_port = parseInt(value);
+        }
+
+        if (option === "rpc_key") {
+          try {
+            this.rpc_key = Buffer.from(value, "hex");
+          } catch (e) {
+            console.error(
+              "Invalid shared instance RPC key specified, falling back to default key"
+            );
+            this.rpc_key = undefined;
+          }
+        }
+
+        if (option === "enable_transport") {
+          if (booleanFrom(value)) {
+            Reticulum.__transport_enabled = true;
+          }
+        }
+
+        if (option === "link_mtu_discovery") {
+          if (booleanFrom(value)) {
+            Reticulum.__link_mtu_discovery = true;
+          }
+        }
+
+        if (option === "enable_remote_management") {
+          if (booleanFrom(value)) {
+            Reticulum.__remote_management_enabled = true;
+          }
+        }
+
+        if (option === "remote_management_allowed") {
+          const allowedList = Array.isArray(value) ? value : [value];
+          const destLen = (Reticulum.TRUNCATED_HASHLENGTH / 8) * 2;
+
+          for (const hexhash of allowedList) {
+            if (hexhash.length !== destLen) {
+              throw new Error(
+                `Identity hash length for remote management ACL ${hexhash} is invalid`
               );
-              if (ifacSize ?? Number.isNaN(ifacSize)) {
-                ifacSize = undefined;
-              } else if (ifacSize >= IFAC_MIN_SIZE * 8) {
-                ifacSize = Math.floor(ifacSize / 8);
-              }
-              let ifacNetName: string | undefined =
-                ifConfig["network_name"] ?? ifConfig["networkname"];
-              if (ifacNetName == undefined || ifacNetName === "") {
-                ifacNetName = undefined;
-              }
-              let ifacNetKey: string | undefined =
-                ifConfig["passphrase"] ?? ifConfig["pass_phrase"];
-              if (ifacNetKey == undefined || ifacNetKey === "") {
-                ifacNetKey = undefined;
-              }
-              // Additional interface parameters
-              let ingressControl: boolean =
-                booleanFrom(ifConfig["ingress_control"]) ?? true;
-              let icMaxHeldAnnounces: number | undefined = parseInt(
-                ifConfig["ic_max_held_announces"]
-              );
-              if (Number.isNaN(icMaxHeldAnnounces)) {
-                icMaxHeldAnnounces = undefined;
-              }
-              let icBurstHold: number | undefined = parseFloat(
-                ifConfig["ic_burst_hold"]
-              );
-              if (Number.isNaN(icBurstHold)) {
-                icBurstHold = undefined;
-              }
-              let icBurstFrequency: number | undefined = parseFloat(
-                ifConfig["ic_burst_frequency"]
-              );
-              if (Number.isNaN(icBurstFrequency)) {
-                icBurstFrequency = undefined;
-              }
-              let icBurstFrequencyNew: number | undefined = parseFloat(
-                ifConfig["ic_burst_frequency_new"]
-              );
-              if (Number.isNaN(icBurstFrequencyNew)) {
-                icBurstFrequencyNew = undefined;
-              }
-              let icBurstPenalty: number | undefined = parseFloat(
-                ifConfig["ic_burst_penalty"]
-              );
-              if (Number.isNaN(icBurstPenalty)) {
-                icBurstPenalty = undefined;
-              }
-              let icNewTime: number | undefined = parseFloat(
-                ifConfig["ic_new_time"]
-              );
-              if (Number.isNaN(icNewTime)) {
-                icNewTime = undefined;
-              }
-              let icHeldReleaseInterval: number | undefined = parseFloat(
-                ifConfig["ic_held_release_interval"]
-              );
-              if (Number.isNaN(icHeldReleaseInterval)) {
-                icHeldReleaseInterval = undefined;
-              }
-              let configuredBitRate: number | undefined = parseInt(
-                ifConfig["configured_bitrate"]
-              );
+            }
+            try {
+              const allowedHash = Buffer.from(hexhash, "hex");
               if (
-                Number.isNaN(
-                  configuredBitRate || configuredBitRate! < MINIMUM_BITRATE
+                !Transport.remoteManagementAllowed.some((h) =>
+                  h.equals(allowedHash)
                 )
               ) {
-                configuredBitRate = undefined;
+                Transport.remoteManagementAllowed.push(allowedHash);
               }
-              let announceRateTarget: number | undefined = parseInt(
-                ifConfig["announce_rate_target"]
+            } catch (e) {
+              throw new Error(
+                `Invalid identity hash for remote management ACL: ${hexhash}`
               );
-              if (
-                Number.isNaN(announceRateTarget) ||
-                announceRateTarget! <= 0
-              ) {
-                announceRateTarget = undefined;
-              }
-              let announceRateGrace: number | undefined = parseInt(
-                ifConfig["announce_rate_grace"]
-              );
-              if (Number.isNaN(announceRateGrace) || announceRateGrace! < 0) {
-                announceRateGrace = undefined;
-              }
-              if (
-                announceRateTarget !== undefined &&
-                announceRateGrace === undefined
-              ) {
-                announceRateGrace = 0; // default grace period
-              }
-              let announceRatePenalty: number | undefined = parseInt(
-                ifConfig["announce_rate_penalty"]
-              );
-              if (
-                Number.isNaN(announceRatePenalty) ||
-                announceRatePenalty! < 0
-              ) {
-                announceRatePenalty = undefined;
-              }
-              if (
-                announceRateTarget !== undefined &&
-                announceRatePenalty === undefined
-              ) {
-                announceRatePenalty = 0; // default penalty
-              }
-              let announceCap = ANNOUNCE_CAP / 100.0; // default announce cap
-              value = parseFloat(ifConfig["announce_cap"]);
-              if (!Number.isNaN(value) && value > 0 && value <= 100) {
-                announceCap = value / 100.0;
-              }
-              // TODO: continue from RNS/Reticulum.py line #645
-              const interfacePostInit = (_interface: Interfaces.Interface) => {
-                // placeholder for interface post-initialization
-                if (_interface == undefined) return;
-                let outgoing = booleanFrom(ifConfig["outgoing"]) ?? false;
-                _interface.OUT = outgoing;
-                _interface.mode = mode;
-                _interface.ifacNetName = ifacNetName;
-                _interface.ifacNetKey = ifacNetKey;
+            }
+          }
+        }
 
-                if (_interface.ifacNetName || _interface.ifacNetKey) {
-                  let ifacOrigin = Buffer.from([]);
-                  ifacOrigin = Buffer.concat([
-                    ifacOrigin,
-                    Identity.fullHash(_interface.ifacNetName),
-                    Identity.fullHash(_interface.ifacNetKey),
-                  ]);
-                  let ifacOriginHash = Identity.fullHash(ifacOrigin);
-                  _interface.ifacKey = Buffer.from(
-                    crypto.hkdfSync(
-                      "sha256",
-                      ifacOriginHash,
-                      this.ifacSalt,
-                      "",
-                      64
-                    )
-                  );
-                  _interface.ifacIdentity = Identity.fromBytes(
-                    _interface.ifacKey
-                  );
-                  _interface.ifacSignature = _interface.ifacIdentity.sign(
-                    Identity.fullHash(_interface.ifacKey)
-                  );
-                }
-                _interface.configuredBitRate =
-                  configuredBitRate ?? _interface.configuredBitRate;
-                _interface.announceCap = announceCap ?? _interface.announceCap;
-                _interface.icMaxHeldAnnounces =
-                  icMaxHeldAnnounces ?? _interface.icMaxHeldAnnounces;
-                _interface.icBurstHold = icBurstHold ?? _interface.icBurstHold;
-                _interface.icBurstFrequency =
-                  icBurstFrequency ?? _interface.icBurstFrequency;
-                _interface.icBurstFrequencyNew =
-                  icBurstFrequencyNew ?? _interface.icBurstFrequencyNew;
-                _interface.icBurstPenalty =
-                  icBurstPenalty ?? _interface.icBurstPenalty;
-                _interface.icNewTime = icNewTime ?? _interface.icNewTime;
-                _interface.icHeldReleaseInterval =
-                  icHeldReleaseInterval ?? _interface.icHeldReleaseInterval;
-              };
-            } // end of interface configuration
-          } // end of for loop over interface names
+        if (option === "respond_to_probes") {
+          if (booleanFrom(value)) {
+            Reticulum.__allow_probes = true;
+          }
+        }
+
+        if (option === "panic_on_interface_error") {
+          if (booleanFrom(value)) {
+            Reticulum.panic_on_interface_error = true;
+          }
+        }
+
+        if (option === "use_implicit_proof") {
+          Reticulum.__use_implicit_proof = booleanFrom(value);
+        }
+      }
+    }
+
+    if (this.shared_instance_type === "tcp") {
+      this.use_af_unix = false;
+    } else {
+      this.use_af_unix = true;
+    }
+
+    if (this.local_socket_path === null && this.use_af_unix) {
+      this.local_socket_path = "default";
+    }
+
+    this.__startLocalInterface();
+
+    if (this.is_shared_instance || this.is_standalone_instance) {
+      rnsLog("Bringing up system interfaces...", LogLevel.VERBOSE);
+      let interface_names: string[] = [];
+      for (const name in Reticulum.config["interfaces"]) {
+        if (!interface_names.includes(name)) {
+          const c = Reticulum.config["interfaces"][name];
+          const interfaceMode = Interface;
+        }
+        interface_names.push(name);
+      }
+    }
+  }
+
+  private __startLocalInterface(): void {
+    if (this.share_instance) {
+      try {
+        // Start local server interface
+        this.is_shared_instance = true;
+        this.__startJobs();
+      } catch (e) {
+        // Try to connect to existing instance
+        this.is_connected_to_shared_instance = true;
+      }
+    } else {
+      this.is_standalone_instance = true;
+      this.__startJobs();
+    }
+  }
+
+  private __startJobs(): void {
+    if (this.jobs_thread === null) {
+      this.jobs_thread = setInterval(
+        () => this.__jobs(),
+        Reticulum.JOB_INTERVAL * 1000
+      );
+    }
+  }
+
+  private __jobs(): void {
+    const now = Date.now() / 1000;
+
+    if (now > this.last_cache_clean + Reticulum.CLEAN_INTERVAL) {
+      this.__cleanCaches();
+      this.last_cache_clean = now;
+    }
+
+    if (now > this.last_data_persist + Reticulum.PERSIST_INTERVAL) {
+      this.__persistData();
+    }
+  }
+
+  private __persistData(): void {
+    this.last_data_persist = Date.now() / 1000;
+  }
+
+  private __cleanCaches(): void {
+    // Clean resource and packet caches
+  }
+
+  // Public Management Methods
+
+  _addInterface(
+    iface: any,
+    mode?: number,
+    configured_bitrate?: number,
+    ifac_size?: number,
+    ifac_netname?: string,
+    ifac_netkey?: string,
+    announce_cap?: number,
+    announce_rate_target?: number,
+    announce_rate_grace?: number,
+    announce_rate_penalty?: number
+  ): void {
+    if (!this.is_connected_to_shared_instance) {
+      if (iface !== null && iface instanceof Interface) {
+        if (mode === null) {
+          mode = IFMode.FULL;
+        }
+        iface.mode = mode; // FIXME
+
+        if (configured_bitrate) {
+          iface.bitrate = configured_bitrate;
+        }
+        iface.optimiseMtu(); // FIXME
+
+        if (ifac_size !== undefined) {
+          iface.ifacSize = ifac_size;
         } else {
-          // start jobs thread
+          iface.ifacSize = 8;
         }
-      }
-    }
-  }
 
-  private startLocalInterface() {
-    throw new Error("Method not implemented.");
-  }
+        iface.announceCap =
+          announce_cap !== null ? announce_cap : Reticulum.ANNOUNCE_CAP / 100.0;
+        iface.announceRateTarget = announce_rate_target;
+        iface.announceRateGrace = announce_rate_grace;
+        iface.announceRatePenalty = announce_rate_penalty;
 
-  private shouldPersistData(): void {
-    const now = Date.now();
-    if (now - this.lastDataPersist >= GRACIOUS_PERSIST_INTERVAL) {
-      this.shouldPersistData();
-    }
-  }
+        iface.ifacNetname = ifac_netname;
+        iface.ifacNetkey = ifac_netkey;
 
-  private persistData(): void {
-    Transport.persistData();
-    Identity.persistData();
-    this.lastDataPersist = Date.now();
-  }
-
-  private cleanCaches(): void {
-    RNS.log("Cleaning resource and packet caches...", LOGLEVEL.EXTREME);
-    const now = Date.now();
-    const resources = fs.readdirSync(Reticulum.resourcePath!, {
-      withFileTypes: true,
-    });
-    for (let resource of resources) {
-      try {
         if (
-          resource.isFile() &&
-          resource.name.length == TRUNCATED_HASHBYTES * 2 &&
-          resource.name.match(/^[0-9a-fA-F]+$/)
+          iface.ifacNetname !== undefined ||
+          iface.ifacNetkey !== undefined
         ) {
-          const resourcePath = path.join(
-            Reticulum.resourcePath!,
-            resource.name
+          let ifac_origin = Buffer.alloc(0);
+
+          if (iface.ifacNetname !== undefined) {
+            ifac_origin = Buffer.concat([
+              ifac_origin,
+              Identity.fullHash(Buffer.from(iface.ifacNetname, "utf-8")),
+            ]);
+          }
+
+          if (iface.ifacNetkey !== undefined) {
+            ifac_origin = Buffer.concat([
+              ifac_origin,
+              Identity.fullHash(Buffer.from(iface.ifacNetkey, "utf-8")),
+            ]);
+          }
+
+          const ifac_origin_hash = Identity.fullHash(ifac_origin);
+          iface.ifacKey = RNS.Cryptography.hkdf(
+            64,
+            ifac_origin_hash,
+            this.ifac_salt,
+            null
           );
-          const stats = fs.statSync(resourcePath);
-          if (now - stats.mtimeMs >= RESOURCE_CACHE * 1000) {
-            fs.unlinkSync(resourcePath);
-            RNS.log(
-              `Deleted cached resource: ${resource.name}`,
-              LOGLEVEL.EXTREME
-            );
-          }
+
+          iface.ifacIdentity = Identity.fromBytes(iface.ifacKey);
+          iface.ifacSignature = iface.ifacIdentity.sign(
+            Identity.fullHash(iface.ifacKey)
+          );
         }
-      } catch (error) {
-        RNS.log(
-          `Error while cleaning resource cache: ${error}`,
-          LOGLEVEL.ERROR
-        );
+
+        Transport.interfaces.push(iface);
+        iface.finalInit();
       }
     }
-    const cacheFiles = fs.readdirSync(Reticulum.cachePath!, {
-      withFileTypes: true,
-    });
-    for (let cacheFile of cacheFiles) {
-      try {
-        if (
-          cacheFile.isFile() &&
-          cacheFile.name.length == TRUNCATED_HASHBYTES * 2 &&
-          cacheFile.name.match(/^[0-9a-fA-F]+$/)
-        ) {
-          const cacheFilePath = path.join(Reticulum.cachePath!, cacheFile.name);
-          const stats = fs.statSync(cacheFilePath);
-          if (now - stats.mtimeMs >= RESOURCE_CACHE * 1000) {
-            fs.unlinkSync(cacheFilePath);
-            RNS.log(
-              `Deleted cached packet file: ${cacheFile.name}`,
-              LOGLEVEL.EXTREME
-            );
-          }
-        }
-      } catch (error) {
-        RNS.log(`Error while cleaning packet cache: ${error}`, LOGLEVEL.ERROR);
-      }
-    }
-    this.lastCacheClean = now;
   }
 
-  getFirstHopTimeout(hash: Buffer<ArrayBufferLike>) {
-    if( this.isConnectedToSharedInstance ) {
+  _shouldPersistData(): void {
+    if (
+      Date.now() / 1000 >
+      this.last_data_persist + Reticulum.GRACIOUS_PERSIST_INTERVAL
+    ) {
+      this.__persistData();
+    }
+  }
+
+  rpcLoop(): void {
+    // RPC loop implementation would go here
+    // This requires multiprocessing.connection.Listener equivalent in Node.js
+    rnsLog(
+      "RPC loop not yet fully implemented in TypeScript",
+      LogLevel.WARNING
+    );
+  }
+
+  getRpcClient(): any {
+    // Return RPC client connection
+    // This requires multiprocessing.connection.Client equivalent in Node.js
+    rnsLog(
+      "RPC client not yet fully implemented in TypeScript",
+      LogLevel.WARNING
+    );
+    return null;
+  }
+
+  getInterfaceStats(): any {
+    if (this.is_connected_to_shared_instance) {
+      const rpcConnection = this.getRpcClient();
+      if (rpcConnection) {
+        rpcConnection.send({ get: "interface_stats" });
+        return rpcConnection.recv();
+      }
+      return null;
+    } else {
+      const interfaces: any[] = [];
+      for (const iface of Transport.interfaces) {
+        const ifstats: any = {};
+
+        if (iface.clients !== undefined) {
+          ifstats.clients = iface.clients;
+        } else {
+          ifstats.clients = null;
+        }
+
+        if (iface.parentInterface !== undefined) {
+          ifstats.parent_interface_name = String(iface.parentInterface);
+          ifstats.parent_interface_hash = iface.parentInterface.getHash();
+        }
+
+        if (iface.bitrate !== undefined) {
+          ifstats.bitrate = iface.bitrate !== null ? iface.bitrate : null;
+        } else {
+          ifstats.bitrate = null;
+        }
+
+        if (iface.peers !== undefined) {
+          ifstats.peers = iface.peers !== null ? iface.peers.length : null;
+        } else {
+          ifstats.peers = null;
+        }
+
+        if (iface.ifacSignature !== undefined) {
+          ifstats.ifac_signature = iface.ifacSignature;
+          ifstats.ifac_size = iface.ifacSize;
+          ifstats.ifac_netname = iface.ifacNetname;
+        } else {
+          ifstats.ifac_signature = null;
+          ifstats.ifac_size = null;
+          ifstats.ifac_netname = null;
+        }
+
+        ifstats.name = String(iface);
+        ifstats.hash = iface.getHash();
+        ifstats.type = iface.constructor.name;
+        ifstats.rxb = iface.rxb;
+        ifstats.txb = iface.txb;
+        ifstats.status = iface.online;
+        ifstats.mode = iface.mode;
+
+        interfaces.push(ifstats);
+      }
+
+      const stats: any = {
+        interfaces: interfaces,
+        rxb: Transport.trafficRxb,
+        txb: Transport.trafficTxb,
+        rxs: Transport.speedRx,
+        txs: Transport.speedTx,
+      };
+
+      if (Reticulum.transportEnabled()) {
+        stats.transport_id = Transport.identity.hash;
+        stats.transport_uptime =
+          Transport.startTime == undefined ? 0 : Date.now() / 1000 - Transport.startTime;
+        if (Reticulum.probeDestinationEnabled()) {
+          stats.probe_responder = Transport.probeDestination?.hash || null;
+        } else {
+          stats.probe_responder = null;
+        }
+      }
+
+      return stats;
+    }
+  }
+
+  getPathTable(maxHops?: number): any[] {
+    if (this.is_connected_to_shared_instance) {
+      const rpcConnection = this.getRpcClient();
+      if (rpcConnection) {
+        rpcConnection.send({ get: "path_table", max_hops: maxHops });
+        return rpcConnection.recv();
+      }
+      return [];
+    } else {
+      const pathTable: any[] = [];
+      for (const dstHash in Transport.pathTable) {
+        const pathHops = Transport.pathTable[dstHash][2];
+        if (maxHops == undefined || pathHops <= maxHops) {
+          const entry = {
+            hash: dstHash,
+            timestamp: Transport.pathTable[dstHash][0],
+            via: Transport.pathTable[dstHash][1],
+            hops: pathHops,
+            expires: Transport.pathTable[dstHash][3],
+            interface: String(Transport.pathTable[dstHash][5]),
+          };
+          pathTable.push(entry);
+        }
+      }
+      return pathTable;
+    }
+  }
+
+  getRateTable(): any[] {
+    if (this.is_connected_to_shared_instance) {
+      const rpcConnection = this.getRpcClient();
+      if (rpcConnection) {
+        rpcConnection.send({ get: "rate_table" });
+        return rpcConnection.recv();
+      }
+      return [];
+    } else {
+      const rateTable: any[] = [];
+      for (const dstHash in Transport.announceRateTable) {
+        const entry = {
+          hash: dstHash,
+          last: Transport.announceRateTable[dstHash].last,
+          rate_violations: Transport.announceRateTable[dstHash].rate_violations,
+          blocked_until: Transport.announceRateTable[dstHash].blocked_until,
+          timestamps: Transport.announceRateTable[dstHash].timestamps,
+        };
+        rateTable.push(entry);
+      }
+      return rateTable;
+    }
+  }
+
+  dropPath(destination: Buffer): boolean {
+    if (this.is_connected_to_shared_instance) {
+      const rpcConnection = this.getRpcClient();
+      if (rpcConnection) {
+        rpcConnection.send({ drop: "path", destination_hash: destination });
+        return rpcConnection.recv();
+      }
+      return false;
+    } else {
+      return Transport.expirePath(destination);
+    }
+  }
+
+  dropAllVia(transportHash: Buffer): number {
+    if (this.is_connected_to_shared_instance) {
+      const rpcConnection = this.getRpcClient();
+      if (rpcConnection) {
+        rpcConnection.send({
+          drop: "all_via",
+          destination_hash: transportHash,
+        });
+        return rpcConnection.recv();
+      }
+      return 0;
+    } else {
+      let droppedCount = 0;
+      for (const destinationHash in Transport.pathTable) {
+        if (Transport.pathTable[destinationHash][1].equals(transportHash)) {
+          Transport.expirePath(Buffer.from(destinationHash, "hex"));
+          droppedCount++;
+        }
+      }
+      return droppedCount;
+    }
+  }
+
+  dropAnnounceQueues(): number {
+    if (this.is_connected_to_shared_instance) {
+      const rpcConnection = this.getRpcClient();
+      if (rpcConnection) {
+        rpcConnection.send({ drop: "announce_queues" });
+        return rpcConnection.recv();
+      }
+      return 0;
+    } else {
+      return Transport.dropAnnounceQueues();
+    }
+  }
+
+  getNextHopIfName(destination: Buffer): string {
+    if (this.is_connected_to_shared_instance) {
+      const rpcConnection = this.getRpcClient();
+      if (rpcConnection) {
+        rpcConnection.send({
+          get: "next_hop_if_name",
+          destination_hash: destination,
+        });
+        return rpcConnection.recv();
+      }
+      return "";
+    } else {
+      return String(Transport.nextHopInterface(destination));
+    }
+  }
+
+  getFirstHopTimeout(destination: Buffer): number {
+    if (this.is_connected_to_shared_instance) {
       try {
         const rpcConnection = this.getRpcClient();
-        rpcConnection.send({get: "first_hop_timeout", destination_hash: hash.toString("hex")});
-        const response = rpcConnection.receive();
-        if( Reticulum.forceSharedInstanceBitrate ) {
-          const simulatedLatency = MTU * 8 / Reticulum.forceSharedInstanceBitrate ;
-          RNS.log(`Adding simulated latency of ${RNS.prettyTime(simulatedLatency)} to first hop timeout`, LOGLEVEL.DEBUG)
-          response += simulatedLatency ;
+        if (rpcConnection) {
+          rpcConnection.send({
+            get: "first_hop_timeout",
+            destination_hash: destination,
+          });
+          let response = rpcConnection.recv();
+
+          if (
+            this.is_connected_to_shared_instance &&
+            (Reticulum as any)._force_shared_instance_bitrate
+          ) {
+            const simulatedLatency =
+              (1 / (Reticulum as any)._force_shared_instance_bitrate) *
+              8 *
+              Reticulum.MTU;
+            rnsLog(
+              `Adding simulated latency of ${simulatedLatency}s to first hop timeout`,
+              LogLevel.DEBUG
+            );
+            response += simulatedLatency;
+          }
+
+          return response;
         }
-        return response ;
+      } catch (e) {
+        rnsLog(
+          `An error occurred while getting first hop timeout from shared instance: ${e}`,
+          LogLevel.ERROR
+        );
       }
-      catch( error ) {
-        RNS.log(`Error while getting first hop timeout from shared instance: ${error}`, LOGLEVEL.ERROR);
-      }
+      return Reticulum.DEFAULT_PER_HOP_TIMEOUT;
+    } else {
+      return Transport.firstHopTimeout(destination);
     }
-    return Transport.estimateFirstHopTimeout( hash ) ;
+  }
+
+  getNextHop(destination: Buffer): Buffer | null {
+    if (this.is_connected_to_shared_instance) {
+      const rpcConnection = this.getRpcClient();
+      if (rpcConnection) {
+        rpcConnection.send({ get: "next_hop", destination_hash: destination });
+        return rpcConnection.recv();
+      }
+      return null;
+    } else {
+      return Transport.nextHop(destination);
+    }
+  }
+
+  getLinkCount(): number {
+    if (this.is_connected_to_shared_instance) {
+      const rpcConnection = this.getRpcClient();
+      if (rpcConnection) {
+        rpcConnection.send({ get: "link_count" });
+        return rpcConnection.recv();
+      }
+      return 0;
+    } else {
+      return Object.keys(Transport.linkTable).length;
+    }
+  }
+
+  getPacketRssi(packetHash: Buffer): number | null {
+    if (this.is_connected_to_shared_instance) {
+      const rpcConnection = this.getRpcClient();
+      if (rpcConnection) {
+        rpcConnection.send({ get: "packet_rssi", packet_hash: packetHash });
+        return rpcConnection.recv();
+      }
+      return null;
+    } else {
+      for (const entry of Transport.localClientRssiCache) {
+        if (entry[0].equals(packetHash)) {
+          return entry[1];
+        }
+      }
+      return null;
+    }
+  }
+
+  getPacketSnr(packetHash: Buffer): number | null {
+    if (this.is_connected_to_shared_instance) {
+      const rpcConnection = this.getRpcClient();
+      if (rpcConnection) {
+        rpcConnection.send({ get: "packet_snr", packet_hash: packetHash });
+        return rpcConnection.recv();
+      }
+      return null;
+    } else {
+      for (const entry of Transport.localClientSnrCache) {
+        if (entry[0].equals(packetHash)) {
+          return entry[1];
+        }
+      }
+      return null;
+    }
+  }
+
+  getPacketQ(packetHash: Buffer): number | null {
+    if (this.is_connected_to_shared_instance) {
+      const rpcConnection = this.getRpcClient();
+      if (rpcConnection) {
+        rpcConnection.send({ get: "packet_q", packet_hash: packetHash });
+        return rpcConnection.recv();
+      }
+      return null;
+    } else {
+      for (const entry of Transport.localClientQCache) {
+        if (entry[0].equals(packetHash)) {
+          return entry[1];
+        }
+      }
+      return null;
+    }
+  }
+
+  haltInterface(iface: any): void {
+    // Placeholder - not implemented in Python either
+  }
+
+  resumeInterface(iface: any): void {
+    // Placeholder - not implemented in Python either
+  }
+
+  reloadInterface(iface: any): void {
+    // Placeholder - not implemented in Python either
   }
 }
-

@@ -1,403 +1,301 @@
-/** Reticulum
- * license */
+import * as fs from 'fs';
+import * as path from 'path';
+import * as crypto from 'crypto';
 
-import { Reticulum } from "./Reticulum";
-import { Identity } from "./Identity";
-import { Destination } from "./Destination";
-import { Packet, PLAIN_MDU } from "./Packet";
-import { Link } from "./Link";
-import { Transport } from "./Transport";
+// filepath: C:/Users/jvavruska/dev/@reticulum/Reticulum/docs/typescript/RNS.ts
 
-const __version__ = "1.0.4";
 
-export enum LOGLEVEL {
-  NONE = -1,
-  CRITICAL = 0,
-  ERROR = 1,
-  WARNING = 2,
-  NOTICE = 3,
-  INFO = 4,
-  VERBOSE = 5,
-  DEBUG = 6,
-  EXTREME = 7,
+export const __version__ = "0.1.0"; // Import from version file
+
+// Import other modules (these would need to be implemented separately)
+import { Reticulum, loglevel } from './Reticulum';
+// export { Identity } from './Identity';
+// export { Link, RequestReceipt } from './Link';
+// export { MessageBase } from './Channel';
+// export { Buffer, RawChannelReader, RawChannelWriter } from './Buffer';
+// export { Transport } from './Transport';
+// export { Destination } from './Destination';
+// export { Packet, PacketReceipt } from './Packet';
+// export { Resolver } from './Resolver';
+// export { Resource, ResourceAdvertisement } from './Resource';
+// export { HKDF, Hashes } from './Cryptography';
+
+export enum LogLevel {
+ NONE = -1,
+ CRITICAL = 0,
+ ERROR   = 1,
+ WARNING = 2,
+ NOTICE = 3,
+ INFO = 4,
+ VERBOSE = 5,
+ DEBUG = 6,
+ EXTREME = 7, 
 }
 
-export enum LOGTARGET {
-  STDOUT = 0x91,
-  FILE = 0x92,
-  CALLBACK = 0x93,
+export enum LogDestination {
+ LOG_STDOUT = 0x91,
+ LOG_FILE = 0x92,
+ LOG_CALLBACK = 0x93,
 }
 
-export const LOG_MAXSIZE = 5 * 1024 * 1024; // 5 MB
+export const LOG_MAXSIZE = 5 * 1024 * 1024;
 
-const None = undefined;
-const False = false;
-const True = true;
+export let logfile?: string;
+export let logdest = LogDestination.LOG_STDOUT;
+export let logcall?: (msg: string) => void;
+// export let logtimefmt = "%Y-%m-%d %H:%M:%S";
+// export let logtimefmt_p = "%H:%M:%S.%f";
+export let compact_log_fmt = false;
 
-let loglevel = LOGLEVEL.NOTICE;
-let logfile: string | undefined = undefined;
-let logdest = LOGTARGET.STDOUT;
-let logcall: any = None;
-let compact_log_fmt: boolean = False;
-let always_override_destination = False;
+const instanceRandom = crypto.randomBytes(10);
+let _always_override_destination = false;
+const loggingLock = { locked: false };
 
-let exitCalled = False;
-
-export function setLogLevel(level: LOGLEVEL): void {
-  loglevel = level;
-}
-
-class RandomGenerator {
-  private seed: number;
-  constructor(seed: number) {
-    this.seed = seed;
-  }
-  next(): number {
-    const a = 1664525;
-    const c = 1013904223;
-    const m = Math.pow(2, 32);
-    this.seed = (a * this.seed + c) % m;
-    return this.seed / m;
-  }
-}
-
-let instanceRandomizer = new RandomGenerator(Math.random());
-
-export const version = () => __version__;
-
-export function getLogLevelName(level: LOGLEVEL): string {
+export function loglevelname(level: LogLevel): string {
   switch (level) {
-    case LOGLEVEL.CRITICAL:
-      return "[Critical]";
-    case LOGLEVEL.ERROR:
-      return "[Error]";
-    case LOGLEVEL.WARNING:
-      return "[Warning]";
-    case LOGLEVEL.NOTICE:
-      return "[Notice]";
-    case LOGLEVEL.INFO:
-      return "[Info]";
-    case LOGLEVEL.VERBOSE:
-      return "[Verbose]";
-    case LOGLEVEL.DEBUG:
-      return "[Debug]";
-    case LOGLEVEL.EXTREME:
-      return "[Extreme]";
-    default:
-      return "Unknown";
+    case LogLevel.LOG_CRITICAL: return "[Critical]";
+    case LogLevel.LOG_ERROR: return "[Error]   ";
+    case LogLevel.LOG_WARNING: return "[Warning] ";
+    case LogLevel.LOG_NOTICE: return "[Notice]  ";
+    case LogLevel.LOG_INFO: return "[Info]    ";
+    case LogLevel.LOG_VERBOSE: return "[Verbose] ";
+    case LogLevel.LOG_DEBUG: return "[Debug]   ";
+    case LogLevel.LOG_EXTREME: return "[Extra]   ";
+    default: return "Unknown";
   }
 }
 
-/**
- * Reimplementation of **RNS.host_os**
- * @returns
- */
-export function hostOs(): string {
-  process.platform;
-  return process.platform;
+export function version(): string {
+  return __version__;
 }
 
-/**
- * Reimplementation of **RNS.timestamp_str**
- * @param d Date to convert to string
- * @returns String as YYYY-MM-DD hh:mm:ss
- */
-export function timestampToString(d: Date): string {
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  const hours = String(d.getHours()).padStart(2, "0");
-  const minutes = String(d.getMinutes()).padStart(2, "0");
-  const seconds = String(d.getSeconds()).padStart(2, "0");
-  return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+export function timestampStr(timeS: number): string {
+  const date = new Date(timeS * 1000);
+  return date.toLocaleString();
 }
 
-/**
- * Reimplementation of **RNS.precise_timestamp_str**
- * @param d
- * @returns hh:mm:ss.ff
- */
-export function preciseTimestampToString(d: Date): string {
-  const hours = String(d.getHours()).padStart(2, "0");
-  const minutes = String(d.getMinutes()).padStart(2, "0");
-  const seconds = String(d.getSeconds()).padStart(2, "0");
-  const milliseconds = String(d.getMilliseconds()).padStart(3, "0");
-  return `${hours}:${minutes}:${seconds}.${milliseconds}`;
+export function preciseTimestampStr(timeS: number): string {
+  const date = new Date(timeS * 1000);
+  return date.toISOString().slice(11, 23);
 }
 
-/**
- * Reimplementation of **RNS.log**
- * @param msg Message to log
- * @param level Log level of the message
- * @param overrideDestination Whether to override the log destination
- * @param pt Whether to use precise timestamp
- * @returns
- */
-export function log(
-  msg: string,
-  level: LOGLEVEL = LOGLEVEL.INFO,
-  overrideDestination: boolean = false,
-  pt: boolean = false
-): void {
-  if (level == LOGLEVEL.NONE) {
-    return;
-  }
-  if (level <= loglevel) {
-    const ts = new Date();
-    let logstring: string = timestampToString(ts);
+export function rnsLog(msg: string, level: LogLevel = LogLevel.LOG_NOTICE, overrideDestination: boolean = false, pt: boolean = false): void {
+  if (loglevel === LogLevel.LOG_NONE) return;
+  
+  if (loglevel >= level) {
+    let logstring: string;
+    const timeNow = Date.now() / 1000;
+    
     if (pt) {
-      logstring = preciseTimestampToString(ts);
-    }
-    if (!compact_log_fmt) {
-      logstring += " " + getLogLevelName(level);
-    }
-    logstring += " " + msg;
-
-    if (
-      logdest == LOGTARGET.STDOUT ||
-      (overrideDestination && !always_override_destination)
-    ) {
-      console.log(logstring);
-    } else if (logdest == LOGTARGET.FILE) {
-      const fs = require("fs");
-      fs.appendFileSync(logfile, logstring + "\n");
-    } else if (logdest == LOGTARGET.CALLBACK && logcall) {
-      logcall(logstring, level);
-    }
-  }
-}
-
-/** Reimplementation of **RNS.rand**/
-function rand(): number {
-  return instanceRandomizer.next();
-}
-
-/** Reimplementation of **RNS.hexrep**/
-export function toHex(data: Uint8Array, delimit = true): string {
-  const delimiter = delimit ? ":" : "";
-  return Array.from(data)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join(delimiter);
-}
-
-/** Reimplementation of **RNS.prettyhexrep**/
-export function toPrettyHex(data: Uint8Array): string {
-  const hexArray = Array.from(data).map((b) => b.toString(16).padStart(2, "0"));
-  return `<${hexArray.join("")}>`;
-}
-
-/** Reimplementation of **RNS.prettyspeed**/
-export function prettySpeed(bps: number, suffix = "b"): string {
-  return prettySize(bps, suffix + "ps");
-}
-
-/** Reimplementation of **RNS.prettysize**/
-export function prettySize(size: number, suffix = "B"): string {
-  const units = ["", "K", "M", "G", "T", "P", "E", "Z"];
-  let lastUnit = "Y";
-  if (suffix == "b") {
-    size = size * 8;
-  }
-  for (let unit of units) {
-    if (Math.abs(size) < 1000.0) {
-      if (unit == "") {
-        return `${size.toFixed(0)} ${unit}${suffix}`;
+      logstring = `[${preciseTimestampStr(timeNow)}] ${loglevelname(level)} ${msg}`;
+    } else {
+      if (!compact_log_fmt) {
+        logstring = `[${timestampStr(timeNow)}] ${loglevelname(level)} ${msg}`;
       } else {
-        return `${size.toFixed(2)} ${unit}${suffix}`;
+        logstring = `[${timestampStr(timeNow)}] ${msg}`;
       }
     }
-    size = size / 1024;
+
+    if (logdest === LogDestination.LOG_STDOUT || _always_override_destination || overrideDestination) {
+      console.log(logstring);
+    } else if (logdest === LogDestination.LOG_FILE && logfile !== undefined) {
+      try {
+        fs.appendFileSync(logfile, logstring + "\n");
+        
+        const stats = fs.statSync(logfile);
+        if (stats.size > LOG_MAXSIZE) {
+          const prevfile = logfile + ".1";
+          if (fs.existsSync(prevfile)) {
+            fs.unlinkSync(prevfile);
+          }
+          fs.renameSync(logfile, prevfile);
+        }
+      } catch (e) {
+        _always_override_destination = true;
+        rnsLog(`Exception occurred while writing log message to log file: ${e}`, LogLevel.LOG_CRITICAL);
+        rnsLog("Dumping future log events to console!", LogLevel.LOG_CRITICAL);
+        rnsLog(msg, level);
+      }
+    } else if (logdest === LogDestination.LOG_CALLBACK && logcall !== undefined) {
+      try {
+        logcall(logstring);
+      } catch (e) {
+        _always_override_destination = true;
+        rnsLog(`Exception occurred while calling external log handler: ${e}`, LogLevel.LOG_CRITICAL);
+        rnsLog("Dumping future log events to console!", LogLevel.LOG_CRITICAL);
+        rnsLog(msg, level);
+      }
+    }
   }
-  return `${size.toFixed(2)} ${lastUnit}${suffix}`;
 }
 
-/** Reimplementation of **RNS.prettyfrequency**/
-export function prettyFrequency(hz: number, suffix = "Hz"): string {
-  hz = hz * 1e6;
+export function rand(): number {
+  return Math.random();
+}
+
+export function traceException(e: Error): void {
+  rnsLog(`An unhandled ${e.constructor.name} exception occurred: ${e.message}`, LogLevel.LOG_ERROR);
+  rnsLog(e.stack || "", LogLevel.LOG_ERROR);
+}
+
+export function hexrep(data: number | number[] | Uint8Array, delimit: boolean = true): string {
+  const delimiter = delimit ? ":" : "";
+  const bytes = Array.isArray(data) ? data : data instanceof Uint8Array ? Array.from(data) : [data];
+  return bytes.map(b => b.toString(16).padStart(2, '0')).join(delimiter);
+}
+
+export function prettyHexrep(data: number[] | Uint8Array): string {
+  const bytes = Array.from(data);
+  return "<" + bytes.map(b => b.toString(16).padStart(2, '0')).join("") + ">";
+}
+
+export function prettySpeed(num: number, suffix: string = "b"): string {
+  return prettySize(num / 8, suffix) + "ps";
+}
+
+export function prettySize(num: number, suffix: string = 'B'): string {
+  const units = ['', 'K', 'M', 'G', 'T', 'P', 'E', 'Z'];
+  const lastUnit = 'Y';
+
+  if (suffix === 'b') {
+    num *= 8;
+  }
+
+  for (const unit of units) {
+    if (Math.abs(num) < 1000.0) {
+      if (unit === "") {
+        return `${num.toFixed(0)} ${unit}${suffix}`;
+      } else {
+        return `${num.toFixed(2)} ${unit}${suffix}`;
+      }
+    }
+    num /= 1000.0;
+  }
+
+  return `${num.toFixed(2)}${lastUnit}${suffix}`;
+}
+
+export function prettyFrequency(hz: number, suffix: string = "Hz"): string {
+  let num = hz * 1e6;
   const units = ["µ", "m", "", "K", "M", "G", "T", "P", "E", "Z"];
-  let lastUnit = "Y";
-  for (let unit of units) {
-    if (Math.abs(hz) < 1000.0) {
-      return `${hz.toFixed(2)} ${unit}${suffix}`;
+  const lastUnit = "Y";
+
+  for (const unit of units) {
+    if (Math.abs(num) < 1000.0) {
+      return `${num.toFixed(2)} ${unit}${suffix}`;
     }
-    hz = hz / 1000;
+    num /= 1000.0;
   }
-  return `${hz.toFixed(2)} ${lastUnit}${suffix}`;
+
+  return `${num.toFixed(2)}${lastUnit}${suffix}`;
 }
 
-/** Reimplementation of **RNS.prettydistance**/
-export function prettyDistance(meters: number, suffix = "m"): string {
+export function prettyDistance(m: number, suffix: string = "m"): string {
+  let num = m * 1e6;
   const units = ["µ", "m", "c", ""];
-  let lastUnit = "K";
-  for (let unit of units) {
-    if (Math.abs(meters) < 1000.0) {
-      return `${meters.toFixed(2)} ${unit}${suffix}`;
+  const lastUnit = "K";
+
+  for (const unit of units) {
+    let divisor = 1000.0;
+    if (unit === "m") divisor = 10;
+    if (unit === "c") divisor = 100;
+
+    if (Math.abs(num) < divisor) {
+      return `${num.toFixed(2)} ${unit}${suffix}`;
     }
-    meters = meters / 1000;
+    num /= divisor;
   }
-  return `${meters.toFixed(2)} ${lastUnit}${suffix}`;
+
+  return `${num.toFixed(2)} ${lastUnit}${suffix}`;
 }
 
-/** Reimplementation of **RNS.prettytime**/
-export function prettyTime(
-  seconds: number,
-  verbose = false,
-  compact = false
-): string {
-  const negative = seconds < 0 ? "-" : "";
-  seconds = Math.abs(seconds);
-  const days = Math.floor(seconds / 86400);
-  seconds = seconds % 86400;
-  const hours = Math.floor(seconds / 3600);
-  seconds = seconds % 3600;
-  const minutes = Math.floor(seconds / 60);
-  seconds = seconds % 60;
-  if (compact) {
-    seconds = Math.floor(seconds);
-  } else {
-    seconds = Math.floor(seconds * 100) / 100;
+export function prettyTime(time: number, verbose: boolean = false, compact: boolean = false): string {
+  let neg = false;
+  if (time < 0) {
+    time = Math.abs(time);
+    neg = true;
   }
-  let components: string[] = [];
-  if (days > 0 && !(compact || components.length < 2)) {
-    components.push(`${days}${verbose ? (days == 1 ? " day" : " days") : "d"}`);
+
+  const days = Math.floor(time / (24 * 3600));
+  time = time % (24 * 3600);
+  const hours = Math.floor(time / 3600);
+  time %= 3600;
+  const minutes = Math.floor(time / 60);
+  time %= 60;
+  const seconds = compact ? Math.floor(time) : Math.round(time * 100) / 100;
+
+  const components: string[] = [];
+  let displayed = 0;
+
+  if (days > 0 && (!compact || displayed < 2)) {
+    components.push(verbose ? `${days} day${days === 1 ? '' : 's'}` : `${days}d`);
+    displayed++;
   }
-  if (hours > 0 && !(compact || components.length < 2)) {
-    components.push(
-      `${hours}${verbose ? (hours == 1 ? " hour" : " hours") : "h"}`
-    );
+  if (hours > 0 && (!compact || displayed < 2)) {
+    components.push(verbose ? `${hours} hour${hours === 1 ? '' : 's'}` : `${hours}h`);
+    displayed++;
   }
-  if (minutes > 0 && !(compact || components.length < 2)) {
-    components.push(
-      `${minutes}${verbose ? (minutes == 1 ? " minute" : " minutes") : "m"}`
-    );
+  if (minutes > 0 && (!compact || displayed < 2)) {
+    components.push(verbose ? `${minutes} minute${minutes === 1 ? '' : 's'}` : `${minutes}m`);
+    displayed++;
   }
-  if (seconds > 0 && !(compact || components.length < 2)) {
-    components.push(
-      `${seconds}${verbose ? (seconds == 1 ? " second" : " seconds") : "s"}`
-    );
+  if (seconds > 0 && (!compact || displayed < 2)) {
+    components.push(verbose ? `${seconds} second${seconds === 1 ? '' : 's'}` : `${seconds}s`);
+    displayed++;
   }
-  if (components.length == 0) {
-    components.push(`0${verbose ? " seconds" : "s"}`);
-  }
-  return negative + components.join(compact ? "" : " ");
+
+  if (components.length === 0) return "0s";
+
+  const tstr = components.join(components.length === 2 ? " and " : ", ");
+  return neg ? `-${tstr}` : tstr;
 }
 
-/** Reimplementation of **RNS.prettyshorttime**/
-export function prettyShortTime(
-  seconds: number,
-  verbose = false,
-  compact = false
-): string {
-  const negative = seconds < 0 ? "-" : "";
-  seconds = Math.abs(seconds);
-  const ss = Math.floor(seconds);
-  seconds = seconds % 0.001;
-  const ms = Math.floor((seconds - ss) * 1000);
-  const us = Math.floor((seconds - ss - ms / 1000) * 1000);
-  let components: string[] = [];
-  if (ss > 0 && !(compact || components.length < 2)) {
-    components.push(
-      `${ss}${verbose ? (ss == 1 ? " second" : " seconds") : "s"}`
-    );
+export function prettyShortTime(time: number, verbose: boolean = false, compact: boolean = false): string {
+  let neg = false;
+  time = time * 1e6;
+  if (time < 0) {
+    time = Math.abs(time);
+    neg = true;
   }
-  if (ms > 0 && !(compact || components.length < 2)) {
-    components.push(
-      `${ms}${verbose ? (ms == 1 ? " millisecond" : " milliseconds") : "ms"}`
-    );
+
+  const seconds = Math.floor(time / 1e6);
+  time %= 1e6;
+  const milliseconds = Math.floor(time / 1e3);
+  time %= 1e3;
+  const microseconds = compact ? Math.floor(time) : Math.round(time * 100) / 100;
+
+  const components: string[] = [];
+  let displayed = 0;
+
+  if (seconds > 0 && (!compact || displayed < 2)) {
+    components.push(verbose ? `${seconds} second${seconds === 1 ? '' : 's'}` : `${seconds}s`);
+    displayed++;
   }
-  if (us > 0 && !(compact || components.length < 2)) {
-    components.push(
-      `${us}${verbose ? (us == 1 ? " microsecond" : " microseconds") : "µs"}`
-    );
+  if (milliseconds > 0 && (!compact || displayed < 2)) {
+    components.push(verbose ? `${milliseconds} millisecond${milliseconds === 1 ? '' : 's'}` : `${milliseconds}ms`);
+    displayed++;
   }
-  if (components.length == 0) {
-    components.push(`0${verbose ? " seconds" : "s"}`);
+  if (microseconds > 0 && (!compact || displayed < 2)) {
+    components.push(verbose ? `${microseconds} microsecond${microseconds === 1 ? '' : 's'}` : `${microseconds}µs`);
+    displayed++;
   }
-  return negative + components.join(compact ? "" : " ");
+
+  if (components.length === 0) return "0us";
+
+  const tstr = components.join(components.length === 2 ? " and " : ", ");
+  return neg ? `-${tstr}` : tstr;
 }
 
-
-
-/**
- * Reimplementation of **RNS.phyparams**
- */
-export function physicalParams(): void {
-  // TODO: Remove placeholder classes once the real implementations are available
-  console.log(`Required Physical Layer MTU: ${Reticulum.MTU} bytes`);
-  console.log(
-    `Plaintext Packet MDU        : ${PLAIN_MDU} bytes`
-  );
-  console.log(
-    `Encrypted Packet MDU        : ${ENCRYPTED_MDU} bytes`
-  );
-  console.log(`Link Curve                  : ${Link.CURVE}`);
-  console.log(`Link Packet MDU             : ${Link.MDU} bytes`);
-  console.log(
-    `Link Public Key Size        : ${Link.ECPUBSIZE * 8} bits`
-  );
-  console.log(
-    `Link Private Key Size       : ${Link.KEYSIZE * 8} bits`
-  );
-}
-
-/** Reimplementation of **RNS.panic**/
-export function panic() : void {
+export function panic(): void {
   process.exit(255);
 }
 
-/** Reimplementation of **RNS.exit**/
-export function exit(code: number = 0) : void {
+let exitCalled = false;
+
+export function exit(code: number = 0): void {
   if (!exitCalled) {
-    exitCalled = True;
+    exitCalled = true;
     Reticulum.exitHandler();
-    process.exit(code); 
+    process.exit(code);
   }
 }
-
-// class Profiler {
-//   _ran: boolean = false;
-//   static profilers: Map<string | undefined, Profiler> = new Map();
-//   static tags: Map<string | undefined, Profiler> = new Map();
-//   paused: boolean;
-//   pause_time: number;
-//   pause_started: boolean | undefined;
-//   superProfiler: Profiler | undefined;
-//   superPause: any;
-//   superResume: any;
-
-//   static getProfiler(tag?:string, super_tag?:string) : Profiler | undefined {
-//     if(tag && Profiler.profilers.has(tag)) {
-//       return Profiler.profilers.get(tag);
-//     }
-//     else {
-//       let profiler = new Profiler(tag , super_tag );
-//       Profiler.profilers.set(tag, profiler);
-//       return profiler;
-//     }
-//   }
-//   constructor(public tag?:string, public super_tag?:string) {
-//     this.tag = tag;
-//     this.super_tag = super_tag;
-//     this.paused = false;
-//     this.pause_time = 0;
-//     this.pause_started = undefined ;
-//     if( Profiler.profilers.has(super_tag) ) {
-//       this.superProfiler = Profiler.profilers.get(super_tag);
-//       this.superPause = this.superProfiler?.pause.bind(this.superProfiler);
-//       this.superResume = this.superProfiler?.resume.bind(this.superProfiler);
-//     }
-//     else {
-//       this.superProfiler = undefined;
-//       this.superPause = () => {};
-//       this.superResume = () => {};
-//   }
-//   __enter__() : void {
-//     this.superPause();
-//     const tag = this.tag ? this.tag : "default";
-//     if( Profiler.tags.has(tag) ) {
-//       let currentProfiler = Profiler.tags.get(tag);
-//       if( currentProfiler && !currentProfiler.paused ) {
-//         currentProfiler.pause();
-//       }
-//     }
-// }
