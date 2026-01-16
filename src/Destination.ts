@@ -199,6 +199,14 @@ export class Destination {
     return Destination.hash(identity, appName, ...aspects);
   }
 
+  /**
+   * Creates a new destination instance.
+   * @param identity - An Identity instance or undefined for certain destination types
+   * @param direction - Direction.IN or Direction.OUT
+   * @param type - The destination type: SINGLE, GROUP, PLAIN, or LINK
+   * @param appName - The application name for the destination
+   * @param aspects - Any number of aspect strings for the destination
+   */
   constructor(identity: Identity | undefined, direction: number, type: number, appName: string, ...aspects: string[]) {
     if (appName.includes('.')) {
       throw new Error("Dots can't be used in app names");
@@ -215,22 +223,33 @@ export class Destination {
     this.type = type;
     this.direction = direction;
 
+    // For inbound non-PLAIN destinations without identity, create a new one
+    // and append its hash as an aspect (makes the destination unique to this identity)
     if (identity === null && direction === Direction.IN && this.type !== DestinationType.PLAIN) {
       identity = new Identity();
       aspects = [...aspects, identity.hexhash!];
     }
 
+    // Outbound SINGLE destinations require an identity to encrypt to
     if (identity === null && direction === Direction.OUT && this.type !== DestinationType.PLAIN) {
       throw new Error("Can't create outbound SINGLE destination without an identity");
     }
 
+    // PLAIN destinations can't hold identities (they're unencrypted broadcasts)
     if (identity !== null && this.type === DestinationType.PLAIN) {
       throw new TypeError('Selected destination type PLAIN cannot hold an identity');
     }
 
     this.identity = identity ?? undefined;
+    
+    // Full name includes identity hash for SINGLE destinations
     this.name = Destination.expandName(identity, appName, ...aspects);
+    
+    // Hash is the addressable destination identifier
     this.hash = Destination.hash(this.identity, appName, ...aspects);
+    
+    // Name hash is just from app name + aspects (no identity)
+    // Used for path lookup and announce validation
     this.nameHash = Identity.fullHash(
       Buffer.from(Destination.expandName(undefined, appName, ...aspects), 'utf-8')
     ).subarray(0, Identity.NAME_HASH_LENGTH / 8);
@@ -247,20 +266,33 @@ export class Destination {
     return `<${this.name}:${this.hexhash}>`;
   }
 
+  /**
+   * Cleans up old ratchets, keeping only the most recent retained count.
+   * @private
+   */
   private _cleanRatchets(): void {
     if (this.ratchets && this.ratchets.length > this.retainedRatchets) {
       this.ratchets = this.ratchets.slice(0, Destination.RATCHET_COUNT);
     }
   }
 
+  /**
+   * Persists the current ratchet state to disk with signature verification.
+   * @private
+   * @returns Promise that resolves when ratchets are persisted
+   */
   private async _persistRatchets(): Promise<void> {
     try {
+      // Wait for any concurrent file operations to complete
       while (this.ratchetFileLock) {
         await new Promise(resolve => setTimeout(resolve, 10));
       }
       this.ratchetFileLock = true;
 
+      // Write to temp file first, then rename (atomic operation)
       const tempWritePath = this.ratchetsPath + '.tmp';
+      
+      // Pack ratchets and sign them to ensure integrity
       const packedRatchets = Buffer.from(msgpack.encode(this.ratchets));
       const persistedData = {
         signature: this.sign(packedRatchets),
@@ -268,6 +300,8 @@ export class Destination {
       };
 
       fs.writeFileSync(tempWritePath, Buffer.from(msgpack.encode(persistedData)));
+      
+      // Replace old file atomically
       if (fs.existsSync(this.ratchetsPath!)) {
         fs.unlinkSync(this.ratchetsPath!);
       }
@@ -289,12 +323,20 @@ export class Destination {
   rotateRatchets(): boolean {
     if (this.ratchets) {
       const now = Date.now() / 1000;
+      
+      // Only rotate if the configured interval has elapsed since last rotation
       if (now > this.latestRatchetTime! + this.ratchetInterval) {
         RNS.rnsLog(`Rotating ratchets for ${this}`, LogLevel.DEBUG);
+        
+        // Generate new ratchet and add to front of list (newest first)
         const newRatchet = Identity._generateRatchet();
         this.ratchets.unshift(newRatchet);
         this.latestRatchetTime = now;
+        
+        // Clean up old ratchets beyond retention limit
         this._cleanRatchets();
+        
+        // Persist updated ratchet list to disk
         this._persistRatchets();
       }
       return true;
@@ -332,6 +374,8 @@ export class Destination {
     const now = Date.now() / 1000;
     const staleResponses: string[] = [];
 
+    // Clean up old cached path responses that have expired
+    // Path responses are cached to avoid recomputing signatures for repeated requests
     for (const [entryTag, entry] of this.pathResponses.entries()) {
       if (now > entry[0] + Destination.PR_TAG_WINDOW) {
         staleResponses.push(entryTag);
@@ -345,10 +389,13 @@ export class Destination {
     let announceData: Buffer;
     const tagStr = tag?.toString('hex') || '';
 
+    // Check if we have a cached announce for this path response tag
     if (pathResponse && tag !== undefined && this.pathResponses.has(tagStr)) {
       RNS.rnsLog(`Using cached announce data for answering path request with tag ${tag.toString('hex')}`, LogLevel.EXTREME);
       announceData = this.pathResponses.get(tagStr)![1];
     } else {
+      // Create new announce data with timestamp and random hash
+      // Format: [5 bytes random][5 bytes timestamp]
       const btime = Buffer.alloc(5)
       btime.writeUIntBE(Math.floor(Date.now() / 1000), 0, 5);
       const randomHash = Buffer.concat([
@@ -356,12 +403,15 @@ export class Destination {
         btime
       ]);
 
+      // Include latest ratchet public key if ratchets are enabled
+      // This allows receivers to decrypt with forward secrecy
       if (this.ratchets) {
-        this.rotateRatchets();
+        this.rotateRatchets(); // Rotate if interval elapsed
         ratchet = Buffer.from(Identity._ratchetPublicBytes(this.ratchets[0]));
-        Identity._rememberRatchet(this.hash, ratchet);
+        Identity._rememberRatchet(this.hash, ratchet); // Cache for encryption
       }
 
+      // Use default app_data if none provided and default is set
       if (appData === null && this.defaultAppData) {
         if (Buffer.isBuffer(this.defaultAppData)) {
           appData = this.defaultAppData;
@@ -373,6 +423,7 @@ export class Destination {
         }
       }
 
+      // Build data to be signed: hash + public_key + name_hash + random + ratchet [+ app_data]
       let signedData = Buffer.concat([
         this.hash,
         this.identity!.getPublicKey(),
@@ -385,7 +436,10 @@ export class Destination {
         signedData = Buffer.concat([signedData, appData]);
       }
 
+      // Sign the complete data to prove ownership of the identity
       const signature = this.identity!.sign(signedData);
+      
+      // Build announce packet: public_key + name_hash + random + ratchet + signature [+ app_data]
       announceData = Buffer.concat([
         this.identity!.getPublicKey(),
         this.nameHash,
@@ -398,6 +452,7 @@ export class Destination {
         announceData = Buffer.concat([announceData, appData]);
       }
 
+      // Cache announce data for potential path responses
       this.pathResponses.set(tagStr, [Date.now() / 1000, announceData]);
     }
 
@@ -427,6 +482,10 @@ export class Destination {
     this.acceptLinkRequests = accepts;
   }
 
+  /**
+   * Registers a function to be called when a link has been established to this destination.
+   * @param callback - A function with signature callback(link) to be called
+   */
   setLinkEstablishedCallback(callback: (link: Link) => void): void {
     this.callbacks.linkEstablished = callback;
   }
@@ -461,6 +520,14 @@ export class Destination {
     this.proofStrategy = proofStrategy;
   }
 
+  /**
+   * Registers a request handler for a specific path on this destination.
+   * @param path - The path to register the handler for
+   * @param responseGenerator - A function that generates responses for requests on this path
+   * @param allow - The request policy: RequestAllow.NONE, RequestAllow.ALL, or RequestAllow.LIST
+   * @param allowedList - Optional list of allowed identity hashes if using RequestAllow.LIST
+   * @param autoCompress - Whether to automatically compress responses (true/false or compression level)
+   */
   registerRequestHandler(
     path: string,
     responseGenerator?: ResponseGenerator,
@@ -542,8 +609,15 @@ export class Destination {
     }
   }
 
+  /**
+   * Reloads ratchet data from the specified file path with signature verification.
+   * @private
+   * @param ratchetsPath - The path to the ratchet data file
+   * @returns Promise that resolves when ratchets are reloaded
+   */
   private async _reloadRatchets(ratchetsPath: string): Promise<void> {
     if (fs.existsSync(ratchetsPath)) {
+      // Wait for any concurrent file operations to complete
       while (this.ratchetFileLock) {
         await new Promise(resolve => setTimeout(resolve, 10));
       }
@@ -553,8 +627,10 @@ export class Destination {
         const fileData = fs.readFileSync(ratchetsPath);
         const persistedData = msgpack.decode(fileData) as any;
 
+        // Verify signature to ensure ratchet data hasn't been tampered with
         if (persistedData.signature && persistedData.ratchets) {
           if (this.identity!.validate(persistedData.signature, persistedData.ratchets)) {
+            // Signature valid - unpack ratchet list
             this.ratchets = msgpack.decode(persistedData.ratchets) as any[];
             this.ratchetsPath = ratchetsPath;
           } else {
@@ -567,6 +643,7 @@ export class Destination {
         try {
           loadAttempt();
         } catch (e) {
+          // Retry once in case of I/O conflict (e.g., concurrent persist operation)
           RNS.rnsLog(`First ratchet reload attempt for ${this} failed. Possible I/O conflict. Retrying in 500ms.`, LogLevel.ERROR);
           await new Promise(resolve => setTimeout(resolve, 500));
           loadAttempt();
@@ -580,6 +657,7 @@ export class Destination {
         this.ratchetFileLock = false;
       }
     } else {
+      // No existing file - initialize empty ratchet list
       RNS.rnsLog(`No existing ratchet data found, initialising new ratchet file for ${this}`, LogLevel.DEBUG);
       this.ratchets = [];
       this.ratchetsPath = ratchetsPath;
@@ -626,6 +704,11 @@ export class Destination {
     return false;
   }
 
+  /**
+   * Sets the number of ratchets to retain in memory.
+   * @param retainedRatchets - The number of ratchets to retain (must be a positive integer)
+   * @returns True if successfully set, false otherwise
+   */
   setRetainedRatchets(retainedRatchets: number): boolean {
     if (Number.isInteger(retainedRatchets) && retainedRatchets > 0) {
       this.retainedRatchets = retainedRatchets;
@@ -635,6 +718,11 @@ export class Destination {
     return false;
   }
 
+  /**
+   * Sets the interval in seconds between ratchet rotations.
+   * @param interval - The interval in seconds (must be a positive integer)
+   * @returns True if successfully set, false otherwise
+   */
   setRatchetInterval(interval: number): boolean {
     if (Number.isInteger(interval) && interval > 0) {
       this.ratchetInterval = interval;
@@ -643,6 +731,10 @@ export class Destination {
     return false;
   }
 
+  /**
+   * Generates a new symmetric key for GROUP type destinations.
+   * @throws TypeError if called on PLAIN or SINGLE type destinations
+   */
   createKeys(): void {
     if (this.type === DestinationType.PLAIN) {
       throw new TypeError('A plain destination does not hold any keys');
@@ -711,18 +803,22 @@ export class Destination {
    */
   encrypt(plaintext: Buffer): Buffer {
     if (this.type === DestinationType.PLAIN) {
-      return plaintext;
+      return plaintext; // PLAIN destinations don't encrypt
     }
 
     if (this.type === DestinationType.SINGLE && this.identity) {
+      // Try to use the latest ratchet key for forward secrecy
       const selectedRatchet = Identity.getRatchet(this.hash);
       if (selectedRatchet) {
+        // Track which ratchet was used (receiver needs this to decrypt)
         this.latestRatchetId = Identity._getRatchetId(selectedRatchet);
       }
+      // Falls back to identity key if no ratchet available
       return this.identity.encrypt(plaintext, selectedRatchet ?? undefined);
     }
 
     if (this.type === DestinationType.GROUP) {
+      // GROUP destinations use symmetric encryption
       if (this.prv) {
         try {
           return this.prv.encrypt(plaintext);
@@ -747,11 +843,12 @@ export class Destination {
    */
   decrypt(ciphertext: Buffer): Buffer | null {
     if (this.type === DestinationType.PLAIN) {
-      return ciphertext;
+      return ciphertext; // PLAIN destinations don't decrypt
     }
 
     if (this.type === DestinationType.SINGLE && this.identity) {
       if (this.ratchets) {
+        // Try to decrypt with ratchet keys (newest to oldest)
         let decrypted: Buffer | null = null;
         try {
           decrypted = this.identity.decrypt(ciphertext, this.ratchets, this.__enforceRatchets, this);
@@ -759,6 +856,7 @@ export class Destination {
           decrypted = null;
         }
 
+        // If decryption failed, ratchet list may be out of sync - reload from disk
         if (!decrypted) {
           try {
             RNS.rnsLog(`Decryption with ratchets failed on ${this}, reloading ratchets from storage and retrying`, LogLevel.ERROR);
@@ -776,11 +874,13 @@ export class Destination {
 
         return decrypted;
       } else {
+        // No ratchets - use identity key directly
         return this.identity.decrypt(ciphertext, undefined, this.__enforceRatchets, this);
       }
     }
 
     if (this.type === DestinationType.GROUP) {
+      // GROUP destinations use symmetric decryption
       if (this.prv) {
         try {
           return this.prv.decrypt(ciphertext);
