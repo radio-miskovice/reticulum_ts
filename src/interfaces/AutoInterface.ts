@@ -2,7 +2,8 @@ import { Interface } from './Interface';
 import { Identity } from '../Identity';
 import { Transport } from '../Transport';
 import { Reticulum } from '../Reticulum';
-// import { Cryptography } from '../Cryptography';
+import * as Cryptography from '../Cryptography';
+import { HASHLENGTH } from '../Cryptography';
 
 import { rnsLog, LogLevel } from '../RNS';
 import * as dgram from 'dgram';
@@ -179,7 +180,7 @@ export class AutoInterface extends Interface {
       default: this.discoveryScope = AutoInterface.SCOPE_LINK;
     }
 
-    this.groupHash = Identity.fullHash(this.groupId);
+    this.groupHash = Cryptography.fullHash(this.groupId);
     const g = this.groupHash;
     let gt = "0";
     gt += ":" + this.toHex(g.readUInt16BE(2));
@@ -307,8 +308,8 @@ export class AutoInterface extends Interface {
 
     socket.on('message', (data, rinfo) => {
       if (this.finalInitDone) {
-        const peeringHash = data.subarray(0, Identity.HASHLENGTH / 8);
-        const expectedHash = Identity.fullHash(Buffer.concat([this.groupId, Buffer.from(rinfo.address, 'utf-8')]));
+        const peeringHash = data.subarray(0, HASHLENGTH / 8);
+        const expectedHash = Cryptography.fullHash(Buffer.concat([this.groupId, Buffer.from(rinfo.address, 'utf-8')]));
         
         if (peeringHash.equals(expectedHash)) {
           this.addPeer(rinfo.address, ifname);
@@ -335,7 +336,7 @@ export class AutoInterface extends Interface {
       const linkLocalAddress = this.adoptedInterfaces.get(ifname);
       if (!linkLocalAddress) return;
 
-      const discoveryToken = Identity.fullHash(Buffer.concat([this.groupId, Buffer.from(linkLocalAddress, 'utf-8')]));
+      const discoveryToken = Cryptography.fullHash(Buffer.concat([this.groupId, Buffer.from(linkLocalAddress, 'utf-8')]));
       const announceSocket = dgram.createSocket('udp6');
       
       announceSocket.setMulticastInterface(`::%${ifname}`);
@@ -357,7 +358,7 @@ export class AutoInterface extends Interface {
       const linkLocalAddress = this.adoptedInterfaces.get(ifname);
       if (!linkLocalAddress) return;
 
-      const discoveryToken = Identity.fullHash(Buffer.concat([this.groupId, Buffer.from(linkLocalAddress, 'utf-8')]));
+      const discoveryToken = Cryptography.fullHash(Buffer.concat([this.groupId, Buffer.from(linkLocalAddress, 'utf-8')]));
       const announceSocket = dgram.createSocket('udp6');
       
       await promisify(announceSocket.send.bind(announceSocket))(
@@ -498,13 +499,13 @@ export class AutoInterface extends Interface {
         if (spawnedInterface.ifacNetname || spawnedInterface.ifacNetkey) {
           let ifacOrigin = Buffer.alloc(0);
           if (spawnedInterface.ifacNetname) {
-            ifacOrigin = Buffer.concat([ifacOrigin, Identity.fullHash(Buffer.from(spawnedInterface.ifacNetname, 'utf-8'))]);
+            ifacOrigin = Buffer.concat([ifacOrigin, Cryptography.fullHash(Buffer.from(spawnedInterface.ifacNetname, 'utf-8'))]);
           }
           if (spawnedInterface.ifacNetkey) {
-            ifacOrigin = Buffer.concat([ifacOrigin, Identity.fullHash(Buffer.from(spawnedInterface.ifacNetkey, 'utf-8'))]);
+            ifacOrigin = Buffer.concat([ifacOrigin, Cryptography.fullHash(Buffer.from(spawnedInterface.ifacNetkey, 'utf-8'))]);
           }
 
-          const ifacOriginHash = Identity.fullHash(ifacOrigin);
+          const ifacOriginHash = Cryptography.fullHash(ifacOrigin);
           spawnedInterface.ifacKey = Cryptography.hkdf(
             64,
             ifacOriginHash,
@@ -512,7 +513,7 @@ export class AutoInterface extends Interface {
             null
           );
           spawnedInterface.ifacIdentity = Identity.fromBytes(spawnedInterface.ifacKey);
-          spawnedInterface.ifacSignature = spawnedInterface.ifacIdentity.sign(Identity.fullHash(spawnedInterface.ifacKey));
+          spawnedInterface.ifacSignature = spawnedInterface.ifacIdentity.sign(Cryptography.fullHash(spawnedInterface.ifacKey));
         }
 
         spawnedInterface.announceRateTarget = this.announceRateTarget;
@@ -610,7 +611,7 @@ export class AutoInterfacePeer extends Interface {
 
   processIncoming(data: Buffer, addr?: string): void {
     if (this.online && this.owner.online) {
-      const dataHash = Identity.fullHash(data);
+      const dataHash = Cryptography.fullHash(data);
       let dequeHit = false;
 
       const hashIndex = this.owner.mifDeque.findIndex(h => h.equals(dataHash));

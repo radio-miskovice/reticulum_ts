@@ -9,6 +9,8 @@ import { Identity } from './Identity';
 import { Transport } from './Transport';
 import { TRUNCATED_HASH_BYTES } from './Constants';
 import { rnsLog, LogLevel } from './RNS';
+import * as Cryptography from './Cryptography';
+import { HASHLENGTH } from './Cryptography';
 
 /**
  * Reticulum License
@@ -578,13 +580,13 @@ export class Resource {
           Buffer.alloc(0), // Will be replaced with random hash from Identity
           this.compressedData
         ]);
-        const randomHash = Identity.getRandomHash().subarray(0, Resource.RANDOM_HASH_SIZE);
+        const randomHash = Cryptography.getRandomHash().subarray(0, Resource.RANDOM_HASH_SIZE);
         this.data = Buffer.concat([randomHash, this.compressedData]);
 
         this.compressed = true;
       } else {
         // Compression didn't help or wasn't attempted - send uncompressed
-        const randomHash = Identity.getRandomHash().subarray(0, Resource.RANDOM_HASH_SIZE);
+        const randomHash = Cryptography.getRandomHash().subarray(0, Resource.RANDOM_HASH_SIZE);
         this.data = Buffer.concat([randomHash, this.uncompressedData]);
 
         this.compressed = false;
@@ -617,9 +619,9 @@ export class Resource {
       while (!hashmapOk) {
         const hashmapComputationBegan = Date.now();
         console.log(`Starting resource hashmap computation with ${hashmapEntries} entries...`);
-        this.randomHash = Identity.getRandomHash().subarray(0, Resource.RANDOM_HASH_SIZE);
-        this.hash = Identity.fullHash(Buffer.concat([data, this.randomHash]));
-        this.expectedProof = Identity.fullHash(Buffer.concat([data, this.hash]));
+        this.randomHash = Cryptography.getRandomHash().subarray(0, Resource.RANDOM_HASH_SIZE);
+        this.hash = Cryptography.fullHash(Buffer.concat([data, this.randomHash]));
+        this.expectedProof = Cryptography.fullHash(Buffer.concat([data, this.hash]));
         this.truncatedHash = this.hash.subarray(0, TRUNCATED_HASH_BYTES);
 
         if (originalHash === undefined) {
@@ -692,7 +694,7 @@ export class Resource {
       this.lastActivity = Date.now() / 1000;
       this.retriesLeft = this.maxRetries;
       
-      const hashLength = 32; // Identity.HASHLENGTH / 8
+      const hashLength = HASHLENGTH / 8;
       const update = msgpack.decode(plaintext.subarray(hashLength)) as any[];
       this.hashmapUpdate(update[0], update[1]);
     }
@@ -734,7 +736,7 @@ export class Resource {
    * @returns {Buffer} The truncated hash of the data
    */
   getMapHash(data: Buffer): Buffer {
-    return Identity.fullHash(Buffer.concat([data, this.randomHash!])).subarray(0, Resource.MAPHASH_LEN);
+    return Cryptography.fullHash(Buffer.concat([data, this.randomHash!])).subarray(0, Resource.MAPHASH_LEN);
   }
 
   /**
@@ -1061,7 +1063,7 @@ export class Resource {
       }
       
       // Validate hash: hash(data + randomHash) should equal advertised hash
-      const calculatedHash = Identity.fullHash(Buffer.concat([this.data, this.randomHash]));
+      const calculatedHash = Cryptography.fullHash(Buffer.concat([this.data, this.randomHash]));
       if (calculatedHash.equals(this.hash!)) {
         // Hash validated - handle metadata extraction if this is the first segment
         if (this.hasMetadata && this.segmentIndex === 1) {
@@ -1140,7 +1142,7 @@ export class Resource {
         throw new Error('Cannot generate proof: no data available');
       }
       
-      const proof = Identity.fullHash(Buffer.concat([dataBuffer, this.hash]));
+      const proof = Cryptography.fullHash(Buffer.concat([dataBuffer, this.hash]));
       const proofData = Buffer.concat([this.hash, proof]);
       const proofPacket = new Packet(
         this.link!,
@@ -1148,7 +1150,9 @@ export class Resource {
         PacketType.PROOF,
         PacketContext.RESOURCE_PRF
       );
-      proofPacket.send();
+      proofPacket.send().catch((e: Error) => {
+        rnsLog(`Error while sending resource proof packet: ${e.message}`, LogLevel.ERROR);
+      });
       
       // Cache proof packet for network-wide retrieval
       Transport.cache(proofPacket, true);
@@ -1170,7 +1174,7 @@ export class Resource {
   validateProof(proof_data: Buffer): void {
     if (this.status === ResourceStatus.FAILED) return;
     
-    const hashLength = 32; // Identity.HASHLENGTH / 8
+    const hashLength = HASHLENGTH / 8;
     if (proof_data.length === hashLength * 2) {
       const proof = proof_data.subarray(hashLength);
       if (proof.equals(this.expectedProof!)) {
@@ -1463,7 +1467,7 @@ export class Resource {
     const wantsMoreHashmap = requestData[0] === Resource.HASHMAP_IS_EXHAUSTED;
     const pad = wantsMoreHashmap ? 1 + Resource.MAPHASH_LEN : 1; // Skip flag and optional last map hash
 
-    const hashLength = 32; // Identity.HASHLENGTH / 8
+    const hashLength = HASHLENGTH / 8;
     const requestedHashes = requestData.subarray(pad + hashLength); // Extract requested part hashes
 
     // Define search scope to avoid re-scanning old parts
@@ -1492,11 +1496,15 @@ export class Resource {
       try {
         if (!part.sent) {
           // First time sending this part
-          part.send();
+          part.send().catch((e: Error) => {
+            rnsLog(`Error while sending resource part: ${e.message}`, LogLevel.ERROR);
+          });
           this.sentParts++;
         } else {
           // Retransmit previously sent part
-          part.resend();
+          part.resend().catch((e: Error) => {
+            rnsLog(`Error while resending resource part: ${e.message}`, LogLevel.ERROR);
+          });
         }
 
         this.lastActivity = Date.now() / 1000;

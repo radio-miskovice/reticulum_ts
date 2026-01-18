@@ -14,7 +14,7 @@ import { Resource, ResourceAdvertisement, ResourceStatus } from "./Resource";
 import { Transport } from "./Transport";
 import { Reticulum } from "./Reticulum";
 import { Channel, LinkChannelOutlet } from "./Channel";
-import { Token, exportPublicBytes, publicKeyFromBytes } from "./Cryptography";
+import { Token, exportPublicBytes, publicKeyFromBytes, truncatedHash as cryptoTruncatedHash, TOKEN_OVERHEAD, AES128_BLOCKSIZE, HASHLENGTH } from "./Cryptography";
 import { rnsLog, LogLevel, prettyHexrep } from "./RNS";
 import { MTU } from "./Constants";
 import { Interface } from "./interfaces/Interface";
@@ -545,7 +545,7 @@ export class Link extends EventEmitter {
       const diff = packet.data.length - Link.ECPUBSIZE;
       hashablePart = hashablePart.subarray(0, hashablePart.length - diff);
     }
-    return Identity.truncatedHash(hashablePart);
+    return cryptoTruncatedHash(hashablePart);
   }
 
   // Instance methods
@@ -852,7 +852,7 @@ export class Link extends EventEmitter {
     timeout?: number
   ): Promise<RequestReceipt | false> {
     try {
-      const requestPathHash = Identity.truncatedHash(
+      const requestPathHash = cryptoTruncatedHash(
         Buffer.from(path, "utf-8")
       );
       const unpackedRequest = [Date.now() / 1000, requestPathHash, data];
@@ -886,7 +886,7 @@ export class Link extends EventEmitter {
           requestSize: packedRequest.length,
         });
       } else {
-        const requestId = Identity.truncatedHash(packedRequest);
+        const requestId = cryptoTruncatedHash(packedRequest);
         rnsLog(
           `Sending request ${prettyHexrep(requestId)} as resource.`,
           LogLevel.DEBUG
@@ -924,10 +924,10 @@ export class Link extends EventEmitter {
         (this.mtu -
           Reticulum.IFAC_MIN_SIZE -
           Reticulum.HEADER_MINSIZE -
-          Identity.TOKEN_OVERHEAD) /
-          Identity.AES128_BLOCKSIZE
+          TOKEN_OVERHEAD) /
+          AES128_BLOCKSIZE
       ) *
-        Identity.AES128_BLOCKSIZE -
+        AES128_BLOCKSIZE -
       1;
   }
 
@@ -1821,10 +1821,10 @@ export class Link extends EventEmitter {
       if (plaintext[0] === Resource.HASHMAP_IS_EXHAUSTED) {
         resourceHash = plaintext.subarray(
           1 + Resource.MAPHASH_LEN,
-          Identity.HASHLENGTH / 8 + 1 + Resource.MAPHASH_LEN
+          HASHLENGTH / 8 + 1 + Resource.MAPHASH_LEN
         );
       } else {
-        resourceHash = plaintext.subarray(1, Identity.HASHLENGTH / 8 + 1);
+        resourceHash = plaintext.subarray(1, HASHLENGTH / 8 + 1);
       }
 
       for (const resource of this.outgoingResources) {
@@ -1851,7 +1851,7 @@ export class Link extends EventEmitter {
     const plaintext = this.decrypt(packet.data);
     if (plaintext !== undefined) {
       this.updatePhysicalStats(packet, true);
-      const resourceHash = plaintext.subarray(0, Identity.HASHLENGTH / 8);
+      const resourceHash = plaintext.subarray(0, HASHLENGTH / 8);
       for (const resource of this.incomingResources) {
         if (resourceHash.equals(resource.hash!)) {
           resource.hashmapUpdatePacket(plaintext);
@@ -1909,7 +1909,7 @@ export class Link extends EventEmitter {
     const plaintext = this.decrypt(packet.data);
     if (plaintext !== undefined) {
       this.updatePhysicalStats(packet);
-      const resourceHash = plaintext.subarray(0, Identity.HASHLENGTH / 8);
+      const resourceHash = plaintext.subarray(0, HASHLENGTH / 8);
       for (const resource of this.incomingResources) {
         if (resourceHash.equals(resource.hash!)) {
           resource.cancel();
@@ -1926,7 +1926,7 @@ export class Link extends EventEmitter {
     const plaintext = this.decrypt(packet.data);
     if (plaintext !== undefined) {
       this.updatePhysicalStats(packet);
-      const resourceHash = plaintext.subarray(0, Identity.HASHLENGTH / 8);
+      const resourceHash = plaintext.subarray(0, HASHLENGTH / 8);
       for (const resource of this.outgoingResources) {
         if (resourceHash.equals(resource.hash!)) {
           resource._rejected();
@@ -1957,7 +1957,7 @@ export class Link extends EventEmitter {
    * @param {Packet} packet - The PROOF packet containing resource proof
    */
   private handleResourcePrf(packet: Packet): void {
-    const resourceHash = packet.data.subarray(0, Identity.HASHLENGTH / 8);
+    const resourceHash = packet.data.subarray(0, HASHLENGTH / 8);
     for (const resource of this.outgoingResources) {
       if (resourceHash.equals(resource.hash!)) {
         resource.validateProof(packet.data);

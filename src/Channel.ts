@@ -1,4 +1,4 @@
-import { EventEmitter } from 'events';
+
 import { LogLevel, rnsLog } from './RNS';
 
 /**

@@ -36,6 +36,7 @@ import * as fs from "fs";
 
 import { Transport } from "./Transport";
 import { Identity } from "./Identity";
+import * as Cryptography from "./Cryptography";
 import { Interface, IFMode } from "./interfaces/Interface";
 import * as RNS from "./RNS";
 import { booleanFrom, parseConfig } from "./config_object";
@@ -561,18 +562,18 @@ loglevel = 4
           if (iface.ifacNetname !== undefined) {
             ifac_origin = Buffer.concat([
               ifac_origin,
-              Identity.fullHash(Buffer.from(iface.ifacNetname, "utf-8")),
+              Cryptography.fullHash(Buffer.from(iface.ifacNetname, "utf-8")),
             ]);
           }
 
           if (iface.ifacNetkey !== undefined) {
             ifac_origin = Buffer.concat([
               ifac_origin,
-              Identity.fullHash(Buffer.from(iface.ifacNetkey, "utf-8")),
+              Cryptography.fullHash(Buffer.from(iface.ifacNetkey, "utf-8")),
             ]);
           }
 
-          const ifac_origin_hash = Identity.fullHash(ifac_origin);
+          const ifac_origin_hash = Cryptography.fullHash(ifac_origin);
           iface.ifacKey = RNS.Cryptography.hkdf(
             64,
             ifac_origin_hash,
@@ -582,7 +583,7 @@ loglevel = 4
 
           iface.ifacIdentity = Identity.fromBytes(iface.ifacKey);
           iface.ifacSignature = iface.ifacIdentity.sign(
-            Identity.fullHash(iface.ifacKey)
+            Cryptography.fullHash(iface.ifacKey)
           );
         }
 

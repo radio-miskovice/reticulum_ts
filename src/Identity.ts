@@ -4,7 +4,7 @@ import * as fsPromises from "fs/promises";
 import * as path from "path";
 import { Transport, TransportType } from "./Transport";
 import * as Cryptography from "./Cryptography";
-import { Token } from "./Cryptography";
+import { Token, NAME_HASH_LENGTH, NAME_HASH_BYTES, DERIVED_KEY_LENGTH } from "./Cryptography";
 import { loadX25519PrivateKey } from "./Cryptography";
 import { Reticulum } from "./Reticulum";
 import * as msgpack from "@msgpack/msgpack";
@@ -67,56 +67,48 @@ export class Identity {
   /** The expiry time for received ratchets in seconds, defaults to 30 days. */
   static readonly RATCHET_EXPIRY = 60 * 60 * 24 * 30;
 
-  static readonly TOKEN_OVERHEAD = 48;
-  static readonly AES128_BLOCKSIZE = 16;
-  static readonly HASHLENGTH = 256;
   static readonly SIGLENGTH = Identity.KEYSIZE;
-  static readonly NAME_HASH_LENGTH = 80;
-  static readonly NAME_HASH_BYTES = Identity.NAME_HASH_LENGTH / 8;
 
-  static readonly TRUNCATED_HASHLENGTH = 128; // From RNS.Reticulum
-  static readonly DERIVED_KEY_LENGTH = 512 / 8;
-  static readonly DERIVED_KEY_LENGTH_LEGACY = 256 / 8;
+  // Static storage for known destinations and ratchets
+  private static knownDestinations: StoredDestinations = new Map(); // Cached identities of known destinations
+  private static knownRatchets: Map<string, Buffer> = new Map(); // Forward-secret ratchet keys indexed by destination hash
+  private static savingKnownDestinations = false; // Flag to prevent concurrent saves
 
-  // Storage
-  private static knownDestinations: StoredDestinations = new Map();
-  private static knownRatchets: Map<string, Buffer> = new Map();
-  private static ratchetPersistLock = false;
-  private static savingKnownDestinations = false;
+  // Instance properties for encryption key material
+  private prv?: crypto.KeyObject; // X25519 private key for encryption (ECDH)
+  private prvBytes?: Buffer; // X25519 private key bytes
+  private sigPrv?: crypto.KeyObject; // Ed25519 private key for signatures
+  private sigPrvBytes?: Buffer; // Ed25519 private key bytes
 
-  // Instance properties
-  private prv?: crypto.KeyObject;
-  private prvBytes?: Buffer;
-  sigPrv?: crypto.KeyObject;
-  private sigPrvBytes?: Buffer;
+  // Instance properties for public keys
+  private pub?: crypto.KeyObject; // X25519 public key for encryption
+  private pubBytes?: Buffer; // X25519 public key bytes
+  private sigPub?: crypto.KeyObject; // Ed25519 public key for signature verification
+  private sigPubBytes?: Buffer; // Ed25519 public key bytes
 
-  private pub?: crypto.KeyObject;
-  private pubBytes?: Buffer;
-  private sigPub?: crypto.KeyObject;
-  private sigPubBytes?: Buffer;
-
-  public hash?: Buffer;
-  public hexhash?: string;
-  public appData?: Buffer;
+  // Identity identifiers
+  public hash?: Buffer; // Truncated hash of the public key (destination identifier)
+  public hexhash?: string; // Hex representation of the identity hash
+  public appData?: Buffer; // Application-specific data associated with this identity
 
   /**
    * Remember a destination's identity for future reference.
    * @param packetHash from the packet that announced this destination
    * @param destinationHash
    * @param {Buffer} publicKey Public key bytes of the destination
-   * @param {Buffer | null} appData Application data associated with the destination
+   * @param {Buffer | undefined} appData Application data associated with the destination
    */
   static remember(
     packetHash: Buffer,
     destinationHash: Buffer,
     publicKey: Buffer,
-    appData?: Buffer
+    appData?: Buffer,
   ): void {
     if (publicKey.length !== Identity.KEYSIZE_BYTES) {
       throw new TypeError(
         `Can't remember destination${prettyHexrep(
-          destinationHash
-        )}, the public key size of ${publicKey.length} is not valid.`
+          destinationHash,
+        )}, the public key size of ${publicKey.length} is not valid.`,
       );
     }
     const key = destinationHash.toString("hex");
@@ -141,35 +133,47 @@ export class Identity {
    */
   static recall(
     targetHash: Buffer,
-    fromIdentityHash: boolean = false
-  ): Identity | null {
+    fromIdentityHash: boolean = false,
+  ): Identity | undefined {
     if (fromIdentityHash) {
       for (const [destHash, identityData] of Identity.knownDestinations) {
-        if (targetHash.equals(Identity.truncatedHash(identityData[2]))) {
+        if (targetHash.equals(Cryptography.truncatedHash(identityData[2]))) {
           const identity = new Identity(false);
           identity.loadPublicKey(identityData[2]);
           identity.appData = identityData[3];
           return identity;
         }
       }
-      return null;
+      return undefined;
     } else {
       const key = targetHash.toString("hex");
-      const identityData = Identity.knownDestinations.get(key);
-      if (identityData) {
+      if (Identity.knownDestinations.has(key)) {
+        const identityData = Identity.knownDestinations.get(key)!;
         const identity = new Identity(false);
         identity.loadPublicKey(identityData[2]);
         identity.appData = identityData[3];
         return identity;
+      } else {
+        for (const registeredDestination of Transport.destinations.values()) {
+          if (targetHash.equals(registeredDestination.hash) ) {
+            if( registeredDestination.identity) {
+            const identity = new Identity(false);
+            identity.loadPublicKey(registeredDestination.identity.getPublicKey());
+            identity.appData = undefined;
+            return identity;
+            }
+            return undefined;
+          }
+        }
+        return undefined;
       }
-      return null;
     }
   }
 
   /**
    * Recall last heard app_data for a destination hash.
    * @param destinationHash {Buffer} destination hash
-   * @returns {Buffer | null} last heard app_data or null if not found
+   * @returns {Buffer | undefined} last heard app_data or undefined if not found
    */
   static recallAppData(destinationHash: Buffer): Buffer | undefined {
     const key = destinationHash.toString("hex");
@@ -180,7 +184,7 @@ export class Identity {
   /**
    * Save data from known destinations instance property to disk.
    */
-  static save_known_destinations() {
+  private static saveKnownDestinations() {
     // TODO: Improve the storage method so we don't have to
     // deserialize and serialize the entire table on every
     // save, but the only changes. It might be possible to
@@ -195,7 +199,7 @@ export class Identity {
       try {
         const knownIdentitiesPath = path.join(
           Reticulum.storagepath,
-          "known_destinations"
+          "known_destinations",
         );
         let storedDestinations: StoredDestinations = new Map();
         // Load existing known destinations file
@@ -205,13 +209,13 @@ export class Identity {
             storedDestinations = new Map(
               msgpack.decode(data) as [
                 string,
-                [number, Buffer, Buffer, Buffer | undefined]
-              ][]
+                [number, Buffer, Buffer, Buffer | undefined],
+              ][],
             );
           } catch (error) {
             rnsLog(
               `Could not load known destinations: ${error}`,
-              LogLevel.WARNING
+              LogLevel.WARNING,
             );
           }
         }
@@ -226,16 +230,16 @@ export class Identity {
         // the actual save
         rnsLog(
           `Saving ${storedDestinations.size} known destinations to storage...`,
-          LogLevel.DEBUG
+          LogLevel.DEBUG,
         );
         const encoded = msgpack.encode(
-          Array.from(storedDestinations.entries())
+          Array.from(storedDestinations.entries()),
         );
         fs.writeFileSync(knownIdentitiesPath, encoded);
       } catch (error) {
         rnsLog(
           `Could not persist known destinations: ${error}`,
-          LogLevel.WARNING
+          LogLevel.WARNING,
         );
       } finally {
         Identity.savingKnownDestinations = false;
@@ -251,70 +255,43 @@ export class Identity {
     try {
       const knownIdentitiesPath = path.join(
         Reticulum.storagepath,
-        "known_destinations"
+        "known_destinations",
       );
       if (fs.statSync(knownIdentitiesPath).isFile()) {
         const data = fs.readFileSync(knownIdentitiesPath);
         Identity.knownDestinations = new Map(
           msgpack.decode(data) as [
             string,
-            [number, Buffer, Buffer, Buffer | undefined]
-          ][]
+            [number, Buffer, Buffer, Buffer | undefined],
+          ][],
         );
         rnsLog(
           `Loaded ${Identity.knownDestinations.size} known destinations from storage.`,
-          LogLevel.VERBOSE
+          LogLevel.VERBOSE,
         );
       } else {
         rnsLog(
           `Destinations file does not exist, no known destinations loaded`,
-          LogLevel.VERBOSE
+          LogLevel.VERBOSE,
         );
       }
     } catch (error) {
       rnsLog(
         "Error loading known destinations from disk, file will be recreated on exit.",
-        LogLevel.ERROR
+        LogLevel.ERROR,
       );
     }
   }
 
   /**
-   * Get a SHA-256 hash of passed data.
-   * @param {Buffer} data
-   * @returns {Buffer}
-   */
-  static fullHash(data: Buffer): Buffer {
-    return crypto.createHash("sha256").update(data).digest();
-  }
-
-  /**
-   * Get a truncated SHA-256 hash of passed data (32 bytes -> 16 bytes).
-   * @param {Buffer} data
-   * @returns {Buffer}
-   */
-  static truncatedHash(data: Buffer): Buffer {
-    return Identity.fullHash(data).subarray(0, TRUNCATED_HASH_BYTES);
-  }
-
-  /**
-   * Get a random SHA-256 hash.
-   *
-   * @returns {Buffer} A random truncated hash
-   */
-  static getRandomHash(): Buffer {
-    return Identity.truncatedHash(crypto.randomBytes(TRUNCATED_HASH_BYTES));
-  }
-
-  /**
    * Get the ID of the currently used ratchet key for a given destination hash
    * @param destinationHash {Buffer} Destination hash
-   * @returns {Buffer | null} Ratchet ID or null if no ratchet is currently stored
+   * @returns {Buffer | undefined} Ratchet ID or undefined if no ratchet is currently stored
    */
-  static currentRatchetId(destinationHash: Buffer): Buffer | null {
+  static currentRatchetId(destinationHash: Buffer): Buffer | undefined {
     const ratchet = Identity.getRatchet(destinationHash);
-    if (ratchet === null) {
-      return null;
+    if (ratchet === undefined) {
+      return undefined;
     }
     return Identity._getRatchetId(ratchet);
   }
@@ -325,9 +302,9 @@ export class Identity {
    * @returns {Buffer} Ratchet ID
    */
   static _getRatchetId(ratchetPubBytes: Buffer): Buffer {
-    return Identity.fullHash(ratchetPubBytes).subarray(
+    return Cryptography.fullHash(ratchetPubBytes).subarray(
       0,
-      Identity.NAME_HASH_BYTES
+      NAME_HASH_BYTES
     );
   }
 
@@ -342,8 +319,10 @@ export class Identity {
   }
 
   /**
-   *
-   * @returns
+   * Generates a new random ratchet (X25519 private key) for forward-secret key exchange.
+   * Ratchets are ephemeral keys that provide forward secrecy by allowing decryption of messages
+   * even if long-term keys are compromised.
+   * @returns {Buffer} Newly generated ratchet private key bytes
    */
   static _generateRatchet(): Buffer {
     const { privateKey } = crypto.generateKeyPairSync("x25519");
@@ -379,13 +358,13 @@ export class Identity {
     } catch (error) {
       rnsLog(
         `Could not persist ratchet for ${prettyHexrep(
-          destinationHash
+          destinationHash,
         )} to storage.`,
-        LogLevel.ERROR
+        LogLevel.ERROR,
       );
       rnsLog(
         `The contained exception was: ${(error as Error).message}`,
-        LogLevel.ERROR
+        LogLevel.ERROR,
       );
       traceException(error as Error);
     }
@@ -397,20 +376,20 @@ export class Identity {
    * @param destinationHash
    * @param ratchet
    */
-  static _rememberRatchet(
-    destinationHash: Buffer,
-    ratchet: Buffer
-  ): void {
+  static _rememberRatchet(destinationHash: Buffer, ratchet: Buffer): void {
     const ratchetKey = destinationHash.toString("hex");
     try {
       const ratchetExists: boolean =
         Identity.knownRatchets.get(ratchetKey)?.equals(ratchet) ?? false;
       if (!ratchetExists) {
+        // Store immediately in memory to prevent duplicate saves if another ratchet arrives
+        Identity.knownRatchets.set(ratchetKey, ratchet);
+        
         rnsLog(
           `Remembering new ratchet for destination ${prettyHexrep(
-            Identity._getRatchetId(ratchet)
+            Identity._getRatchetId(ratchet),
           )} for ${ratchetKey}`,
-          LogLevel.EXTREME
+          LogLevel.EXTREME,
         );
         if (!Transport.owner.is_connected_to_shared_instance) {
           setImmediate(async () => {
@@ -421,16 +400,20 @@ export class Identity {
     } catch (error) {
       rnsLog(
         `Could not remember ratchet: ${(error as Error).message}`,
-        LogLevel.ERROR
+        LogLevel.ERROR,
       );
       rnsLog(
         `The contained exception was: ${(error as Error).message}`,
-        LogLevel.ERROR
+        LogLevel.ERROR,
       );
       traceException(error as Error);
     }
   }
 
+  /**
+   * Periodically cleans up expired ratchets from storage. Ratchets are retained for a limited
+   * time (RATCHET_EXPIRY seconds, default 30 days). This method removes stale or corrupted ratchet files.
+   */
   static _cleanRatchets(): void {
     rnsLog("Cleaning ratchets...", LogLevel.DEBUG);
     try {
@@ -459,7 +442,7 @@ export class Identity {
             } catch (error) {
               rnsLog(
                 `Corrupted ratchet data while reading ${filePath}, removing file`,
-                LogLevel.ERROR
+                LogLevel.ERROR,
               );
               corrupted = true;
             }
@@ -471,13 +454,13 @@ export class Identity {
             rnsLog(
               `An error occurred while cleaning ratchets, in the processing of ${path.join(
                 ratchetDir,
-                filename
+                filename,
               )}.`,
-              LogLevel.ERROR
+              LogLevel.ERROR,
             );
             rnsLog(
               `The contained exception was: ${(error as Error).message}`,
-              LogLevel.ERROR
+              LogLevel.ERROR,
             );
           }
         }
@@ -487,12 +470,18 @@ export class Identity {
         `An error occurred while cleaning ratchets. The contained exception was: ${
           (error as Error).message
         }`,
-        LogLevel.ERROR
+        LogLevel.ERROR,
       );
     }
   }
 
-  static getRatchet(destinationHash: Buffer): Buffer | null {
+  /**
+   * Retrieves the current ratchet for a given destination hash. First checks in-memory cache,
+   * then falls back to loading from disk if not found. Returns undefined if no valid ratchet exists.
+   * @param {Buffer} destinationHash - The destination hash to retrieve the ratchet for
+   * @returns {Buffer | undefined} The ratchet private key bytes if found and not expired, undefined otherwise
+   */
+  static getRatchet(destinationHash: Buffer): Buffer | undefined {
     const key = destinationHash.toString("hex");
     let ratchet = Identity.knownRatchets.get(key);
 
@@ -513,24 +502,23 @@ export class Identity {
           ) {
             Identity.knownRatchets.set(key, data.ratchet);
             return data.ratchet;
-          } else {
-            return null;
+            return undefined;
           }
         } catch (error) {
           rnsLog(
             `An error occurred while loading ratchet data for ${prettyHexrep(
-              destinationHash
+              destinationHash,
             )}.`,
-            LogLevel.ERROR
+            LogLevel.ERROR,
           );
           rnsLog(
             `The contained exception was: ${(error as Error).message}`,
-            LogLevel.ERROR
+            LogLevel.ERROR,
           );
         }
       }
     }
-    return ratchet ?? null;
+    return ratchet;
   }
 
   /**
@@ -541,17 +529,14 @@ export class Identity {
    */
   static validateAnnounce(
     packet: Packet,
-    onlyValidateSignature: boolean = false
+    onlyValidateSignature: boolean = false,
   ): boolean {
     try {
       // Import Packet type if needed - using 'any' for now to match Python's duck typing
-      const ANNOUNCE = PacketType.ANNOUNCE;
-      const FLAG_SET = ContextFlag.SET;
-
       if (packet.packetType === PacketType.ANNOUNCE) {
         const keysize = Identity.KEYSIZE_BYTES;
         const ratchetsize = Identity.RATCHETSIZE / 8;
-        const nameHashLen = Identity.NAME_HASH_BYTES;
+        const nameHashLen = NAME_HASH_BYTES;
         const sigLen = Identity.SIGLENGTH / 8;
         const destinationHash = packet.destinationHash;
 
@@ -569,15 +554,15 @@ export class Identity {
           nameHash = packet.data.subarray(keysize, keysize + nameHashLen);
           randomHash = packet.data.subarray(
             keysize + nameHashLen,
-            keysize + nameHashLen + 10
+            keysize + nameHashLen + 10,
           );
           ratchet = packet.data.subarray(
             keysize + nameHashLen + 10,
-            keysize + nameHashLen + 10 + ratchetsize
+            keysize + nameHashLen + 10 + ratchetsize,
           );
           signature = packet.data.subarray(
             keysize + nameHashLen + 10 + ratchetsize,
-            keysize + nameHashLen + 10 + ratchetsize + sigLen
+            keysize + nameHashLen + 10 + ratchetsize + sigLen,
           );
           appData = Buffer.alloc(0);
           if (
@@ -585,7 +570,7 @@ export class Identity {
             keysize + nameHashLen + 10 + sigLen + ratchetsize
           ) {
             appData = packet.data.subarray(
-              keysize + nameHashLen + 10 + sigLen + ratchetsize
+              keysize + nameHashLen + 10 + sigLen + ratchetsize,
             );
           }
         } else {
@@ -594,11 +579,11 @@ export class Identity {
           nameHash = packet.data.subarray(keysize, keysize + nameHashLen);
           randomHash = packet.data.subarray(
             keysize + nameHashLen,
-            keysize + nameHashLen + 10
+            keysize + nameHashLen + 10,
           );
           signature = packet.data.subarray(
             keysize + nameHashLen + 10,
-            keysize + nameHashLen + 10 + sigLen
+            keysize + nameHashLen + 10 + sigLen,
           );
           appData = Buffer.alloc(0);
           if (packet.data.length > keysize + nameHashLen + 10 + sigLen) {
@@ -619,7 +604,7 @@ export class Identity {
           !(
             packet.data.length >
             Identity.KEYSIZE / 8 +
-              Identity.NAME_HASH_LENGTH / 8 +
+              NAME_HASH_LENGTH / 8 +
               10 +
               Identity.SIGLENGTH / 8
           )
@@ -642,9 +627,9 @@ export class Identity {
             nameHash,
             announcedIdentity.hash!,
           ]);
-          const expectedHash = Identity.fullHash(hashMaterial).subarray(
+          const expectedHash = Cryptography.fullHash(hashMaterial).subarray(
             0,
-            TRUNCATED_HASH_BYTES
+            TRUNCATED_HASH_BYTES,
           );
 
           if (destinationHash.equals(expectedHash)) {
@@ -658,21 +643,21 @@ export class Identity {
                 // that someone manages a hash collision, we reject the announce.
                 rnsLog(
                   "Received announce with valid signature and destination hash, but announced public key does not match already known public key.",
-                  LogLevel.CRITICAL
+                  LogLevel.CRITICAL,
                 );
                 rnsLog(
                   "This may indicate an attempt to modify network paths, or a random hash collision. The announce was rejected.",
-                  LogLevel.CRITICAL
+                  LogLevel.CRITICAL,
                 );
                 return false;
               }
             }
 
             Identity.remember(
-              packet.get_hash() ?? packet.packetHash,
+              packet.getHash() ?? packet.packetHash,
               destinationHash,
               publicKey,
-              appData
+              appData,
             );
 
             let signalStr = "";
@@ -698,9 +683,9 @@ export class Identity {
                 `Valid announce for ${prettyHexrep(destinationHash)} ${
                   packet.hops
                 } hops away, received via ${prettyHexrep(
-                  packet.transportId
+                  packet.transportId,
                 )} on ${packet.receivingInterface}${signalStr}`,
-                LogLevel.EXTREME
+                LogLevel.EXTREME,
               );
             } else {
               rnsLog(
@@ -709,7 +694,7 @@ export class Identity {
                 } hops away, received on ${
                   packet.receivingInterface
                 }${signalStr}`,
-                LogLevel.EXTREME
+                LogLevel.EXTREME,
               );
             }
 
@@ -721,18 +706,18 @@ export class Identity {
           } else {
             rnsLog(
               `Received invalid announce for ${prettyHexrep(
-                destinationHash
+                destinationHash,
               )}: Destination mismatch.`,
-              LogLevel.DEBUG
+              LogLevel.DEBUG,
             );
             return false;
           }
         } else {
           rnsLog(
             `Received invalid announce for ${prettyHexrep(
-              destinationHash
+              destinationHash,
             )}: Invalid signature.`,
-            LogLevel.DEBUG
+            LogLevel.DEBUG,
           );
           return false;
         }
@@ -744,22 +729,28 @@ export class Identity {
         `Error occurred while validating announce. The contained exception was: ${
           (error as Error).message
         }`,
-        LogLevel.ERROR
+        LogLevel.ERROR,
       );
       return false;
     }
   }
 
-  private static persist_data(): void {
+  /**
+   * Persists known destinations to storage if not connected to shared instance.
+   */
+  private static persistData(): void {
     if (Transport.owner.is_connected_to_shared_instance) {
       return;
     }
-    Identity.save_known_destinations();
+    Identity.saveKnownDestinations();
   }
 
+  /**
+   * Handler called on application exit to persist data.
+   */
   static exit_handler(): void {
     // Persist known destinations if needed
-    Identity.persist_data();
+    Identity.persistData();
   }
 
   /**
@@ -769,12 +760,9 @@ export class Identity {
    * @param {Buffer} prvBytes - The bytes of a saved private key. **HAZARD!** Never use this to generate a new key by feeding random data in prvBytes.
    * @returns An Identity instance, or null if the bytes data was invalid.
    */
-  static fromBytes(prvBytes: Buffer): Identity | null {
+  static fromBytes(prvBytes: Buffer): Identity | undefined {
     const identity = new Identity(false);
-    if (identity.loadPrivateKey(prvBytes)) {
-      return identity;
-    }
-    return null;
+    return undefined;
   }
 
   /**
@@ -784,12 +772,9 @@ export class Identity {
    * @param {string} filePath - The full path to the saved Identity data.
    * @returns An Identity instance, or null if the loaded data was invalid.
    */
-  static fromFile(filePath: string): Identity | null {
+  static fromFile(filePath: string): Identity | undefined {
     const identity = new Identity(false);
-    if (identity.load(filePath)) {
-      return identity;
-    }
-    return null;
+    return undefined;
   }
 
   constructor(createKeys: boolean = true) {
@@ -901,11 +886,27 @@ export class Identity {
     } catch (error) {
       rnsLog(
         `Failed to load private key: ${(error as Error).message}`,
-        LogLevel.ERROR
+        LogLevel.ERROR,
       );
       traceException(error as Error);
       return false;
     }
+  }
+
+  /**
+   * Checks if this Identity has a private key loaded.
+   * @returns {boolean} True if a private key is present, false otherwise
+   */
+  hasPrivateKey(): boolean {
+    return this.prv !== undefined && this.sigPrv !== undefined;
+  }
+
+  /**
+   * Checks if this Identity has a private signing key loaded.
+   * @returns {boolean} True if signing private key is present, false otherwise
+   */
+  hasSigningPrivateKey(): boolean {
+    return this.sigPrv !== undefined;
   }
 
   /**
@@ -922,13 +923,16 @@ export class Identity {
       this.sigPubBytes = pubBytes.subarray(keysize);
 
       this.pub = Cryptography.publicKeyFromBytes(this.pubBytes, "X25519");
-      this.sigPub = Cryptography.publicKeyFromBytes(this.sigPubBytes, "Ed25519");
+      this.sigPub = Cryptography.publicKeyFromBytes(
+        this.sigPubBytes,
+        "Ed25519",
+      );
 
       this.updateHashes();
     } catch (error) {
       rnsLog(
         `Error loading public key: ${(error as Error).message}`,
-        LogLevel.ERROR
+        LogLevel.ERROR,
       );
       traceException(error as Error);
     }
@@ -938,14 +942,15 @@ export class Identity {
    * Update the identity hashes based on the current public key.
    */
   updateHashes(): void {
-    this.hash = Identity.truncatedHash(this.getPublicKey());
+    this.hash = Cryptography.truncatedHash(this.getPublicKey());
     this.hexhash = this.hash.toString("hex");
   }
 
   /**
+   * Load a private key into the instance from a file.
    *
-   * @param {string} filePath
-   * @returns {boolean} True if the identity was loaded, otherwise False.
+   * @param {string} filePath - The full path to the saved identity file.
+   * @returns {boolean} True if the identity was loaded successfully, otherwise False.
    */
   load(filePath: string): boolean {
     try {
@@ -954,20 +959,25 @@ export class Identity {
     } catch (error) {
       rnsLog(
         `Error loading identity from ${filePath}: ${(error as Error).message}`,
-        LogLevel.ERROR
+        LogLevel.ERROR,
       );
       return false;
     }
   }
 
   /**
+   * Get the salt value used in key derivation. The salt is derived from the identity's public key hash.
    *
-   * @returns {Buffer} 16 bytes salt used in key derivation
+   * @returns {Buffer} Salt bytes used in HKDF key derivation.
    */
   getSalt(): Buffer {
     return this.hash!;
   }
 
+  /**
+   * Get the context bytes used in key derivation.
+   * @returns {Buffer} Empty buffer for context.
+   */
   getContext(): Buffer {
     return Buffer.alloc(0);
   }
@@ -976,21 +986,21 @@ export class Identity {
    * Encrypts information for the identity.
    *
    * @param {Buffer} plaintext - The plaintext to be encrypted as bytes.
-   * @param {Buffer | null} ratchet - Optional ratchet key as bytes.
+   * @param {Buffer | undefined} ratchet - Optional ratchet key as bytes.
    * @returns {Buffer} Ciphertext token as bytes.
    * @throws {Error} If the instance does not hold a public key.
    */
   encrypt(plaintext: Buffer, ratchet?: Buffer): Buffer {
     if (!this.pub) {
       throw new Error(
-        "Encryption failed because identity does not hold a public key"
+        "Encryption failed because identity does not hold a public key",
       );
     }
 
     // Generate ephemeral key pair
     const ephemeralKeyPair = crypto.generateKeyPairSync("x25519");
     const ephemeralPubBytes = Cryptography.exportPublicBytes(
-      ephemeralKeyPair.publicKey
+      ephemeralKeyPair.publicKey,
     );
 
     // Perform key exchange
@@ -1008,8 +1018,8 @@ export class Identity {
         sharedSecret,
         this.getSalt(),
         this.getContext(),
-        Identity.DERIVED_KEY_LENGTH
-      )
+        DERIVED_KEY_LENGTH,
+      ),
     );
 
     const token = new Token(derivedKey); // encapsulates encryption and signing; mode inferred from key length
@@ -1021,46 +1031,51 @@ export class Identity {
    * Decrypts information for the identity.
    *
    * @param {Buffer} ciphertextToken - The ciphertext to be decrypted as bytes.
-   * @param {Buffer[] | null} ratchets - Optional array of ratchet keys.
+   * @param {Buffer[] | undefined} ratchets - Optional array of ratchet keys.
    * @param {boolean} enforceRatchets - Whether to enforce ratchet-only decryption.
-   * @returns {Buffer | null} Plaintext as bytes, or null if decryption fails.
+   * @returns {Buffer | undefined} Plaintext as bytes, or undefined if decryption fails.
    * @throws {Error} If the instance does not hold a private key.
    */
   decrypt(
     ciphertextToken: Buffer,
     ratchets?: Buffer[],
     enforceRatchets: boolean = false,
-    ratchetIdReceiver?: { latestRatchetId?: Buffer }
-  ): Buffer | null {
+    ratchetIdReceiver?: { latestRatchetId?: Buffer },
+  ): Buffer | undefined {
     if (!this.prv) {
       throw new Error(
-        "Decryption failed because identity does not hold a private key"
+        "Decryption failed because identity does not hold a private key",
       );
     }
     if (ciphertextToken.length <= Identity.KEYSIZE_BYTES / 2) {
       rnsLog(
         "Decryption failed because the token size was invalid.",
-        LogLevel.DEBUG
+        LogLevel.DEBUG,
       );
-      return null;
+      return undefined;
     }
     // Here all K.O. criteria are met, proceed with decryption
     try {
       const keysize = Identity.KEYSIZE_BYTES / 2;
+      // Token format: [ephemeral_public_key (keysize bytes)][IV (16 bytes)][ciphertext][HMAC (32 bytes)]
       const peerPubBytes = ciphertextToken.subarray(0, keysize);
       const peerPub = Cryptography.publicKeyFromBytes(peerPubBytes, "X25519");
       const ciphertext = ciphertextToken.subarray(keysize);
 
-      let plaintext: Buffer | null = null;
+      let plaintext: Buffer | undefined = undefined;
 
-      // Try ratchets first if provided
+      // Try ratchets first if provided. Ratchets are ephemeral forward-secret keys.
+      // They allow decryption of messages even if long-term keys are compromised.
       if (ratchets) {
         for (const ratchet of ratchets) {
           try {
             const ratchetPrv = Cryptography.loadX25519PrivateKey(ratchet);
             const ratchetId = Identity._getRatchetId(
-              Cryptography.exportPublicBytes(crypto.createPublicKey(ratchetPrv))
+              Cryptography.exportPublicBytes(
+                crypto.createPublicKey(ratchetPrv),
+              ),
             );
+            // Perform ECDH key exchange with ratchet private key and sender's public key
             const sharedKey = crypto.diffieHellman({
               privateKey: ratchetPrv,
               publicKey: peerPub,
@@ -1079,12 +1094,17 @@ export class Identity {
       }
 
       if (enforceRatchets && !plaintext) {
+        rnsLog(
+          `Decryption with ratchet enforcement by ${prettyHexrep(this.hash!)} failed. Dropping packet.`,
+          LogLevel.DEBUG,
+        );
         if (ratchetIdReceiver) {
           ratchetIdReceiver.latestRatchetId = undefined;
         }
-        return null;
+        return undefined;
       }
 
+      // Fallback: try decryption with the identity's long-term private key
       if (!plaintext) {
         const sharedKey = crypto.diffieHellman({
           privateKey: this.prv,
@@ -1097,36 +1117,44 @@ export class Identity {
       }
       return plaintext;
     } catch (error) {
-      console.error(`Decryption failed: ${error}`);
-      if (ratchetIdReceiver) {
-        ratchetIdReceiver.latestRatchetId = undefined;
-      }
-      return null;
+      rnsLog(
+        `Decryption failed: ${(error as Error).message}`,
+        LogLevel.DEBUG,
+      );
+      return undefined;
     }
   }
 
   /**
    * Decryption proper
-   * @param {Buffer} sharedKey 
-   * @param {Buffer} ciphertext 
-   * @returns {Buffer | null} 
+   * @param {Buffer} sharedKey
+   * @param {Buffer} ciphertext
+   * @returns {Buffer | undefined}
    */
-  private _decrypt(sharedKey: Buffer, ciphertext: Buffer): Buffer | null {
+  private _decrypt(sharedKey: Buffer, ciphertext: Buffer): Buffer | undefined {
     try {
+      // Derive a key from the shared secret using HKDF with SHA256.
+      // This provides key separation and expansion for security.
       const derivedKey = Buffer.from(
         crypto.hkdfSync(
           "sha256",
           sharedKey,
           this.getSalt(),
           this.getContext(),
-          Identity.DERIVED_KEY_LENGTH
-        )
+          DERIVED_KEY_LENGTH,
+        ),
       );
-      const token = new Token(derivedKey); // encapsulates encryption and signing; mode inferred from key length
+      // Token handles both encryption and authentication (HMAC verification).
+      // The derived key length determines the cipher mode (AES-128, AES-256, etc).
+      const token = new Token(derivedKey);
       const plaintext = token.decrypt(ciphertext);
       return plaintext;
-    } catch {
-      return null;
+    } catch (error) {
+      rnsLog(
+        `Token decryption failed: ${(error as Error).message}`,
+        LogLevel.EXTREME,
+      );
+      return undefined;
     }
   }
 
@@ -1140,7 +1168,7 @@ export class Identity {
   sign(message: Buffer): Buffer {
     if (!this.sigPrv) {
       throw new Error(
-        "Signing failed because identity does not hold a private key"
+        "Signing failed because identity does not hold a private key",
       );
     }
     return crypto.sign(null, message, this.sigPrv);
@@ -1157,7 +1185,7 @@ export class Identity {
   validate(signature: Buffer, message: Buffer): boolean {
     if (!this.sigPub) {
       throw new Error(
-        "Signature validation failed because identity does not hold a public key"
+        "Signature validation failed because identity does not hold a public key",
       );
     }
     try {
@@ -1167,17 +1195,22 @@ export class Identity {
     }
   }
 
+  /**
+   * Create and send a cryptographic proof for a packet.
+   *
+   * @param {Packet} packet - The packet to prove.
+   * @param {Destination | ProofDestination | undefined} destination - Optional destination for the proof.
+   */
   prove(packet: Packet, destination?: Destination | ProofDestination): void {
     const signature = this.sign(packet.packetHash!);
-    const proofData =
-      Reticulum.shouldUseImplicitProof() ?
-        signature :
-        Buffer.concat([packet.packetHash!, signature]);
-    
+    const proofData = Reticulum.shouldUseImplicitProof()
+      ? signature
+      : Buffer.concat([packet.packetHash!, signature]);
+
     if (!destination) {
-      destination = packet.generate_proof_destination();
+      destination = new ProofDestination(packet);
     }
-    
+
     const proof = new Packet(
       destination,
       proofData,
@@ -1186,13 +1219,18 @@ export class Identity {
       TransportType.BROADCAST,
       PacketHeader.HEADER_1,
       undefined,
-      packet.receivingInterface
+      packet.receivingInterface,
     );
-    proof.send().catch(e => {
+    proof.send().catch((e) => {
       rnsLog(`Failed to send proof packet: ${e}`, LogLevel.ERROR);
     });
   }
 
+  /**
+   * Get the hexadecimal representation of the identity hash.
+   *
+   * @returns {string} The hex hash string.
+   */
   toString(): string {
     return this.hexhash ?? "";
   }

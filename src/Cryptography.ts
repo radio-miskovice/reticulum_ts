@@ -33,6 +33,34 @@ import { TRUNCATED_HASH_BYTES } from "./Constants";
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 
 /**
+ * Cryptographic constants used for encryption, key derivation, and hashing operations.
+ */
+
+/** Full hash length in bits. SHA-256 produces 256-bit hashes. */
+export const HASHLENGTH = 256;
+
+/** Truncated hash length in bits used for destination and identity hashes. */
+export const TRUNCATED_HASHLENGTH = 128;
+
+/** Name hash length in bits for ratchet IDs and packet identifiers. */
+export const NAME_HASH_LENGTH = 80;
+
+/** Name hash length in bytes. */
+export const NAME_HASH_BYTES = NAME_HASH_LENGTH / 8;
+
+/** Key derivation output length in bytes using HKDF. */
+export const DERIVED_KEY_LENGTH = 512 / 8;
+
+/** Legacy key derivation output length in bytes (for backward compatibility). */
+export const DERIVED_KEY_LENGTH_LEGACY = 256 / 8;
+
+/** AES block size in bytes (128-bit blocks). */
+export const AES128_BLOCKSIZE = 16;
+
+/** Token overhead in bytes: IV (16) + HMAC (32). Represents encryption + authentication overhead. */
+export const TOKEN_OVERHEAD = 48;
+
+/**
  * HKDF (HMAC-based Key Derivation Function) implementation.
  * Derives a key of specified length from input material using HMAC-SHA256.
  * Reimplementation from RNS/Cryptography/HKDF.py

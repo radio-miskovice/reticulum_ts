@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as RNS from './RNS';
 import { LogLevel, rnsLog } from './RNS';
-import { Token } from './Cryptography';
+import { Token, fullHash as cryptoFullHash, truncatedHash as cryptoTruncatedHash, getRandomHash as cryptoGetRandomHash, NAME_HASH_LENGTH } from './Cryptography';
 import { Identity } from './Identity';
 import { Transport } from './Transport';
 import { Packet, PacketType, ContextFlag } from './Packet';
@@ -160,9 +160,9 @@ export class Destination {
    * @returns A destination name in addressable hash form
    */
   static hash(identity: Identity | Buffer | null | undefined, appName: string, ...aspects: string[]): Buffer {
-    const nameHash = Identity.fullHash(
+    const nameHash = cryptoFullHash(
       Buffer.from(Destination.expandName(undefined, appName, ...aspects), 'utf-8')
-    ).subarray(0, Identity.NAME_HASH_LENGTH / 8);
+    ).subarray(0, NAME_HASH_LENGTH / 8);
 
     let addrHashMaterial = nameHash;
     if ( identity != undefined) {
@@ -175,7 +175,7 @@ export class Destination {
       }
     }
 
-    return Identity.fullHash(addrHashMaterial).subarray(0, TRUNCATED_HASH_BYTES);
+    return cryptoFullHash(addrHashMaterial).subarray(0, TRUNCATED_HASH_BYTES);
   }
 
   /**
@@ -250,9 +250,9 @@ export class Destination {
     
     // Name hash is just from app name + aspects (no identity)
     // Used for path lookup and announce validation
-    this.nameHash = Identity.fullHash(
+    this.nameHash = cryptoFullHash(
       Buffer.from(Destination.expandName(undefined, appName, ...aspects), 'utf-8')
-    ).subarray(0, Identity.NAME_HASH_LENGTH / 8);
+    ).subarray(0, NAME_HASH_LENGTH / 8);
     this.hexhash = this.hash.toString('hex');
 
     Transport.registerDestination(this);
@@ -399,7 +399,7 @@ export class Destination {
       const btime = Buffer.alloc(5)
       btime.writeUIntBE(Math.floor(Date.now() / 1000), 0, 5);
       const randomHash = Buffer.concat([
-        Identity.getRandomHash().subarray(0, 5),
+        cryptoGetRandomHash().subarray(0, 5),
         btime
       ]);
 
@@ -545,7 +545,7 @@ export class Destination {
       throw new Error('Invalid request policy');
     }
 
-    const pathHash = Identity.truncatedHash(Buffer.from(path, 'utf-8')).toString('hex');
+    const pathHash = cryptoTruncatedHash(Buffer.from(path, 'utf-8')).toString('hex');
     const requestHandler: RequestHandler = [path, responseGenerator, allow, allowedList, autoCompress];
     this.requestHandlers.set(pathHash, requestHandler);
   }
@@ -556,7 +556,7 @@ export class Destination {
    * @returns True if the handler was deregistered, otherwise false
    */
   deregisterRequestHandler(path: string): boolean {
-    const pathHash = Identity.truncatedHash(Buffer.from(path, 'utf-8')).toString('hex');
+    const pathHash = cryptoTruncatedHash(Buffer.from(path, 'utf-8')).toString('hex');
     if (this.requestHandlers.has(pathHash)) {
       this.requestHandlers.delete(pathHash);
       return true;

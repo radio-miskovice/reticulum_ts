@@ -254,12 +254,12 @@ export class Packet {
     }
 
     if (this.link) {
-      this.MTU = this.link.mtu || MTU;
+      this.MTU = this.link.mtu ?? MTU;
     } else if (
       this.destination &&
       this.destination.type === DestinationType.LINK
     ) {
-      this.MTU = this.destination.mtu || MTU;
+      this.MTU = this.destination.mtu ?? MTU;
     } else {
       this.MTU = MTU;
     }
@@ -283,9 +283,15 @@ export class Packet {
    * @returns {number} The destination type value
    * @private
    */
-  private getDestinationType(): number {
+  private getDestinationType(): DestinationType | undefined{
     if (this.link) return DestinationType.LINK;
-    return this.destination?.type ?? this.proofDestination?.type ?? 0;
+    if (this.destination && typeof this.destination === "object" && "type" in this.destination) {
+      return this.destination.type;
+    }
+    if (this.proofDestination && typeof this.proofDestination === "object" && "type" in this.proofDestination) {
+      return this.proofDestination.type;
+    }
+    return undefined;
   }
 
   /**
@@ -294,6 +300,11 @@ export class Packet {
    * @private
    */
   private getPackedFlags(): number {
+    const destinationType = this.getDestinationType();
+    if(destinationType === undefined) { 
+      rnsLog("Cannot determine destination type for packet flags", LogLevel.ERROR);
+      throw new Error("Cannot determine destination type for packet flags");
+    }
     if (this.context === PacketContext.LRPROOF) {
       return (
         (this.headerType << 6) |
@@ -307,7 +318,7 @@ export class Packet {
         (this.headerType << 6) |
         (this.contextFlag << 5) |
         (this.transportType << 4) |
-        (this.getDestinationType() << 2) |
+        (this.getDestinationType()! << 2) |
         this.packetType
       );
     }
@@ -331,7 +342,14 @@ export class Packet {
     this.header = Buffer.concat([this.header, hopsBuffer]);
 
     if (this.context === PacketContext.LRPROOF) {
-      this.header = Buffer.concat([this.header, this.link!.linkId]);
+      // LRPROOF context: use linkId if available, else proofDestination.hash
+      if (this.link && this.link.linkId) {
+        this.header = Buffer.concat([this.header, this.link.linkId]);
+      } else if (this.proofDestination && this.proofDestination.hash) {
+        this.header = Buffer.concat([this.header, this.proofDestination.hash]);
+      } else {
+        throw new Error("LRPROOF context requires linkId or proofDestination.hash");
+      }
       this.ciphertext = this.data;
     } else {
       if (this.headerType === PacketHeader.HEADER_1) {
@@ -366,7 +384,10 @@ export class Packet {
           this.ciphertext = this.data;
         } else {
           // In all other cases, we encrypt the packet with the destination's or link's encryption method
-          const encryptor = this.link ?? this.destination!;
+          const encryptor = this.link ?? this.destination ?? this.proofDestination;
+          if (!encryptor || typeof encryptor.encrypt !== "function") {
+            throw new Error("No valid encryptor found for packet");
+          }
           this.ciphertext = encryptor.encrypt(this.data);
           if (encryptor && "latestRatchetId" in encryptor) {
             this.ratchetId = (encryptor as any).latestRatchetId;
@@ -532,12 +553,7 @@ export class Packet {
    * @returns {void}
    */
   prove(destination?: Destination): void {
-    if (
-      this.fromPacked &&
-      this.destination &&
-      this.destination.identity &&
-      (this.destination.identity as any).prv
-    ) {
+    if (this.fromPacked && this.destination?.identity?.hasPrivateKey()) {
       this.destination.identity.prove(this, destination);
     } else if (this.fromPacked && this.link) {
       this.link.provePacket(this);
@@ -549,51 +565,45 @@ export class Packet {
     }
   }
 
-  /**
-   * Generates a special destination that allows Reticulum to direct the proof back to the proved packet's sender.
-   * @returns {ProofDestination} A ProofDestination instance for this packet
-   */
-  generate_proof_destination(): ProofDestination {
-    return new ProofDestination(this);
-  }
+  // The next two methods were copied from python codebase 
+  // but are actually never called anywhere in the TypeScript code.
+  // /**
+  //  * Validates a proof packet against this packet.
+  //  * @param {Packet} proofPacket - The proof packet to validate
+  //  * @returns {boolean} True if the proof is valid, false otherwise
+  //  */
+  // validateProofPacket(proofPacket: Packet): boolean {
+  //   if (this.receipt) {
+  //     return this.receipt.validateProofPacket(proofPacket);
+  //   }
+  //   return false;
+  // }
 
-  /**
-   * Validates a proof packet against this packet.
-   * @param {Packet} proof_packet - The proof packet to validate
-   * @returns {boolean} True if the proof is valid, false otherwise
-   */
-  validate_proof_packet(proof_packet: Packet): boolean {
-    if (this.receipt) {
-      return this.receipt.validateProofPacket(proof_packet);
-    }
-    return false;
-  }
-
-  /**
-   * Validates a raw proof buffer against this packet.
-   * @param {Buffer} proof - The raw proof data to validate
-   * @returns {boolean} True if the proof is valid, false otherwise
-   */
-  validate_proof(proof: Buffer): boolean {
-    if (this.receipt) {
-      return this.receipt.validateProof(proof);
-    }
-    return false;
-  }
+  // /**
+  //  * Validates a raw proof buffer against this packet.
+  //  * @param {Buffer} proof - The raw proof data to validate
+  //  * @returns {boolean} True if the proof is valid, false otherwise
+  //  */
+  // validateProof(proof: Buffer): boolean {
+  //   if (this.receipt) {
+  //     return this.receipt.validateProof(proof);
+  //   }
+  //   return false;
+  // }
 
   /**
    * Updates the packet hash by computing it from the packet data.
    * @returns {void}
    */
   updateHash(): void {
-    this.packetHash = this.get_hash();
+    this.packetHash = this.getHash();
   }
 
   /**
    * Gets the full SHA-256 hash of the packet.
    * @returns {Buffer} The 32-byte hash of the packet
    */
-  get_hash(): Buffer {
+  getHash(): Buffer {
     return Cryptography.fullHash(this.getHashablePart());
   }
 
@@ -614,8 +624,7 @@ export class Packet {
       return Buffer.alloc(0);
     }
 
-    const firstByte = Buffer.allocUnsafe(1);
-    firstByte.writeUInt8(this.raw[0] & 0b00001111, 0);
+    const firstByte = Buffer.from([this.raw[0] & 0b00001111]);
 
     if (this.headerType === PacketHeader.HEADER_2) {
       return Buffer.concat([
@@ -676,7 +685,7 @@ export class ProofDestination {
    * @param {Packet} packet - The packet to create a proof destination for
    */
   constructor(packet: Packet) {
-    this.hash = packet.get_hash().subarray(0, TRUNCATED_HASH_BYTES);
+    this.hash = packet.getHash().subarray(0, TRUNCATED_HASH_BYTES);
     this.type = DestinationType.SINGLE;
   }
 
@@ -723,7 +732,7 @@ export class PacketReceipt {
       );
     }
 
-    this.hash = packet.get_hash();
+    this.hash = packet.getHash();
     this.truncatedHash = packet.getTruncatedHash();
     this.sent = true;
     this.sentAt = Date.now() / 1000;
@@ -836,7 +845,14 @@ export class PacketReceipt {
       const proof_hash = proof.subarray(0, HASH_BYTES);
       const signature = proof.subarray(HASH_BYTES, HASH_BYTES + SIG_BYTES);
 
-      if (proof_hash.equals(this.hash) && this.destination.identity) {
+      if (
+        proof_hash.equals(this.hash) &&
+        this.destination &&
+        typeof this.destination === "object" &&
+        "identity" in this.destination &&
+        this.destination.identity &&
+        typeof this.destination.identity.validate === "function"
+      ) {
         const proof_valid = this.destination.identity.validate(
           signature,
           this.hash
@@ -866,7 +882,13 @@ export class PacketReceipt {
       }
     } else if (proof.length === PacketReceipt.IMPL_LENGTH) {
       // This is an implicit proof
-      if (!this.destination.identity) {
+      if (
+        !this.destination ||
+        typeof this.destination !== "object" ||
+        !("identity" in this.destination) ||
+        !this.destination.identity ||
+        typeof this.destination.identity.validate !== "function"
+      ) {
         return false;
       }
 
@@ -906,9 +928,11 @@ export class PacketReceipt {
    * @returns {number} The RTT in seconds, or 0 if not yet concluded
    */
   getRtt(): number {
-    if (this.concludedAt !== undefined) {
+    if (this.concludedAt !== undefined && this.sentAt !== undefined) {
       return this.concludedAt - this.sentAt;
     }
+    // Warn if receipt is incomplete
+    rnsLog("PacketReceipt.getRtt called before receipt was concluded.", LogLevel.DEBUG);
     return 0;
   }
 

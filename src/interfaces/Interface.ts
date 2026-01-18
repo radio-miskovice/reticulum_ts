@@ -1,6 +1,7 @@
 import { Identity } from '../Identity';
 import { Transport } from '../Transport';
 import { Reticulum } from '../Reticulum';
+import * as Cryptography from '../Cryptography';
 import { rnsLog, LogLevel } from '../RNS';
 import { MTU } from '../Constants';
 
@@ -150,7 +151,7 @@ export class Interface {
   }
 
   getHash(): Buffer {
-    return Identity.fullHash(Buffer.from(this.toString(), 'utf-8'));
+    return Cryptography.fullHash(Buffer.from(this.toString(), 'utf-8'));
   }
 
   // This is a generic function for determining when an interface
