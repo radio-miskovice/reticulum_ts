@@ -1,3 +1,14 @@
+// This module provides functionality to parse configuration files
+// in a format similar to INI files, supporting sections, subsections,
+// and key-value pairs.
+// It is approximate minumum implementation inspired by Python's configparser.
+// This is because we need to parse configuration files originally written
+// for Reticulum's Python implementation in that weird format chosen there.
+//
+// For the typescript implementation a better format like JSON or YAML would be
+// preferable, but these formats would probably require a more user-friendly
+// configuration editor to be viable for non-technical users.
+
 /**
  *  @module config_object
  */

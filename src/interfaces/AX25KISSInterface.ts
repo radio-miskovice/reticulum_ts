@@ -32,6 +32,7 @@ import * as net from 'net';
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+// TypeScript implementation of the original AX25KISSInterface.py from Reticulum
 
 class KISS {
   static readonly FEND = 0xC0;

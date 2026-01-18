@@ -34,6 +34,8 @@ import * as fs from "fs";
  * SOFTWARE.
  */
 
+// TypeScript implementation of the original Reticulum.py from Reticulum
+
 import { Transport } from "./Transport";
 import { Identity } from "./Identity";
 import * as Cryptography from "./Cryptography";

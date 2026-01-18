@@ -28,6 +28,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+// TypeScript implementation of the original Cryptography.py from Reticulum
+
 import { createHash, createHmac, randomBytes, JsonWebKey, KeyObject, createPublicKey, createPrivateKey, createCipheriv, createDecipheriv } from "crypto";
 import { TRUNCATED_HASH_BYTES } from "./Constants";
 import { ed25519, x25519 } from '@noble/curves/ed25519';

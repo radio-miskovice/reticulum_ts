@@ -1,16 +1,3 @@
-import { Interface } from './Interface';
-import { Identity } from '../Identity';
-import { Transport } from '../Transport';
-import { Reticulum } from '../Reticulum';
-import * as Cryptography from '../Cryptography';
-import { HASHLENGTH } from '../Cryptography';
-
-import { rnsLog, LogLevel } from '../RNS';
-import * as dgram from 'dgram';
-import * as os from 'os';
-import { promisify } from 'util';
-
-// filepath: c:\Users\jvavruska\dev\@reticulum\reticulum-ts\src\interfaces\AutoInterface.ts
 // Reticulum License
 //
 // Copyright (c) 2016-2025 Mark Qvist
@@ -41,6 +28,18 @@ import { promisify } from 'util';
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+// This file is typescript implementation of the AutoInterface.py from the original Reticulum project.
+
+import { Interface } from './Interface';
+import { Identity } from '../Identity';
+import { Transport } from '../Transport';
+import { Reticulum } from '../Reticulum';
+import * as Cryptography from '../Cryptography';
+import { HASHLENGTH } from '../Cryptography';
+
+import { rnsLog, LogLevel } from '../RNS';
+import * as dgram from 'dgram';
+import * as os from 'os';
 
 interface PeerInfo {
   ifname: string;
@@ -59,6 +58,8 @@ interface InterfaceConfig {
   ignored_devices?: string[];
   configured_bitrate?: number;
 }
+
+type AutoInterfacePeerMap = Map<string, AutoInterfacePeer>;
 
 export class AutoInterface extends Interface {
   static readonly HW_MTU = 1196;
@@ -103,7 +104,7 @@ export class AutoInterface extends Interface {
   multicastEchoes: Map<string, number> = new Map();
   initialEchoes: Map<string, number> = new Map();
   timedOutInterfaces: Map<string, boolean> = new Map();
-  spawnedInterfaces: Map<string, AutoInterfacePeer> = new Map();
+  // spawnedInterfaces inherited from Interface base class as Map<string, Interface>
   writeLock: Promise<void> = Promise.resolve();
   mifDeque: Buffer[] = [];
   mifDequeTimes: Array<[Buffer, number]> = [];
@@ -135,10 +136,13 @@ export class AutoInterface extends Interface {
   announceRateGrace?: number;
   announceRatePenalty?: number;
   mode?: number;
-  receives: boolean;
+  receives: boolean = false;
 
   constructor(owner: any, configuration: InterfaceConfig) {
     super();
+    // Initialize spawnedInterfaces from base class
+    this.spawnedInterfaces = new Map();
+    
     const c = Interface.getConfigObj(configuration);
 
     this.hwMtu = AutoInterface.HW_MTU;
@@ -203,7 +207,7 @@ export class AutoInterface extends Interface {
         if (!addresses) continue;
 
         const ipv6Addresses = addresses.filter(addr => addr.family === 'IPv6');
-        let linkLocalAddr: string | null = null;
+        let linkLocalAddr: string | undefined;
 
         for (const address of ipv6Addresses) {
           if (address.address.startsWith('fe80:')) {
@@ -236,6 +240,14 @@ export class AutoInterface extends Interface {
       this.receives = true;
       this.bitrate = c.configured_bitrate || AutoInterface.BITRATE_GUESS;
     }
+  }
+
+  /**
+   * Get all addresses for a specific interface
+   */
+  private listAddresses(ifname: string): os.NetworkInterfaceInfo[] {
+    const allInterfaces = os.networkInterfaces();
+    return allInterfaces[ifname] || [];
   }
 
   private toHex(value: number): string {
@@ -340,11 +352,13 @@ export class AutoInterface extends Interface {
       const announceSocket = dgram.createSocket('udp6');
       
       announceSocket.setMulticastInterface(`::%${ifname}`);
-      await promisify(announceSocket.send.bind(announceSocket))(
-        discoveryToken, 
-        this.discoveryPort, 
-        this.mcastDiscoveryAddress
-      );
+      const sendPromise = new Promise<void>((resolve, reject) => {
+        announceSocket.send(discoveryToken, 0, discoveryToken.length, this.discoveryPort, this.mcastDiscoveryAddress, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+      await sendPromise;
       announceSocket.close();
     } catch (e) {
       if (!this.timedOutInterfaces.get(ifname)) {
@@ -361,11 +375,13 @@ export class AutoInterface extends Interface {
       const discoveryToken = Cryptography.fullHash(Buffer.concat([this.groupId, Buffer.from(linkLocalAddress, 'utf-8')]));
       const announceSocket = dgram.createSocket('udp6');
       
-      await promisify(announceSocket.send.bind(announceSocket))(
-        discoveryToken,
-        this.unicastDiscoveryPort,
-        `${peerAddr}%${ifname}`
-      );
+      const sendPromise = new Promise<void>((resolve, reject) => {
+        announceSocket.send(discoveryToken, 0, discoveryToken.length, this.unicastDiscoveryPort, `${peerAddr}%${ifname}`, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+      await sendPromise;
       announceSocket.close();
     } catch (e) {
       rnsLog(`Could not send reverse peering packet to ${peerAddr} on ${ifname}: ${e}`, LogLevel.ERROR);
@@ -386,10 +402,18 @@ export class AutoInterface extends Interface {
         this.processIncoming(data, rinfo.address);
       });
 
+      dataSocket.on('error', (err) => {
+        rnsLog(`Data socket error on ${ifname}: ${err}`, LogLevel.ERROR);
+      });
+
       this.interfaceServers.set(ifname, dataSocket);
     }
 
-    this.peerJobs();
+    // Start peer job background task (don't await, let it run continuously)
+    this.peerJobs().catch(e => {
+      rnsLog(`Peer jobs error: ${e}`, LogLevel.ERROR);
+    });
+
     await this.sleep(peeringWait * 1000);
 
     this.online = true;
@@ -414,7 +438,7 @@ export class AutoInterface extends Interface {
         const removedPeer = this.peers.get(peerAddr);
         this.peers.delete(peerAddr);
         
-        const spawnedInterface = this.spawnedInterfaces.get(peerAddr);
+        const spawnedInterface = (this.spawnedInterfaces! as AutoInterfacePeerMap).get(peerAddr);
         if (spawnedInterface) {
           spawnedInterface.detach();
           spawnedInterface.teardown();
@@ -432,6 +456,65 @@ export class AutoInterface extends Interface {
           }
         } catch (e) {
           rnsLog(`Error while sending reverse peering packet to ${peerAddr}: ${e}`, LogLevel.ERROR);
+        }
+      }
+
+      // Check for link-local address changes
+      for (const [ifname] of this.adoptedInterfaces) {
+        try {
+          const addresses = this.listAddresses(ifname);
+          const ipv6Addresses = addresses.filter(addr => addr.family === 'IPv6');
+          let linkLocalAddr: string | undefined;
+
+          for (const address of ipv6Addresses) {
+            if (address.address.startsWith('fe80:')) {
+              linkLocalAddr = this.descopeLinklocal(address.address);
+              const currentAddress = this.adoptedInterfaces.get(ifname);
+
+              if (linkLocalAddr !== currentAddress) {
+                const oldLinkLocalAddress = currentAddress;
+                rnsLog(`Replacing link-local address ${oldLinkLocalAddress} for ${ifname} with ${linkLocalAddr}`, LogLevel.DEBUG);
+                
+                this.adoptedInterfaces.set(ifname, linkLocalAddr);
+                this.linkLocalAddresses.push(linkLocalAddr);
+
+                if (oldLinkLocalAddress && this.linkLocalAddresses.includes(oldLinkLocalAddress)) {
+                  const idx = this.linkLocalAddresses.indexOf(oldLinkLocalAddress);
+                  if (idx >= 0) {
+                    this.linkLocalAddresses.splice(idx, 1);
+                  }
+                }
+
+                // Shutdown old server and start new one
+                const oldServer = this.interfaceServers.get(ifname);
+                if (oldServer) {
+                  rnsLog(`Shutting down previous UDP listener for ${this} ${ifname}`, LogLevel.DEBUG);
+                  oldServer.close();
+                }
+
+                rnsLog(`Starting new UDP listener for ${this} ${ifname}`, LogLevel.DEBUG);
+
+                const newDataSocket = dgram.createSocket({ type: 'udp6', reuseAddr: true });
+                newDataSocket.bind(this.dataPort, linkLocalAddr, () => {
+                  rnsLog(`${this} Data server listening on ${linkLocalAddr}:${this.dataPort}`, LogLevel.EXTREME);
+                });
+
+                newDataSocket.on('message', (data, rinfo) => {
+                  this.processIncoming(data, rinfo.address);
+                });
+
+                newDataSocket.on('error', (err) => {
+                  rnsLog(`Data socket error on ${ifname}: ${err}`, LogLevel.ERROR);
+                });
+
+                this.interfaceServers.set(ifname, newDataSocket);
+                this.carrierChanged = true;
+              }
+              break;
+            }
+          }
+        } catch (e) {
+          rnsLog(`Could not get device information while updating link-local addresses for ${this}. The contained exception was: ${e}`, LogLevel.ERROR);
         }
       }
 
@@ -462,7 +545,7 @@ export class AutoInterface extends Interface {
   }
 
   get peerCount(): number {
-    return this.spawnedInterfaces.size;
+    return this.spawnedInterfaces!.size;
   }
 
   addPeer(addr: string, ifname: string): void {
@@ -489,7 +572,7 @@ export class AutoInterface extends Interface {
         const spawnedInterface = new AutoInterfacePeer(this, addr, ifname);
         spawnedInterface.OUT = this.OUT;
         spawnedInterface.IN = this.IN;
-        spawnedInterface.parent_interface = this;
+        spawnedInterface.parentInterface = this;
         spawnedInterface.bitrate = this.bitrate;
 
         spawnedInterface.ifacSize = this.ifacSize;
@@ -509,11 +592,10 @@ export class AutoInterface extends Interface {
           spawnedInterface.ifacKey = Cryptography.hkdf(
             64,
             ifacOriginHash,
-            Reticulum.IFAC_SALT,
-            null
+            Reticulum.IFAC_SALT
           );
           spawnedInterface.ifacIdentity = Identity.fromBytes(spawnedInterface.ifacKey);
-          spawnedInterface.ifacSignature = spawnedInterface.ifacIdentity.sign(Cryptography.fullHash(spawnedInterface.ifacKey));
+          spawnedInterface.ifacSignature = spawnedInterface.ifacIdentity?.sign(Cryptography.fullHash(spawnedInterface.ifacKey));
         }
 
         spawnedInterface.announceRateTarget = this.announceRateTarget;
@@ -525,12 +607,12 @@ export class AutoInterface extends Interface {
 
         Transport.interfaces.push(spawnedInterface);
 
-        const existingInterface = this.spawnedInterfaces.get(addr);
+        const existingInterface = (this.spawnedInterfaces! as AutoInterfacePeerMap).get(addr);
         if (existingInterface) {
           existingInterface.detach();
           existingInterface.teardown();
         }
-        this.spawnedInterfaces.set(addr, spawnedInterface);
+        (this.spawnedInterfaces! as AutoInterfacePeerMap).set(addr, spawnedInterface);
 
         rnsLog(`${this} added peer ${addr} on ${ifname}`, LogLevel.DEBUG);
       } else {
@@ -551,12 +633,12 @@ export class AutoInterface extends Interface {
   }
 
   processIncoming(data: Buffer, addr?: string): void {
-    if (this.online && addr && this.spawnedInterfaces.has(addr)) {
-      this.spawnedInterfaces.get(addr)!.processIncoming(data, addr);
+    if (this.online && addr && (this.spawnedInterfaces! as AutoInterfacePeerMap).has(addr)) {
+      (this.spawnedInterfaces! as AutoInterfacePeerMap).get(addr)?.processIncoming(data, addr);
     }
   }
 
-  processOutgoing(data: Buffer): void {
+  processOutgoing(_data: Buffer): void {
     // Override if needed
   }
 
@@ -589,29 +671,30 @@ export class AutoInterfacePeer extends Interface {
   ifacKey?: Buffer;
   ifacIdentity?: Identity;
   ifacSignature?: Buffer;
-  announceRateTarget?: number | null;
+  announceRateTarget?: number;
   announceRateGrace?: number;
   announceRatePenalty?: number;
   mode?: number;
-  writeLock: any;
+  writeLock: Promise<void> = Promise.resolve();
 
   constructor(owner: AutoInterface, addr: string, ifname: string) {
     super();
     this.owner = owner;
-    this.parent_interface = owner;
+    this.parentInterface = owner;
     this.addr = addr;
     this.ifname = ifname;
     this.hwMtu = owner.hwMtu;
     this.FIXED_MTU = AutoInterface.FIXED_MTU;
+    this.writeLock = Promise.resolve();
   }
 
   toString(): string {
     return `AutoInterfacePeer[${this.ifname}/${this.addr}]`;
   }
 
-  processIncoming(data: Buffer, addr?: string): void {
+  processIncoming(_data: Buffer, _addr?: string): void {
     if (this.online && this.owner.online) {
-      const dataHash = Cryptography.fullHash(data);
+      const dataHash = Cryptography.fullHash(_data);
       let dequeHit = false;
 
       const hashIndex = this.owner.mifDeque.findIndex(h => h.equals(dataHash));
@@ -637,9 +720,9 @@ export class AutoInterfacePeer extends Interface {
           this.owner.mifDequeTimes.shift();
         }
 
-        this.rxb += data.length;
-        this.owner.rxb += data.length;
-        this.owner.owner.inbound(data, this);
+        this.rxb += _data.length;
+        this.owner.rxb += _data.length;
+        this.owner.owner.inbound(_data, this);
       }
     }
   }
@@ -656,11 +739,13 @@ export class AutoInterfacePeer extends Interface {
             this.peerAddr = `${this.addr}%${this.ifname}`;
           }
 
-          await promisify(this.owner.outboundUdpSocket.send.bind(this.owner.outboundUdpSocket))(
-            data,
-            this.owner.dataPort,
-            this.peerAddr
-          );
+          const sendPromise = new Promise<void>((resolve, reject) => {
+            this.owner.outboundUdpSocket!.send(data, 0, data.length, this.owner.dataPort, this.peerAddr, (err) => {
+              if (err) reject(err);
+              else resolve();
+            });
+          });
+          await sendPromise;
 
           this.txb += data.length;
           this.owner.txb += data.length;
@@ -690,7 +775,7 @@ export class AutoInterfacePeer extends Interface {
     this.OUT = false;
     this.IN = false;
 
-    this.owner.spawnedInterfaces.delete(this.addr);
+    this.owner.spawnedInterfaces!.delete(this.addr);
 
     const index = Transport.interfaces.indexOf(this);
     if (index > -1) {

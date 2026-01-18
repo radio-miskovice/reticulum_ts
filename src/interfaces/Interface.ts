@@ -36,6 +36,7 @@ import { MTU } from '../Constants';
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+// TypeScript implementation of the original Interface.py from Reticulum
 
 interface AnnounceQueueEntry {
   destination: Buffer;
@@ -104,7 +105,7 @@ export class Interface {
                         // the actual value will be set in subclasses
 
   parentInterface?: Interface;
-  spawnedInterfaces?: Interface[];
+  spawnedInterfaces?: Map<string, Interface>;
   tunnelId?: Buffer;
   ingressControl: boolean = true;
   icMaxHeldAnnounces: number = Interface.MAX_HELD_ANNOUNCES;
@@ -144,7 +145,7 @@ export class Interface {
 
   // Interface-specific properties (used by some interface types)
   clients?: number;
-  peers?: any[];
+  peers?: Map<string, any>;
 
   constructor() {
     this.created = Date.now() / 1000;

@@ -1,16 +1,3 @@
-import * as fs from 'fs';
-import * as RNS from './RNS';
-import { LogLevel, rnsLog } from './RNS';
-import { Token, fullHash as cryptoFullHash, truncatedHash as cryptoTruncatedHash, getRandomHash as cryptoGetRandomHash, NAME_HASH_LENGTH } from './Cryptography';
-import { Identity } from './Identity';
-import { Transport } from './Transport';
-import { Packet, PacketType, ContextFlag } from './Packet';
-import { Link } from './Link';
-import * as msgpack from '@msgpack/msgpack';
-
-import { TRUNCATED_HASH_BYTES } from './Constants';
-
-// filepath: C:/Users/jvavruska/dev/@reticulum/Reticulum/docs/typescript/Destination.ts
 // Reticulum License
 //
 // Copyright (c) 2016-2025 Mark Qvist
@@ -40,6 +27,20 @@ import { TRUNCATED_HASH_BYTES } from './Constants';
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
+
+// TypeScript implementation of the original Destination.py from Reticulum
+
+import * as fs from 'fs';
+import * as RNS from './RNS';
+import { LogLevel, rnsLog } from './RNS';
+import { Token, fullHash as cryptoFullHash, truncatedHash as cryptoTruncatedHash, getRandomHash as cryptoGetRandomHash, NAME_HASH_LENGTH } from './Cryptography';
+import { Identity } from './Identity';
+import { Transport } from './Transport';
+import { Packet, PacketType, ContextFlag } from './Packet';
+import { Link } from './Link';
+import * as msgpack from '@msgpack/msgpack';
+
+import { TRUNCATED_HASH_BYTES } from './Constants';
 
 
 interface Callbacks {

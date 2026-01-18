@@ -29,6 +29,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+// TypeScript implementation of the original Transport.py from Reticulum
+
 import { MTU } from './Constants';
 import { Interface } from './interfaces/Interface';
 import { Destination } from './Destination';

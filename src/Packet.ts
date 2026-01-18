@@ -28,6 +28,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+// TypeScript implementation of the original Packet.py from Reticulum
+
 import { LogLevel, rnsLog, traceException } from "./RNS";
 import {
   HEADER_MAXSIZE,

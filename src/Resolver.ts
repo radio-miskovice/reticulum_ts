@@ -29,6 +29,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+// TypeScript implementation of the original Resolver.py from Reticulum
+
 export class Resolver {
   static resolveIdentity(fullName: string): void {
     // Implementation pending

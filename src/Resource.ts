@@ -44,6 +44,7 @@ import { HASHLENGTH } from './Cryptography';
  * SOFTWARE.
  */
 
+// TypeScript implementation of the original Resource.py from Reticulum
 
 /**
  * The Resource class allows transferring arbitrary amounts
