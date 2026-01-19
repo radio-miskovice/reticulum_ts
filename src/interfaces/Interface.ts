@@ -36,6 +36,65 @@ import * as Cryptography from '../Cryptography';
 import { rnsLog, LogLevel } from '../RNS';
 import { MTU } from '../Constants';
 
+/**
+ * HDLC (High-Level Data Link Control) frame encoding/decoding utilities.
+ * Used for framing data on interfaces that require byte-stuffing protocol.
+ */
+export class HDLC {
+  static readonly FLAG = 0x7E;
+  static readonly ESC = 0x7D;
+  static readonly ESC_MASK = 0x20;
+
+  /**
+   * Escape data according to HDLC framing rules
+   * @param data The data to escape
+   * @returns Escaped data
+   */
+  static escape(data: Buffer): Buffer {
+    const result: number[] = [];
+    for (let i = 0; i < data.length; i++) {
+      const byte = data[i];
+      if (byte === HDLC.ESC) {
+        result.push(HDLC.ESC, HDLC.ESC ^ HDLC.ESC_MASK);
+      } else if (byte === HDLC.FLAG) {
+        result.push(HDLC.ESC, HDLC.FLAG ^ HDLC.ESC_MASK);
+      } else {
+        result.push(byte);
+      }
+    }
+    return Buffer.from(result);
+  }
+
+  /**
+   * Unescape HDLC frame data
+   * @param data The escaped data
+   * @returns Unescaped data
+   */
+  static unescape(data: Buffer): Buffer {
+    const result: number[] = [];
+    let i = 0;
+    while (i < data.length) {
+      if (data[i] === HDLC.ESC && i + 1 < data.length) {
+        const nextByte = data[i + 1];
+        if (nextByte === (HDLC.FLAG ^ HDLC.ESC_MASK)) {
+          result.push(HDLC.FLAG);
+          i += 2;
+        } else if (nextByte === (HDLC.ESC ^ HDLC.ESC_MASK)) {
+          result.push(HDLC.ESC);
+          i += 2;
+        } else {
+          result.push(data[i]);
+          i++;
+        }
+      } else {
+        result.push(data[i]);
+        i++;
+      }
+    }
+    return Buffer.from(result);
+  }
+}
+
 interface AnnounceQueueEntry {
   destination: Buffer;
   time: number; // timestamp in seconds
@@ -148,6 +207,15 @@ export class Interface {
   constructor() {
     this.created = Date.now() / 1000;
     this.owner = Transport.getInstance();
+  }
+
+  /**
+   * Returns the number of connected clients for this interface.
+   * Server interfaces should override this to return actual client count.
+   * Default implementation returns 0.
+   */
+  clientCount(): number {
+    return 0;
   }
 
   getHash(): Buffer {
@@ -400,5 +468,74 @@ export class Interface {
         throw new Error('Invalid configuration data supplied');
       }
     }
+  }
+}
+
+/**
+ * KISS protocol constants and utilities
+ */
+export class KISS {
+  static readonly FEND = 0xC0;
+  static readonly FESC = 0xDB;
+  static readonly TFEND = 0xDC;
+  static readonly TFESC = 0xDD;
+  static readonly CMD_UNKNOWN = 0xFE;
+  static readonly CMD_DATA = 0x00;
+  static readonly CMD_TXDELAY = 0x01;
+  static readonly CMD_P = 0x02;
+  static readonly CMD_SLOTTIME = 0x03;
+  static readonly CMD_TXTAIL = 0x04;
+  static readonly CMD_FULLDUPLEX = 0x05;
+  static readonly CMD_SETHARDWARE = 0x06;
+  static readonly CMD_READY = 0x0F;
+  static readonly CMD_RETURN = 0xFF;
+
+  /**
+   * Escape data according to KISS protocol
+   * @param data The data to escape
+   * @returns Escaped data
+   */
+  static escape(data: Buffer): Buffer {
+    const result: number[] = [];
+    for (let i = 0; i < data.length; i++) {
+      const byte = data[i];
+      if (byte === KISS.FESC) {
+        result.push(KISS.FESC, KISS.TFESC);
+      } else if (byte === KISS.FEND) {
+        result.push(KISS.FESC, KISS.TFEND);
+      } else {
+        result.push(byte);
+      }
+    }
+    return Buffer.from(result);
+  }
+
+  /**
+   * Unescape KISS protocol data
+   * @param data The escaped data
+   * @returns Unescaped data
+   */
+  static unescape(data: Buffer): Buffer {
+    const result: number[] = [];
+    let i = 0;
+    while (i < data.length) {
+      if (data[i] === KISS.FESC && i + 1 < data.length) {
+        const nextByte = data[i + 1];
+        if (nextByte === KISS.TFEND) {
+          result.push(KISS.FEND);
+          i += 2;
+        } else if (nextByte === KISS.TFESC) {
+          result.push(KISS.FESC);
+          i += 2;
+        } else {
+          result.push(data[i]);
+          i++;
+        }
+      } else {
+        result.push(data[i]);
+        i++;
+      }
+    }
+    return Buffer.from(result);
   }
 }

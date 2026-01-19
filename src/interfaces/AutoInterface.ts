@@ -543,10 +543,6 @@ export class AutoInterface extends Interface {
     }
   }
 
-  get peerCount(): number {
-    return this.spawnedInterfaces!.size;
-  }
-
   addPeer(addr: string, ifname: string): void {
     if (this.linkLocalAddresses.includes(addr)) {
       const matchedIfname = Array.from(this.adoptedInterfaces.entries())
@@ -604,7 +600,7 @@ export class AutoInterface extends Interface {
         spawnedInterface.hwMtu = this.hwMtu;
         spawnedInterface.online = true;
 
-        Transport.interfaces.push(spawnedInterface);
+        this.owner.interfaces.push(spawnedInterface);
 
         const existingInterface = (this.spawnedInterfaces! as AutoInterfacePeerMap).get(addr);
         if (existingInterface) {
@@ -659,11 +655,9 @@ export class AutoInterface extends Interface {
 }
 
 export class AutoInterfacePeer extends Interface {
-  owner: AutoInterface;
   addr: string;
   ifname: string;
   peerAddr?: string;
-
   ifacSize?: number;
   ifacNetname?: string;
   ifacNetkey?: string;
@@ -678,7 +672,6 @@ export class AutoInterfacePeer extends Interface {
 
   constructor(owner: AutoInterface, addr: string, ifname: string) {
     super();
-    this.owner = owner;
     this.parentInterface = owner;
     this.addr = addr;
     this.ifname = ifname;
@@ -692,13 +685,13 @@ export class AutoInterfacePeer extends Interface {
   }
 
   processIncoming(_data: Buffer, _addr?: string): void {
-    if (this.online && this.owner.online) {
+    if (this.online && (this.parentInterface as AutoInterface).online) {
       const dataHash = Cryptography.fullHash(_data);
       let dequeHit = false;
 
-      const hashIndex = this.owner.mifDeque.findIndex(h => h.equals(dataHash));
+      const hashIndex = (this.parentInterface as AutoInterface).mifDeque.findIndex(h => h.equals(dataHash));
       if (hashIndex !== -1) {
-        for (const [hash, time] of this.owner.mifDequeTimes) {
+        for (const [hash, time] of (this.parentInterface as AutoInterface).mifDequeTimes) {
           if (hash.equals(dataHash) && Date.now() / 1000 < time + AutoInterface.MULTI_IF_DEQUE_TTL) {
             dequeHit = true;
             break;
@@ -707,21 +700,21 @@ export class AutoInterfacePeer extends Interface {
       }
 
       if (!dequeHit) {
-        this.owner.refreshPeer(this.addr);
+        (this.parentInterface as AutoInterface).refreshPeer(this.addr);
         
-        this.owner.mifDeque.push(dataHash);
-        if (this.owner.mifDeque.length > AutoInterface.MULTI_IF_DEQUE_LEN) {
-          this.owner.mifDeque.shift();
+        (this.parentInterface as AutoInterface).mifDeque.push(dataHash);
+        if ((this.parentInterface as AutoInterface).mifDeque.length > AutoInterface.MULTI_IF_DEQUE_LEN) {
+          (this.parentInterface as AutoInterface).mifDeque.shift();
         }
         
-        this.owner.mifDequeTimes.push([dataHash, Date.now() / 1000]);
-        if (this.owner.mifDequeTimes.length > AutoInterface.MULTI_IF_DEQUE_LEN) {
-          this.owner.mifDequeTimes.shift();
+        (this.parentInterface as AutoInterface).mifDequeTimes.push([dataHash, Date.now() / 1000]);
+        if ((this.parentInterface as AutoInterface).mifDequeTimes.length > AutoInterface.MULTI_IF_DEQUE_LEN) {
+          (this.parentInterface as AutoInterface).mifDequeTimes.shift();
         }
 
         this.rxb += _data.length;
-        this.owner.rxb += _data.length;
-        this.owner.owner.inbound(_data, this);
+        (this.parentInterface as AutoInterface).rxb += _data.length;
+        this.owner.inbound(_data, this);
       }
     }
   }
@@ -730,8 +723,8 @@ export class AutoInterfacePeer extends Interface {
     if (this.online) {
       this.writeLock = this.writeLock.then(async () => {
         try {
-          if (!this.owner.outboundUdpSocket) {
-            this.owner.outboundUdpSocket = dgram.createSocket('udp6');
+          if (!(this.parentInterface as AutoInterface).outboundUdpSocket) {
+            (this.parentInterface as AutoInterface).outboundUdpSocket = dgram.createSocket('udp6');
           }
           
           if (!this.peerAddr) {
@@ -739,7 +732,7 @@ export class AutoInterfacePeer extends Interface {
           }
 
           const sendPromise = new Promise<void>((resolve, reject) => {
-            this.owner.outboundUdpSocket!.send(data, 0, data.length, this.owner.dataPort, this.peerAddr, (err) => {
+            (this.parentInterface as AutoInterface).outboundUdpSocket!.send(data, 0, data.length, (this.parentInterface as AutoInterface).dataPort, this.peerAddr, (err) => {
               if (err) reject(err);
               else resolve();
             });
@@ -747,7 +740,7 @@ export class AutoInterfacePeer extends Interface {
           await sendPromise;
 
           this.txb += data.length;
-          this.owner.txb += data.length;
+          (this.parentInterface as AutoInterface).txb += data.length;
         } catch (e) {
           rnsLog(`Could not transmit on ${this}. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
         }
@@ -774,14 +767,15 @@ export class AutoInterfacePeer extends Interface {
     this.OUT = false;
     this.IN = false;
 
-    this.owner.spawnedInterfaces!.delete(this.addr);
+    (this.parentInterface as AutoInterface).spawnedInterfaces!.delete(this.addr);
 
-    const index = Transport.interfaces.indexOf(this);
+    const index = this.owner.interfaces.indexOf(this);
     if (index > -1) {
-      Transport.interfaces.splice(index, 1);
+      this.owner.interfaces.splice(index, 1);
     }
   }
 
+  // Ingress control is handled by the parent AutoInterface, not individual peers
   shouldIngressLimit(): boolean {
     return false;
   }

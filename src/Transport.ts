@@ -934,7 +934,7 @@ export class Transport {
    * @param packetHash - The packet hash to add
    */
   addPacketHash(packetHash: any): void {
-    if (!this.owner.is_connected_to_shared_instance) {
+    if (!this.owner.isConnectedToSharedInstance) {
       this.packetHashlist.add(packetHash);
     }
   }
@@ -1447,7 +1447,7 @@ export class Transport {
    * by active paths.
    */
   cleanCache(): void {
-    if (!this.owner.is_connected_to_shared_instance) {
+    if (!this.owner.isConnectedToSharedInstance) {
       this.cleanAnnounceCache();
       this.cacheLastCleaned = Date.now() / 1000;
     }
@@ -2110,7 +2110,7 @@ export class Transport {
    * @returns True if connected to shared instance, false otherwise
    */
   static interfaceToSharedInstance(iface: any): boolean {
-    return iface?.is_connected_to_shared_instance ?? false;
+    return iface?.isConnectedToSharedInstance ?? false;
   }
 
   /**
@@ -2444,7 +2444,7 @@ export class Transport {
    * Persists data if not connected to a shared instance.
    */
   exitHandler(): void {
-    if (!this.owner.is_connected_to_shared_instance) {
+    if (!this.owner.isConnectedToSharedInstance) {
       this.persistData();
     }
   }

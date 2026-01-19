@@ -30,79 +30,10 @@
 
 // TypeScript implementation of KISSInterface.py from Reticulum
 
-import { Interface, IFMode } from './Interface';
+import { Interface, IFMode, KISS } from './Interface';
 import { Transport } from '../Transport';
 import { rnsLog, LogLevel } from '../RNS';
 import { Reticulum } from '../Reticulum';
-
-/**
- * KISS protocol constants and utilities
- */
-export class KISS {
-  static readonly FEND = 0xC0;
-  static readonly FESC = 0xDB;
-  static readonly TFEND = 0xDC;
-  static readonly TFESC = 0xDD;
-  static readonly CMD_UNKNOWN = 0xFE;
-  static readonly CMD_DATA = 0x00;
-  static readonly CMD_TXDELAY = 0x01;
-  static readonly CMD_P = 0x02;
-  static readonly CMD_SLOTTIME = 0x03;
-  static readonly CMD_TXTAIL = 0x04;
-  static readonly CMD_FULLDUPLEX = 0x05;
-  static readonly CMD_SETHARDWARE = 0x06;
-  static readonly CMD_READY = 0x0F;
-  static readonly CMD_RETURN = 0xFF;
-
-  /**
-   * Escape data according to KISS protocol
-   * @param data The data to escape
-   * @returns Escaped data
-   */
-  static escape(data: Buffer): Buffer {
-    const result: number[] = [];
-    for (let i = 0; i < data.length; i++) {
-      const byte = data[i];
-      if (byte === KISS.FESC) {
-        result.push(KISS.FESC, KISS.TFESC);
-      } else if (byte === KISS.FEND) {
-        result.push(KISS.FESC, KISS.TFEND);
-      } else {
-        result.push(byte);
-      }
-    }
-    return Buffer.from(result);
-  }
-
-  /**
-   * Unescape KISS protocol data
-   * @param data The escaped data
-   * @returns Unescaped data
-   */
-  static unescape(data: Buffer): Buffer {
-    const result: number[] = [];
-    let i = 0;
-    while (i < data.length) {
-      if (data[i] === KISS.FESC && i + 1 < data.length) {
-        const nextByte = data[i + 1];
-        if (nextByte === KISS.TFEND) {
-          result.push(KISS.FEND);
-          i += 2;
-        } else if (nextByte === KISS.TFESC) {
-          result.push(KISS.FESC);
-          i += 2;
-        } else {
-          result.push(data[i]);
-          i++;
-        }
-      } else {
-        result.push(data[i]);
-        i++;
-      }
-    }
-    return Buffer.from(result);
-  }
-}
 
 /**
  * KISS serial interface for modem/TNC devices

@@ -28,112 +28,80 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-// TypeScript implementation of BackboneInterface.py from Reticulum
-// NOTE: Linux-only high-performance epoll-based interface
-// TODO: Implement epoll-based socket multiplexing
+/**
+ * BackboneInterface compatibility layer
+ * 
+ * In the original Python implementation, BackboneInterface provides Linux-specific
+ * epoll-based I/O multiplexing for high-performance networking. However, Node.js
+ * already uses libuv which provides efficient event-driven I/O using epoll on Linux,
+ * kqueue on macOS, and IOCP on Windows automatically.
+ * 
+ * Since Node.js handles async I/O efficiently by default, there's no need for a
+ * separate epoll-based implementation. Instead, BackboneInterface and 
+ * BackboneClientInterface are aliases to their TCP counterparts, providing API
+ * compatibility while leveraging Node.js's built-in performance.
+ * 
+ * This approach:
+ * - Maintains configuration compatibility with Python Reticulum
+ * - Eliminates platform-specific code (BackboneInterface is Linux-only in Python)
+ * - Leverages Node.js's cross-platform async I/O (libuv)
+ * - Reduces code duplication and maintenance burden
+ */
 
-import { Interface, IFMode } from './Interface';
-import { Transport } from '../Transport';
+import { TCPServerInterface, TCPClientInterface } from './TCPInterface';
 import { rnsLog, LogLevel } from '../RNS';
 
 /**
- * Backbone interface for Linux epoll-based high-performance I/O
- * This interface uses efficient epoll multiplexing to manage multiple sockets
+ * BackboneInterface is an alias for TCPServerInterface in the TypeScript implementation.
+ * Node.js already provides efficient async I/O, so explicit epoll handling is unnecessary.
  */
-export class BackboneInterface extends Interface {
-  static readonly HW_MTU = 1048576;
-  static readonly BITRATE_GUESS = 1_000_000_000; // 1 Gbps
-  static readonly DEFAULT_IFAC_SIZE = 16;
-  static readonly AUTOCONFIGURE_MTU = true;
-
-  // Static listener management for epoll backend
-  private static listeners: BackboneInterface[] = [];
-  private static epollFd: number | undefined = undefined;
-
-  bindAddress: string;
-  bindPort: number;
-
-  /**
-   * Creates a BackboneInterface instance
-   * @param owner The owning Reticulum instance
-   * @param configuration Configuration object
-   */
+export class BackboneInterface extends TCPServerInterface {
   constructor(owner: any, configuration: any) {
-    super();
-
-    this.mode = IFMode.FULL;
-    this.hwMtu = BackboneInterface.HW_MTU;
-    this.bitrate = BackboneInterface.BITRATE_GUESS;
-    this.IN = true;
-    this.OUT = false;
-    this.name = 'Backbone';
-
-    const config = Interface.getConfigObj(configuration);
-    this.bindAddress = config.address || '0.0.0.0';
-    this.bindPort = parseInt(config.port) || 6377;
-
-    rnsLog('BackboneInterface created (Linux epoll support required)', LogLevel.INFO);
-    
-    // TODO: Initialize epoll and start listening
-    this.online = true;
+    super(owner, configuration);
+    rnsLog('BackboneInterface initialized (using Node.js libuv for efficient I/O)', LogLevel.DEBUG);
   }
+}
 
+/**
+ * BackboneClientInterface is an alias for TCPClientInterface in the TypeScript implementation.
+ * Node.js already provides efficient async I/O, so explicit epoll handling is unnecessary.
+ */
+export class BackboneClientInterface extends TCPClientInterface {
+  constructor(owner: any, configuration: any, connectedSocket?: any) {
+    super(owner, configuration, connectedSocket);
+  }
+}
+
+/**
+ * Static helper methods for compatibility with Python BackboneInterface API.
+ * These are no-op or minimal implementations since Node.js handles the underlying I/O.
+ */
+export class BackboneInterfaceHelpers {
   /**
-   * Adds a listener for the backbone interface
-   * @param interface The interface to listen on
-   * @param bindAddress Address to bind to
-   * @param socketType Socket type (AF_INET or AF_UNIX)
+   * Adds a listener (no-op in Node.js - handled by TCPServerInterface)
    */
-  static addListener(
-    interface: BackboneInterface,
-    bindAddress: string,
-    socketType: number = AF_INET // AF_INET
-  ): void {
-    BackboneInterface.listeners.push(interface);
-    rnsLog(`Added backbone listener: ${bindAddress}`, LogLevel.DEBUG);
-    
-    // TODO: Set up epoll listener for this interface
+  static addListener(_iface: any, _bindAddress: any, _socketType?: any): void {
+    rnsLog('BackboneInterface.addListener called (no-op - Node.js handles I/O)', LogLevel.DEBUG);
   }
 
   /**
-   * Adds a client socket to the backbone
-   * @param clientSocket The client socket
-   * @param spawned The spawned interface
+   * Adds a client socket (no-op in Node.js - handled by socket events)
    */
-  static addClientSocket(clientSocket: any, spawned: any): void {
-    // TODO: Register socket with epoll backend
-    rnsLog(`Added client socket to backbone`, LogLevel.DEBUG);
+  static addClientSocket(_clientSocket: any, _spawned: any): void {
+    rnsLog('BackboneInterface.addClientSocket called (no-op - Node.js handles I/O)', LogLevel.DEBUG);
   }
 
   /**
-   * Signals that interface is ready to transmit
-   * @param iface The interface
+   * Signals TX ready (no-op in Node.js - handled by socket drain events)
    */
-  static txReady(iface: any): void {
-    // TODO: Mark interface as ready for transmission in epoll
+  static txReady(_iface: any): void {
+    // Node.js socket 'drain' event handles backpressure automatically
   }
 
   /**
-   * Deregisters listeners from backbone
+   * Deregisters listeners (no-op - handled by TCP interface cleanup)
    */
   static deregisterListeners(): void {
-    rnsLog('Deregistering backbone listeners', LogLevel.DEBUG);
-    BackboneInterface.listeners = [];
-    // TODO: Clean up epoll resources
-  }
-
-  /**
-   * Processes outgoing data (no-op for backbone)
-   * @param data The data to transmit
-   */
-  processOutgoing(data: Buffer): void {
-    // Backbone doesn't send data directly
-  }
-
-  /**
-   * String representation
-   */
-  toString(): string {
-    return `BackboneInterface[${this.bindAddress}:${this.bindPort}]`;
+    rnsLog('BackboneInterface.deregisterListeners called (no-op)', LogLevel.DEBUG);
   }
 }

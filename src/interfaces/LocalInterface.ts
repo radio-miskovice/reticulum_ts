@@ -30,68 +30,10 @@
 
 // TypeScript implementation of LocalInterface.py from Reticulum
 
-import { Interface, IFMode } from './Interface';
-import { Transport } from '../Transport';
+import { Interface, IFMode, HDLC } from './Interface';
 import { Reticulum } from '../Reticulum';
 import { rnsLog, LogLevel } from '../RNS';
-
-/**
- * HDLC frame encoding/decoding utilities for local interfaces
- */
-export class HDLC {
-  static readonly FLAG = 0x7E;
-  static readonly ESC = 0x7D;
-  static readonly ESC_MASK = 0x20;
-
-  /**
-   * Escape data according to HDLC framing rules
-   * @param data The data to escape
-   * @returns Escaped data
-   */
-  static escape(data: Buffer): Buffer {
-    const result: number[] = [];
-    for (let i = 0; i < data.length; i++) {
-      const byte = data[i];
-      if (byte === HDLC.ESC) {
-        result.push(HDLC.ESC, HDLC.ESC ^ HDLC.ESC_MASK);
-      } else if (byte === HDLC.FLAG) {
-        result.push(HDLC.ESC, HDLC.FLAG ^ HDLC.ESC_MASK);
-      } else {
-        result.push(byte);
-      }
-    }
-    return Buffer.from(result);
-  }
-
-  /**
-   * Unescape HDLC frame data
-   * @param data The escaped data
-   * @returns Unescaped data
-   */
-  static unescape(data: Buffer): Buffer {
-    const result: number[] = [];
-    let i = 0;
-    while (i < data.length) {
-      if (data[i] === HDLC.ESC && i + 1 < data.length) {
-        const nextByte = data[i + 1];
-        if (nextByte === (HDLC.FLAG ^ HDLC.ESC_MASK)) {
-          result.push(HDLC.FLAG);
-          i += 2;
-        } else if (nextByte === (HDLC.ESC ^ HDLC.ESC_MASK)) {
-          result.push(HDLC.ESC);
-          i += 2;
-        } else {
-          result.push(data[i]);
-          i++;
-        }
-      } else {
-        result.push(data[i]);
-        i++;
-      }
-    }
-    return Buffer.from(result);
-  }
-}
+import { BackboneInterfaceHelpers } from './BackboneInterface';
 
 /**
  * Local client interface for connecting to a shared Reticulum instance over TCP/Unix socket
@@ -114,6 +56,7 @@ export class LocalClientInterface extends Interface {
   writing: boolean = false;
   forcebitrate: boolean = false;
   sendLock: any = undefined; // For bitrate simulation
+  isConnectedToSharedInstance: boolean = false;
 
   /**
    * Creates a LocalClientInterface instance
@@ -132,7 +75,7 @@ export class LocalClientInterface extends Interface {
   ) {
     super();
 
-    if (socketPath && Reticulum.get_instance()?.use_af_unix) {
+    if (socketPath && Reticulum.getInstance()?.useAFUnix) {
       this.socketPath = `\0rns/${socketPath}`;
     } else {
       this.socketPath = undefined;
@@ -231,7 +174,7 @@ export class LocalClientInterface extends Interface {
 
     // Trigger shared connection reappeared event
     setTimeout(() => {
-      Transport.sharedConnectionReappeared();
+      this.owner.sharedConnectionReappeared();
     }, (LocalClientInterface.RECONNECT_WAIT + 2) * 1000);
   }
 
@@ -351,7 +294,7 @@ export class LocalClientInterface extends Interface {
             `Socket for ${this} was closed, attempting to reconnect...`,
             LogLevel.WARNING
           );
-          Transport.sharedConnectionDisappeared();
+          this.owner.sharedConnectionDisappeared();
           this.reconnect().catch(e => {
             rnsLog(
               `Failed to reconnect: ${(e as Error).message}`,
@@ -394,7 +337,7 @@ export class LocalClientInterface extends Interface {
               `Socket for ${this} was closed, attempting to reconnect...`,
               LogLevel.WARNING
             );
-            Transport.sharedConnectionDisappeared();
+            this.owner.sharedConnectionDisappeared();
             await this.reconnect();
           } else {
             this.teardown(true);
@@ -447,12 +390,12 @@ export class LocalClientInterface extends Interface {
     this.IN = false;
 
     // Remove from transport interfaces
-    Transport.interfaces = Transport.interfaces.filter(i => i !== this);
-    Transport.localClientInterfaces = Transport.localClientInterfaces.filter(i => i !== this);
+    this.owner.interfaces = this.owner.interfaces.filter(i => i !== this);
+    this.owner.localClientInterfaces = this.owner.localClientInterfaces.filter(i => i !== this);
 
-    if (this.parentInterface) {
-      this.parentInterface.clients = (this.parentInterface.clients || 1) - 1;
-      if (Transport.owner) {
+    if (this.parentInterface && this.parentInterface instanceof LocalServerInterface) {
+      this.parentInterface.clientsConnected = Math.max(0, this.parentInterface.clientsConnected - 1);
+      if (this.owner.owner) {
         // TODO: Call _should_persist_data on owner
       }
     }
@@ -498,8 +441,17 @@ export class LocalServerInterface extends Interface {
   bindIp: string = '127.0.0.1';
   bindPort: number | undefined = undefined;
   socketPath: string | undefined = undefined;
-  clients: number = 0;
+  clientsConnected: number = 0;
   server: any = undefined;
+  isLocalSharedInstance: boolean = false;
+  forceBitrate?: boolean;
+
+  /**
+   * Returns the number of connected clients
+   */
+  clientCount(): number {
+    return this.clientsConnected;
+  }
 
   /**
    * Creates a LocalServerInterface instance
@@ -511,9 +463,9 @@ export class LocalServerInterface extends Interface {
     super();
 
     this.online = false;
-    this.clients = 0;
+    this.clientsConnected = 0;
 
-    if (socketPath && Reticulum.get_instance()?.use_af_unix) {
+    if (socketPath && Reticulum.getInstance()?.useAFUnix) {
       this.socketPath = `\0rns/${socketPath}`;
     } else {
       this.socketPath = undefined;
@@ -544,9 +496,78 @@ export class LocalServerInterface extends Interface {
    * @param handler Connection handler or socket
    */
   incomingConnection(handler: any): boolean {
-    // TODO: Implement based on backend (epoll vs threading)
-    // For now, placeholder
-    return true;
+    if (this.epollBackend) {
+      // Handler is the client socket
+      const clientSocket = handler;
+      let interfaceName: string;
+
+      if (clientSocket.remoteFamily === 'IPv4' || clientSocket.remoteFamily === 'IPv6') {
+        interfaceName = String(clientSocket.remotePort);
+      } else {
+        // Unix socket
+        interfaceName = `${this.clientsConnected}@${this.socketPath}`;
+      }
+
+      const spawnedInterface = new LocalClientInterface(
+        this.owner,
+        interfaceName,
+        undefined,
+        clientSocket,
+        undefined
+      );
+      spawnedInterface.OUT = this.OUT;
+      spawnedInterface.IN = this.IN;
+      spawnedInterface.socket = clientSocket;
+      spawnedInterface.parentInterface = this;
+      spawnedInterface.bitrate = this.bitrate;
+
+      if (clientSocket.remoteFamily === 'IPv4' || clientSocket.remoteFamily === 'IPv6') {
+        spawnedInterface.targetIp = clientSocket.remoteAddress;
+        spawnedInterface.targetPort = clientSocket.remotePort;
+      } else {
+        // Unix socket
+        spawnedInterface.targetIp = undefined;
+        spawnedInterface.targetPort = undefined;
+        spawnedInterface.socketPath = this.socketPath;
+      }
+
+      if (this.forceBitrate) {
+        spawnedInterface.forcebitrate = this.forceBitrate;
+      }
+
+      this.owner.interfaces.push(spawnedInterface);
+      this.owner.localClientInterfaces.push(spawnedInterface);
+      BackboneInterfaceHelpers.addClientSocket(clientSocket, spawnedInterface);
+      this.clientsConnected++;
+      return true;
+    } else {
+      // Non-epoll backend (handler is a request handler with client_address)
+      const interfaceName = String(handler.client_address[1]);
+      const spawnedInterface = new LocalClientInterface(
+        this.owner,
+        interfaceName,
+        undefined,
+        handler.request,
+        undefined
+      );
+      spawnedInterface.OUT = this.OUT;
+      spawnedInterface.IN = this.IN;
+      spawnedInterface.targetIp = handler.client_address[0];
+      spawnedInterface.targetPort = handler.client_address[1];
+      spawnedInterface.parentInterface = this;
+      spawnedInterface.bitrate = this.bitrate;
+
+      if (this.forceBitrate) {
+        spawnedInterface.forcebitrate = this.forceBitrate;
+      }
+
+      this.owner.interfaces.push(spawnedInterface);
+      this.owner.localClientInterfaces.push(spawnedInterface);
+      this.clientsConnected++;
+      // Note: No need to call readLoop() - Node.js sockets are event-driven
+      // and automatically emit 'data' events when data arrives
+      return true;
+    }
   }
 
   /**

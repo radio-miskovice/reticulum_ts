@@ -31,8 +31,7 @@
 // TypeScript implementation of RNodeInterface.py from Reticulum
 // NOTE: RNode is a LoRa radio interface with extensive parameter configuration
 
-import { Interface, IFMode } from './Interface';
-import { Transport } from '../Transport';
+import { Interface } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 
 /**
@@ -175,6 +174,14 @@ export class RNodeMultiInterface extends Interface {
 
   port: string;
   subinterfaces: RNodeSubInterface[] = [];
+  clientsConnected: number = 0;
+
+  /**
+   * Returns the number of spawned subinterfaces
+   */
+  clientCount(): number {
+    return this.clientsConnected;
+  }
 
   /**
    * Creates an RNodeMultiInterface instance
@@ -185,6 +192,7 @@ export class RNodeMultiInterface extends Interface {
     super();
 
     this.hwMtu = RNodeMultiInterface.HW_MTU;
+    this.clientsConnected = 0;
 
     const config = Interface.getConfigObj(configuration);
     this.name = config.name || 'RNodeMulti';

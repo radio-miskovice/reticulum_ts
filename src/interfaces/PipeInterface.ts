@@ -30,58 +30,9 @@
 
 // TypeScript implementation of PipeInterface.py from Reticulum
 
-import { Interface, IFMode } from './Interface';
-import { Transport } from '../Transport';
+import { Interface, HDLC } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import * as child_process from 'child_process';
-
-/**
- * HDLC framing for pipe transport
- */
-class HDLC {
-  static readonly FLAG = 0x7E;
-  static readonly ESC = 0x7D;
-  static readonly ESC_MASK = 0x20;
-
-  static escape(data: Buffer): Buffer {
-    const result: number[] = [];
-    for (let i = 0; i < data.length; i++) {
-      const byte = data[i];
-      if (byte === HDLC.ESC) {
-        result.push(HDLC.ESC, HDLC.ESC ^ HDLC.ESC_MASK);
-      } else if (byte === HDLC.FLAG) {
-        result.push(HDLC.ESC, HDLC.FLAG ^ HDLC.ESC_MASK);
-      } else {
-        result.push(byte);
-      }
-    }
-    return Buffer.from(result);
-  }
-
-  static unescape(data: Buffer): Buffer {
-    const result: number[] = [];
-    let i = 0;
-    while (i < data.length) {
-      if (data[i] === HDLC.ESC && i + 1 < data.length) {
-        const nextByte = data[i + 1];
-        if (nextByte === (HDLC.FLAG ^ HDLC.ESC_MASK)) {
-          result.push(HDLC.FLAG);
-          i += 2;
-        } else if (nextByte === (HDLC.ESC ^ HDLC.ESC_MASK)) {
-          result.push(HDLC.ESC);
-          i += 2;
-        } else {
-          result.push(data[i]);
-          i++;
-        }
-      } else {
-        result.push(data[i]);
-        i++;
-      }
-    }
-    return Buffer.from(result);
-  }
-}
 
 /**
  * Pipe interface for communicating with external programs via stdin/stdout

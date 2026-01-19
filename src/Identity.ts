@@ -389,7 +389,7 @@ export class Identity {
           )} for ${ratchetKey}`,
           LogLevel.EXTREME,
         );
-        if (!Transport.getInstance().owner.is_connected_to_shared_instance) {
+        if (!Transport.getInstance().owner.isConnectedToSharedInstance) {
           setImmediate(async () => {
             await Identity._storeRatchet(destinationHash, ratchet);
           });
@@ -737,7 +737,7 @@ export class Identity {
    * Persists known destinations to storage if not connected to shared instance.
    */
   private static persistData(): void {
-    if (Transport.getInstance().owner.is_connected_to_shared_instance) {
+    if (Transport.getInstance().owner.isConnectedToSharedInstance) {
       return;
     }
     Identity.saveKnownDestinations();

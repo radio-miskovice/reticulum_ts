@@ -31,8 +31,7 @@
 // TypeScript implementation of WeaveInterface.py from Reticulum
 // NOTE: Weave Device Communication Link (WDCL) for USB serial devices
 
-import { Interface, IFMode } from './Interface';
-import { Transport } from '../Transport';
+import { Interface } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 
 /**
