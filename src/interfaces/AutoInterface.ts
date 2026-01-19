@@ -94,7 +94,6 @@ export class AutoInterface extends Interface {
   static readonly MULTI_IF_DEQUE_TTL = 0.75;
 
   name: string;
-  owner: any;
   online: boolean = false;
   finalInitDone: boolean = false;
   peers: Map<string, PeerInfo> = new Map();

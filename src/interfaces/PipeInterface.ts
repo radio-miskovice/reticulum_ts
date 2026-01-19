@@ -31,6 +31,7 @@
 // TypeScript implementation of PipeInterface.py from Reticulum
 
 import { Interface, IFMode } from './Interface';
+import { Transport } from '../Transport';
 import { rnsLog, LogLevel } from '../RNS';
 import * as child_process from 'child_process';
 
@@ -90,7 +91,6 @@ export class PipeInterface extends Interface {
   static readonly BITRATE_GUESS = 1 * 1000 * 1000; // 1 Mbps
   static readonly DEFAULT_IFAC_SIZE = 8;
 
-  owner: any;
   command: string;
   process: child_process.ChildProcess | undefined = undefined;
   framebuffer: Buffer = Buffer.alloc(0);
@@ -104,7 +104,7 @@ export class PipeInterface extends Interface {
   constructor(owner: any, configuration: any) {
     super();
 
-    this.owner = owner;
+
     this.hwMtu = 1064;
     this.bitrate = PipeInterface.BITRATE_GUESS;
 

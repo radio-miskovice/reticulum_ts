@@ -138,6 +138,23 @@ const IDX_TT_EXPIRES = 3;
  */
 export class Transport {
   // ============================================================================
+  // SINGLETON INSTANCE
+  // ============================================================================
+
+  private static instance?: Transport;
+
+  /**
+   * Get the singleton Transport instance.
+   * Creates the instance on first call.
+   */
+  public static getInstance(): Transport {
+    if (!Transport.instance) {
+      Transport.instance = new Transport();
+    }
+    return Transport.instance;
+  }
+
+  // ============================================================================
   // STATIC CONSTANTS (sorted alphabetically)
   // ============================================================================
 
@@ -175,62 +192,79 @@ export class Transport {
   static readonly types = [TransportType.BROADCAST, TransportType.TRANSPORT, TransportType.RELAY, TransportType.TUNNEL]; // All valid transport types
 
   // ============================================================================
-  // STATIC PROPERTIES (sorted alphabetically)
+  // INSTANCE PROPERTIES (sorted alphabetically)
   // ============================================================================
 
-  static activeLinks: Link[] = []; // Fully established active links
-  static announceHandlers: AnnounceHandler[] = []; // Registered announce callback handlers
-  static announceRateTable: Map<Buffer, any> = new Map(); // Rate limiting data for announces
-  static announceTable: Map<Buffer, any> = new Map(); // Pending announces needing retransmission
-  static announcesLastChecked = 0.0; // Timestamp of last announce retransmit processing
-  static cacheLastCleaned = 0.0; // Timestamp of last cache cleanup
-  static controlDestinations: Destination[] = []; // Transport control destinations (path_request, tunnel_synthesize)
-  static controlHashes: Buffer[] = []; // Hashes of control destinations for fast lookup
-  static destinations: Destination[] = []; // All registered local destinations
-  static discoveryPathRequests: Map<Buffer, any> = new Map(); // Path requests for network discovery
-  static discoveryPrTags: Buffer[] = []; // Tags for tracking discovery path requests
-  static heldAnnounces: Map<Buffer, any> = new Map(); // Announces held pending path discovery
-  static identity: any = undefined; // Transport instance's cryptographic identity
-  static inboundQueue: Array<{raw: Buffer, iface: any}> = []; // FIFO queue of packets awaiting processing
-  static interfaceLastJobs = 0.0; // Timestamp of last interface-specific jobs run
-  static interfaces: Interface[] = []; // All registered network interfaces
-  static jobsLocked = false; // Lock to prevent concurrent access to critical sections
-  static jobsRunning = false; // Flag indicating background jobs are currently executing
-  static linksLastChecked = 0.0; // Timestamp of last link status check
-  static linkTable: Map<Buffer, any> = new Map(); // Active link state information
-  static localClientInterfaces: any[] = []; // Interfaces connected to local client applications
-  static localClientQCache: any[] = []; // Cached link quality values for local client queries
-  static localClientRssiCache: any[] = []; // Cached RSSI values for local client queries
-  static localClientSnrCache: any[] = []; // Cached SNR values for local client queries
-  static owner: any = undefined; // Reticulum instance that owns this Transport
-  static packetHashlist: Set<Buffer> = new Set(); // Current packet hashes for duplicate detection
-  static packetHashlistPrev: Set<Buffer> = new Set(); // Previous packet hashlist (double-buffering)
-  static pathRequestDestination: any = undefined; // Destination for receiving path request packets
-  static pathRequests: Map<Buffer, any> = new Map(); // Outstanding path requests
-  static pathStates: Map<Buffer, PathState> = new Map(); // Reachability state per destination
-  static pathTable: Map<Buffer, any> = new Map(); // Known paths to destinations (dest_hash -> path_entry)
-  static pendingLinks: Link[] = []; // Links that are being established (initiator side)
-  static pendingLocalPathRequests: { [key: string]: any } = {}; // Path requests from local clients awaiting response
-  static pendingPrsLastChecked = 0.0; // Timestamp of last pending path request check
-  static probeDestination: any = undefined; // Destination for network probing/diagnostics
-  static processingInbound = false; // Flag indicating queue processor is running
-  static receipts: PacketReceipt[] = []; // Pending packet receipts awaiting confirmation
-  static receiptsLastChecked = 0.0; // Timestamp of last receipt timeout check
-  static remoteManagementAllowed: Buffer[] = []; // Identity hashes allowed to manage this transport remotely
-  static remoteManagementDestination: any = undefined; // Destination for remote management commands
-  static reverseTable: Map<Buffer, any> = new Map(); // Reverse paths for incoming packets
-  static savingPacketHashlist = false; // Flag to prevent concurrent packet hashlist saves
-  static savingPathTable = false; // Flag to prevent concurrent path table saves
-  static savingTunnelTable = false; // Flag to prevent concurrent tunnel table saves
-  static speedRx = 0; // Current receive speed in bytes/second
-  static speedTx = 0; // Current transmit speed in bytes/second
-  static startTime?: number; // Unix timestamp when Transport was started
-  static tablesLastCulled = 0.0; // Timestamp of last routing table culling
-  static trafficCaptured: any = undefined; // Captured traffic data for analysis
-  static trafficRxb = 0; // Total bytes received across all interfaces
-  static trafficTxb = 0; // Total bytes transmitted across all interfaces
-  static tunnelSynthesizeDestination: any = undefined; // Destination for tunnel establishment packets
-  static tunnels: Map<Buffer, any> = new Map(); // Active tunnel connections (tunnel_id -> tunnel_entry)
+  activeLinks: Link[] = []; // Fully established active links
+  announceHandlers: AnnounceHandler[] = []; // Registered announce callback handlers
+  announceRateTable: Map<Buffer, any> = new Map(); // Rate limiting data for announces
+  announceTable: Map<Buffer, any> = new Map(); // Pending announces needing retransmission
+  announcesLastChecked = 0.0; // Timestamp of last announce retransmit processing
+  cacheLastCleaned = 0.0; // Timestamp of last cache cleanup
+  controlDestinations: Destination[] = []; // Transport control destinations (path_request, tunnel_synthesize)
+  controlHashes: Buffer[] = []; // Hashes of control destinations for fast lookup
+  destinations: Destination[] = []; // All registered local destinations
+  discoveryPathRequests: Map<Buffer, any> = new Map(); // Path requests for network discovery
+  discoveryPrTags: Buffer[] = []; // Tags for tracking discovery path requests
+  heldAnnounces: Map<Buffer, any> = new Map(); // Announces held pending path discovery
+  identity: any = undefined; // Transport instance's cryptographic identity
+  inboundQueue: Array<{raw: Buffer, iface: any}> = []; // FIFO queue of packets awaiting processing
+  interfaceLastJobs = 0.0; // Timestamp of last interface-specific jobs run
+  interfaces: Interface[] = []; // All registered network interfaces
+  jobsLocked = false; // Lock to prevent concurrent access to critical sections
+  jobsRunning = false; // Flag indicating background jobs are currently executing
+  linksLastChecked = 0.0; // Timestamp of last link status check
+  linkTable: Map<Buffer, any> = new Map(); // Active link state information
+  localClientInterfaces: any[] = []; // Interfaces connected to local client applications
+  localClientQCache: any[] = []; // Cached link quality values for local client queries
+  localClientRssiCache: any[] = []; // Cached RSSI values for local client queries
+  localClientSnrCache: any[] = []; // Cached SNR values for local client queries
+  owner: any = undefined; // Reticulum instance that owns this Transport
+  packetHashlist: Set<Buffer> = new Set(); // Current packet hashes for duplicate detection
+  packetHashlistPrev: Set<Buffer> = new Set(); // Previous packet hashlist (double-buffering)
+  pathRequestDestination: any = undefined; // Destination for receiving path request packets
+  pathRequests: Map<Buffer, any> = new Map(); // Outstanding path requests
+  pathStates: Map<Buffer, PathState> = new Map(); // Reachability state per destination
+  pathTable: Map<Buffer, any> = new Map(); // Known paths to destinations (dest_hash -> path_entry)
+  pendingLinks: Link[] = []; // Links that are being established (initiator side)
+  pendingLocalPathRequests: { [key: string]: any } = {}; // Path requests from local clients awaiting response
+  pendingPrsLastChecked = 0.0; // Timestamp of last pending path request check
+  probeDestination: any = undefined; // Destination for network probing/diagnostics
+  processingInbound = false; // Flag indicating queue processor is running
+  receipts: PacketReceipt[] = []; // Pending packet receipts awaiting confirmation
+  receiptsLastChecked = 0.0; // Timestamp of last receipt timeout check
+  remoteManagementAllowed: Buffer[] = []; // Identity hashes allowed to manage this transport remotely
+  remoteManagementDestination: any = undefined; // Destination for remote management commands
+  reverseTable: Map<Buffer, any> = new Map(); // Reverse paths for incoming packets
+  savingPacketHashlist = false; // Flag to prevent concurrent packet hashlist saves
+  savingPathTable = false; // Flag to prevent concurrent path table saves
+  savingTunnelTable = false; // Flag to prevent concurrent tunnel table saves
+  speedRx = 0; // Current receive speed in bytes/second
+  speedTx = 0; // Current transmit speed in bytes/second
+  startTime?: number; // Unix timestamp when Transport was started
+  tablesLastCulled = 0.0; // Timestamp of last routing table culling
+  trafficCaptured: any = undefined; // Captured traffic data for analysis
+  trafficRxb = 0; // Total bytes received across all interfaces
+  trafficTxb = 0; // Total bytes transmitted across all interfaces
+  tunnelSynthesizeDestination: any = undefined; // Destination for tunnel establishment packets
+  tunnels: Map<Buffer, any> = new Map(); // Active tunnel connections (tunnel_id -> tunnel_entry)
+
+  // ============================================================================
+  // CONSTRUCTOR (Private for Singleton Pattern)
+  // ============================================================================
+
+  /**
+   * Private constructor for singleton pattern.
+   * Use Transport.getInstance() to obtain the Transport instance.
+   * All instance properties are initialized with their default values above.
+   */
+  private constructor() {
+    // Instance properties are initialized inline above with their default values
+  }
+
+  // ============================================================================
+  // STATIC METHODS
+  // ============================================================================
 
   /**
    * Initializes and starts the Transport system.
@@ -241,14 +275,15 @@ export class Transport {
    * @param reticulumInstance - The Reticulum instance that owns this Transport
    */
   static start(reticulumInstance: any): void {
-    Transport.jobsRunning = true;
-    Transport.owner = reticulumInstance;
+    const instance = Transport.getInstance();
+    instance.jobsRunning = true;
+    instance.owner = reticulumInstance;
 
     console.log("Transport.start() called");
 
     // Initialize transport identity if not already done
-    if (Transport.identity === undefined) {
-      const storagePath = Transport.owner.storagepath;
+    if (instance.identity === undefined) {
+      const storagePath = instance.owner.storagepath;
       const transportIdentityPath = path.join(storagePath, "transport_identity");
       
       try {
@@ -260,23 +295,23 @@ export class Transport {
         // Identity doesn't exist
       }
 
-      if (Transport.identity === undefined) {
+      if (instance.identity === undefined) {
         console.log("Creating new Transport Identity");
-        Transport.identity = {}; // Placeholder - would be new Identity()
+        instance.identity = {}; // Placeholder - would be new Identity()
       }
     }
 
     // Load packet hashlist from storage
-    const packetHashlistPath = path.join(Transport.owner.storagepath, "packet_hashlist");
-    if (!Transport.owner.isConnectedToSharedInstance) {
+    const packetHashlistPath = path.join(instance.owner.storagepath, "packet_hashlist");
+    if (!instance.owner.isConnectedToSharedInstance) {
       try {
         if (Transport.fileExistsSync(packetHashlistPath)) {
           const data = fs.readFileSync(packetHashlistPath);
           const hashlistData = msgpack.decode(data) as any[];
           for (const hash of hashlistData) {
-            Transport.packetHashlist.add(hash as Buffer);
+            instance.packetHashlist.add(hash as Buffer);
           }
-          console.log(`Loaded ${Transport.packetHashlist.size} packet hashes from storage`);
+          console.log(`Loaded ${instance.packetHashlist.size} packet hashes from storage`);
         }
       } catch (e) {
         console.error(`Could not load packet hashlist: ${(e as Error).message}`);
@@ -284,7 +319,7 @@ export class Transport {
     }
 
     // Create transport-specific control destinations
-    Transport.pathRequestDestination = new Destination(
+    instance.pathRequestDestination = new Destination(
       undefined,
       Direction.IN, // Direction.IN
       DestinationType.PLAIN, // DestinationType.PLAIN
@@ -292,13 +327,13 @@ export class Transport {
       "path",
       "request",
     );
-    if (Transport.pathRequestDestination.callbacks) {
-      Transport.pathRequestDestination.callbacks.packet = Transport.pathRequestHandler.bind(Transport);
+    if (instance.pathRequestDestination.callbacks) {
+      instance.pathRequestDestination.callbacks.packet = instance.pathRequestHandler.bind(instance);
     }
-    Transport.controlDestinations.push(Transport.pathRequestDestination);
-    Transport.controlHashes.push(Transport.pathRequestDestination.hash);
+    instance.controlDestinations.push(instance.pathRequestDestination);
+    instance.controlHashes.push(instance.pathRequestDestination.hash);
 
-    Transport.tunnelSynthesizeDestination = new Destination(
+    instance.tunnelSynthesizeDestination = new Destination(
       undefined,
       Direction.IN, // Direction.IN
       DestinationType.PLAIN, // DestinationType.PLAIN
@@ -306,20 +341,20 @@ export class Transport {
       "tunnel",
       "synthesize"
     );
-    if (Transport.tunnelSynthesizeDestination.callbacks) {
-      Transport.tunnelSynthesizeDestination.callbacks.packet = Transport.tunnelSynthesizeHandler.bind(Transport);
+    if (instance.tunnelSynthesizeDestination.callbacks) {
+      instance.tunnelSynthesizeDestination.callbacks.packet = instance.tunnelSynthesizeHandler.bind(instance);
     }
-    Transport.controlDestinations.push(Transport.tunnelSynthesizeDestination);
-    Transport.controlHashes.push(Transport.tunnelSynthesizeDestination.hash);
+    instance.controlDestinations.push(instance.tunnelSynthesizeDestination);
+    instance.controlHashes.push(instance.tunnelSynthesizeDestination.hash);
 
     // Start job loops
-    Transport.jobsRunning = false;
-    Transport.jobloop();
-    Transport.countTrafficLoop();
+    instance.jobsRunning = false;
+    instance.jobloop();
+    instance.countTrafficLoop();
 
-    Transport.prioritizeInterfaces();
+    instance.prioritizeInterfaces();
 
-    Transport.startTime = Date.now() / 1000;
+    instance.startTime = Date.now() / 1000;
     console.log("Transport started successfully");
   }
 
@@ -329,9 +364,9 @@ export class Transport {
    * This prioritization ensures that packets are preferentially sent over
    * faster interfaces when multiple interfaces are available.
    */
-  static prioritizeInterfaces(): void {
+  prioritizeInterfaces(): void {
     try {
-      Transport.interfaces.sort((a, b) => b.bitrate - a.bitrate);
+      this.interfaces.sort((a, b) => b.bitrate - a.bitrate);
     } catch (e) {
       console.error(`Could not prioritize interfaces according to bitrate. The contained exception was: ${(e as Error).message}`);
     }
@@ -343,20 +378,20 @@ export class Transport {
    * Updates traffic counters (rxb, txb) and calculates current speeds (rx_speed, tx_speed)
    * for all interfaces every second.
    */
-  static countTrafficLoop(): void {
+  countTrafficLoop(): void {
     setInterval(() => {
       try {
         let rxb = 0, txb = 0;
         let rxs = 0, txs = 0;
-        for (const iface of Transport.interfaces) {
+        for (const iface of this.interfaces) {
           if (!iface.parentInterface || iface.parentInterface === undefined) {
             // Process interface stats
           }
         }
-        Transport.trafficRxb += rxb;
-        Transport.trafficTxb += txb;
-        Transport.speedRx = rxs;
-        Transport.speedTx = txs;
+        this.trafficRxb += rxb;
+        this.trafficTxb += txb;
+        this.speedRx = rxs;
+        this.speedTx = txs;
       } catch (e) {
         console.error(`An error occurred while counting interface traffic: ${(e as Error).message}`);
       }
@@ -368,9 +403,9 @@ export class Transport {
    * 
    * The job loop executes maintenance tasks at regular intervals defined by JOB_INTERVAL.
    */
-  static jobloop(): void {
+  jobloop(): void {
     setInterval(() => {
-      Transport.jobs();
+      this.jobs();
     }, Transport.JOB_INTERVAL * 1000);
   }
 
@@ -384,62 +419,62 @@ export class Transport {
    * - Culling expired entries from path, reverse, link, and tunnel tables
    * - Cleaning packet caches
    */
-  static jobs(): void {
+  jobs(): void {
     const now = Date.now() / 1000;
-    Transport.jobsRunning = true;
+    this.jobsRunning = true;
 
     try {
-      if (!Transport.jobsLocked) {
+      if (!this.jobsLocked) {
         // Check and process active/pending links at regular intervals
-        if (now > Transport.linksLastChecked + Transport.LINKS_CHECK_INTERVAL) {
+        if (now > this.linksLastChecked + Transport.LINKS_CHECK_INTERVAL) {
           // Remove closed links from pending list
           // Links move from pending to active when establishment completes
-          for (let i = Transport.pendingLinks.length - 1; i >= 0; i--) {
-            const link = Transport.pendingLinks[i];
+          for (let i = this.pendingLinks.length - 1; i >= 0; i--) {
+            const link = this.pendingLinks[i];
             if (link.status === LinkState.CLOSED) {
-              Transport.pendingLinks.splice(i, 1);
+              this.pendingLinks.splice(i, 1);
             }
           }
 
           // Remove closed links from active list
-          for (let i = Transport.activeLinks.length - 1; i >= 0; i--) {
-            const link = Transport.activeLinks[i];
+          for (let i = this.activeLinks.length - 1; i >= 0; i--) {
+            const link = this.activeLinks[i];
             if (link.status === LinkState.CLOSED) {
-              Transport.activeLinks.splice(i, 1);
+              this.activeLinks.splice(i, 1);
             }
           }
 
-          Transport.linksLastChecked = now;
+          this.linksLastChecked = now;
         }
 
         // Process receipts list - remove failed/completed and enforce max size
-        if (now > Transport.receiptsLastChecked + Transport.RECEIPTS_CHECK_INTERVAL) {
+        if (now > this.receiptsLastChecked + Transport.RECEIPTS_CHECK_INTERVAL) {
           // Cull oldest receipts if we exceed maximum
           // Culled receipts are marked as FAILED
-          while (Transport.receipts.length > Transport.MAX_RECEIPTS) {
-            const culledReceipt = Transport.receipts.shift();
+          while (this.receipts.length > Transport.MAX_RECEIPTS) {
+            const culledReceipt = this.receipts.shift();
             if (culledReceipt) {
               culledReceipt.status = PacketReceiptStatus.FAILED; // PacketReceiptStatus.FAILED
             }
           }
 
           // Remove receipts that are no longer pending
-          for (let i = Transport.receipts.length - 1; i >= 0; i--) {
-            const receipt = Transport.receipts[i];
+          for (let i = this.receipts.length - 1; i >= 0; i--) {
+            const receipt = this.receipts[i];
             // Check timeout and remove if expired
             if (receipt.status !== PacketReceiptStatus.SENT) {
-              Transport.receipts.splice(i, 1);
+              this.receipts.splice(i, 1);
             }
           }
 
-          Transport.receiptsLastChecked = now;
+          this.receiptsLastChecked = now;
         }
 
         // Process announces needing retransmission
-        if (now > Transport.announcesLastChecked + Transport.ANNOUNCES_CHECK_INTERVAL) {
+        if (now > this.announcesLastChecked + Transport.ANNOUNCES_CHECK_INTERVAL) {
           const completedAnnounces: Buffer[] = [];
 
-          for (const [destHash, announceEntry] of Transport.announceTable) {
+          for (const [destHash, announceEntry] of this.announceTable) {
             const retries = announceEntry[2]; // IDX_AT_RETRIES
             // Remove announces that have exceeded max retries
             if (retries > Transport.PATHFINDER_R) {
@@ -458,52 +493,52 @@ export class Transport {
 
           // Clean up completed announces from table
           for (const destHash of completedAnnounces) {
-            Transport.announceTable.delete(destHash);
+            this.announceTable.delete(destHash);
           }
 
-          Transport.announcesLastChecked = now;
+          this.announcesLastChecked = now;
         }
 
         // Cull packet hashlist if too large - use double buffering
         // Current hashlist becomes previous, new one starts fresh
-        if (Transport.packetHashlist.size > Transport.HASHLIST_MAXSIZE / 2) {
-          Transport.packetHashlistPrev = Transport.packetHashlist;
-          Transport.packetHashlist = new Set(); // Start fresh hashlist
+        if (this.packetHashlist.size > Transport.HASHLIST_MAXSIZE / 2) {
+          this.packetHashlistPrev = this.packetHashlist;
+          this.packetHashlist = new Set(); // Start fresh hashlist
         }
 
         // Cull path request tags list to prevent unbounded memory growth
         // Keep only the most recent MAX_PR_TAGS entries
-        if (Transport.discoveryPrTags.length > Transport.MAX_PR_TAGS) {
-          Transport.discoveryPrTags = Transport.discoveryPrTags.slice(-Transport.MAX_PR_TAGS);
+        if (this.discoveryPrTags.length > Transport.MAX_PR_TAGS) {
+          this.discoveryPrTags = this.discoveryPrTags.slice(-Transport.MAX_PR_TAGS);
         }
 
         // Table culling - remove expired and invalid entries
-        if (now > Transport.tablesLastCulled + Transport.TABLES_CULL_INTERVAL) {
+        if (now > this.tablesLastCulled + Transport.TABLES_CULL_INTERVAL) {
           // Remove path states for destinations no longer in path table
           const stalePathStates: Buffer[] = [];
-          for (const destHash of Transport.pathStates.keys()) {
-            if (!Transport.pathTable.has(destHash)) {
+          for (const destHash of this.pathStates.keys()) {
+            if (!this.pathTable.has(destHash)) {
               stalePathStates.push(destHash);
             }
           }
 
           // Find reverse paths that have expired or reference invalid interfaces
           const staleReversePaths: Buffer[] = [];
-          for (const hash of Transport.reverseTable.keys()) {
-            const entry = Transport.reverseTable.get(hash);
+          for (const hash of this.reverseTable.keys()) {
+            const entry = this.reverseTable.get(hash);
             // Reverse path timeout check
             if (now > entry[2] + Transport.REVERSE_TIMEOUT) {
               staleReversePaths.push(hash);
             // Interface validity check - both forward and return interfaces must still exist
-            } else if (!Transport.interfaces.includes(entry[0]) || !Transport.interfaces.includes(entry[1])) {
+            } else if (!this.interfaces.includes(entry[0]) || !this.interfaces.includes(entry[1])) {
               staleReversePaths.push(hash);
             }
           }
 
           // Find expired or invalid paths in path table
           const stalePaths: Buffer[] = [];
-          for (const destHash of Transport.pathTable.keys()) {
-            const pathEntry = Transport.pathTable.get(destHash);
+          for (const destHash of this.pathTable.keys()) {
+            const pathEntry = this.pathTable.get(destHash);
             const iface = pathEntry[IDX_PT_RVCD_IF];
             
             // Calculate expiry time based on interface mode
@@ -520,39 +555,39 @@ export class Transport {
             // Mark for removal if expired or interface is gone
             if (now > expireTime) {
               stalePaths.push(destHash);
-            } else if (!Transport.interfaces.includes(iface)) {
+            } else if (!this.interfaces.includes(iface)) {
               stalePaths.push(destHash);
             }
           }
 
           // Find expired tunnels
           const staleTunnels: Buffer[] = [];
-          for (const tunnelId of Transport.tunnels.keys()) {
-            const tunnel = Transport.tunnels.get(tunnelId);
+          for (const tunnelId of this.tunnels.keys()) {
+            const tunnel = this.tunnels.get(tunnelId);
             if (now > tunnel[3]) { // IDX_TT_EXPIRES
               staleTunnels.push(tunnelId);
             }
           }
 
           // Remove all stale entries from tables
-          for (const hash of staleReversePaths) Transport.reverseTable.delete(hash);
-          for (const hash of stalePaths) Transport.pathTable.delete(hash);
-          for (const hash of staleTunnels) Transport.tunnels.delete(hash);
-          for (const hash of stalePathStates) Transport.pathStates.delete(hash);
+          for (const hash of staleReversePaths) this.reverseTable.delete(hash);
+          for (const hash of stalePaths) this.pathTable.delete(hash);
+          for (const hash of staleTunnels) this.tunnels.delete(hash);
+          for (const hash of stalePathStates) this.pathStates.delete(hash);
 
-          Transport.tablesLastCulled = now;
+          this.tablesLastCulled = now;
         }
 
         // Clean packet caches
-        if (now > Transport.cacheLastCleaned + Transport.CACHE_CLEAN_INTERVAL) {
-          Transport.cleanCache();
+        if (now > this.cacheLastCleaned + Transport.CACHE_CLEAN_INTERVAL) {
+          this.cleanCache();
         }
       }
     } catch (e) {
       console.error(`Transport jobs error: ${(e as Error).message}`);
     }
 
-    Transport.jobsRunning = false;
+    this.jobsRunning = false;
   }
 
   /**
@@ -561,7 +596,7 @@ export class Transport {
    * @param iface - The interface to transmit on
    * @param raw - The raw packet data to transmit
    */
-  static transmit(iface: any, raw: Buffer): void {
+  transmit(iface: any, raw: Buffer): void {
     try {
       iface.processOutgoing(raw);
     } catch (e) {
@@ -579,13 +614,13 @@ export class Transport {
    * @param packet - The packet to transmit
    * @returns True if the packet was sent, false otherwise
    */
-  static async outbound(packet: any): Promise<boolean> {
-    while (Transport.jobsRunning) {
+  async outbound(packet: any): Promise<boolean> {
+    while (this.jobsRunning) {
       // Sleep for 0.5ms using setTimeout
       await new Promise(resolve => setTimeout(resolve, 1));
     }
 
-    Transport.jobsLocked = true;
+    this.jobsLocked = true;
 
     let sent = false;
     const outboundTime = Date.now() / 1000;
@@ -622,9 +657,9 @@ export class Transport {
     if (packet.packetType !== PacketType.ANNOUNCE &&
         packet.destination.type !== DestinationType.PLAIN &&
         packet.destination.type !== DestinationType.GROUP &&
-        Transport.pathTable.has(packet.destinationHash)) {
+        this.pathTable.has(packet.destinationHash)) {
       
-      const pathEntry = Transport.pathTable.get(packet.destinationHash);
+      const pathEntry = this.pathTable.get(packet.destinationHash);
       const outboundInterface = pathEntry[IDX_PT_RVCD_IF];
 
       // If there's more than one hop to the destination, and we know
@@ -643,7 +678,7 @@ export class Transport {
           newRaw = Buffer.concat([newRaw, pathEntry[IDX_PT_NEXT_HOP]]); // Insert next hop address (10 bytes)
           newRaw = Buffer.concat([newRaw, packet.raw.subarray(2)]); // Copy rest of packet (destination + data)
           packetSent(packet);
-          Transport.transmit(outboundInterface, newRaw);
+          this.transmit(outboundInterface, newRaw);
           pathEntry[IDX_PT_TIMESTAMP] = Date.now() / 1000; // Update path timestamp
           sent = true;
         }
@@ -652,7 +687,7 @@ export class Transport {
       // Reticulum instance, and the destination is one hop away, we
       // also add transport headers to inject the packet into transport
       // via the shared instance.
-      else if (pathEntry[IDX_PT_HOPS] === 1 && Transport.owner.isConnectedToSharedInstance) {
+      else if (pathEntry[IDX_PT_HOPS] === 1 && this.owner.isConnectedToSharedInstance) {
         if (packet.headerType === PacketHeader.HEADER_1) {
           // Insert packet into transport
           const newFlags = (0x01 << 6) | (TransportType.TRANSPORT << 4) | (packet.flags & 0b00001111);
@@ -662,7 +697,7 @@ export class Transport {
           newRaw = Buffer.concat([newRaw, pathEntry[IDX_PT_NEXT_HOP]]);
           newRaw = Buffer.concat([newRaw, packet.raw.subarray(2)]);
           packetSent(packet);
-          Transport.transmit(outboundInterface, newRaw);
+          this.transmit(outboundInterface, newRaw);
           pathEntry[IDX_PT_TIMESTAMP] = Date.now() / 1000;
           sent = true;
         }
@@ -672,7 +707,7 @@ export class Transport {
       // simply transmit the packet directly on that one.
       else {
         packetSent(packet);
-        Transport.transmit(outboundInterface, packet.raw);
+        this.transmit(outboundInterface, packet.raw);
         sent = true;
       }
     }
@@ -683,7 +718,7 @@ export class Transport {
     else {
       let storedHash = false;
       // Iterate through all interfaces to determine which should transmit
-      for (const iface of Transport.interfaces) {
+      for (const iface of this.interfaces) {
         if (iface.OUT) { // Only use outbound-capable interfaces
           let shouldTransmit = true;
 
@@ -714,13 +749,13 @@ export class Transport {
               }
               // ROAMING mode: Only forward announces from non-roaming sources
               else if (iface.mode === IFMode.ROAMING) {
-                const localDestination = Transport.destinations.find(d => 
+                const localDestination = this.destinations.find(d => 
                   d.hash.equals(packet.destinationHash));
                 if (localDestination !== undefined) {
                   // Allow local destination announces to propagate
                 } else {
                   // Check where the announce came from
-                  const fromInterface = Transport.nextHopInterface(packet.destinationHash);
+                  const fromInterface = this.nextHopInterface(packet.destinationHash);
                   if (fromInterface === undefined || !fromInterface.mode) {
                     shouldTransmit = false; // Unknown source, block
                   } else {
@@ -733,12 +768,12 @@ export class Transport {
               }
               // BOUNDARY mode: Only forward announces from non-roaming sources
               else if (iface.mode === IFMode.BOUNDARY) {
-                const localDestination = Transport.destinations.find(d => 
+                const localDestination = this.destinations.find(d => 
                   d.hash.equals(packet.destinationHash));
                 if (localDestination !== undefined) {
                   // Allow local destination announces
                 } else {
-                  const fromInterface = Transport.nextHopInterface(packet.destinationHash);
+                  const fromInterface = this.nextHopInterface(packet.destinationHash);
                   if (fromInterface === undefined || !fromInterface.mode) {
                     shouldTransmit = false; // Unknown source, block
                   } else {
@@ -786,7 +821,7 @@ export class Transport {
                         }
                       }
 
-                      const emissionTimestamp = Transport.announceEmitted(packet);
+                      const emissionTimestamp = this.announceEmitted(packet);
                       if (alreadyQueued && existingEntry) {
                         shouldQueue = false;
                         if (emissionTimestamp > existingEntry.emitted) {
@@ -802,7 +837,7 @@ export class Transport {
                           destination: packet.destinationHash,
                           time: outboundTime,
                           hops: packet.hops,
-                          emitted: Transport.announceEmitted(packet),
+                          emitted: this.announceEmitted(packet),
                           raw: packet.raw
                         };
 
@@ -827,11 +862,11 @@ export class Transport {
 
           if (shouldTransmit) {
             if (!storedHash) {
-              Transport.addPacketHash(packet.packetHash);
+              this.addPacketHash(packet.packetHash);
               storedHash = true;
             }
 
-            Transport.transmit(iface, packet.raw);
+            this.transmit(iface, packet.raw);
             if (packet.packetType === PacketType.ANNOUNCE) {
               if (iface.sentAnnounce) {
                 iface.sentAnnounce();
@@ -844,7 +879,7 @@ export class Transport {
       }
     }
 
-    Transport.jobsLocked = false;
+    this.jobsLocked = false;
     return sent;
   }
 
@@ -856,7 +891,7 @@ export class Transport {
    * @param packet - The announce packet
    * @returns The emission timestamp in seconds since epoch, or 0 if extraction fails
    */
-  static announceEmitted(packet: any): number {
+  announceEmitted(packet: any): number {
     // Extract emission timestamp from announce packet
     // The random blob is located after the identity key and name hash
     // Position: KEYSIZE_BYTES + NAME_HASH_BYTES : KEYSIZE_BYTES + NAME_HASH_BYTES + 10
@@ -883,9 +918,9 @@ export class Transport {
    * @param destinationHash - The destination hash to look up
    * @returns The interface for the next hop, or undefined if no path exists
    */
-  static nextHopInterface(destinationHash: Buffer): Interface | undefined  {
-    if (Transport.pathTable.has(destinationHash)) {
-      const pathEntry = Transport.pathTable.get(destinationHash);
+  nextHopInterface(destinationHash: Buffer): Interface | undefined  {
+    if (this.pathTable.has(destinationHash)) {
+      const pathEntry = this.pathTable.get(destinationHash);
       return pathEntry[IDX_PT_RVCD_IF];
     }
     return undefined;
@@ -898,9 +933,9 @@ export class Transport {
    * 
    * @param packetHash - The packet hash to add
    */
-  static addPacketHash(packetHash: any): void {
-    if (!Transport.owner.is_connected_to_shared_instance) {
-      Transport.packetHashlist.add(packetHash);
+  addPacketHash(packetHash: any): void {
+    if (!this.owner.is_connected_to_shared_instance) {
+      this.packetHashlist.add(packetHash);
     }
   }
 
@@ -913,22 +948,22 @@ export class Transport {
    * @param packet - The packet to filter
    * @returns True if the packet should be processed, false if it should be dropped
    */
-  static packetFilter(packet: any): boolean {
+  packetFilter(packet: any): boolean {
     // Shared instance handles filtering, so pass all packets through
-    if (Transport.owner.isConnectedToSharedInstance) return true;
+    if (this.owner.isConnectedToSharedInstance) return true;
 
     // Filter packets addressed to other transport instances
     // Non-announce packets with transport IDs must match our identity
     if (packet.transportId !== undefined && packet.packetType !== 0x01) { // ANNOUNCE
-      if (!packet.transportId.equals(Transport.identity.hash)) {
+      if (!packet.transportId.equals(this.identity.hash)) {
         return false; // Packet is for a different transport instance
       }
     }
 
     // Check for duplicate packets using double-buffered hashlist
     // Packets not in current or previous hashlist are new
-    if (!Transport.packetHashlist.has(packet.packetHash) &&
-        !Transport.packetHashlistPrev.has(packet.packetHash)) {
+    if (!this.packetHashlist.has(packet.packetHash) &&
+        !this.packetHashlistPrev.has(packet.packetHash)) {
       return true; // New packet, allow processing
     } else {
       // Special case: Allow duplicate SINGLE-type announces
@@ -957,18 +992,18 @@ export class Transport {
    * @param raw - The raw packet data
    * @param iface - The interface the packet was received on
    */
-  static inbound(raw: Buffer, iface?: any): void {
-    if (Transport.identity === undefined) {
+  inbound(raw: Buffer, iface?: any): void {
+    if (this.identity === undefined) {
       return;
     }
 
     // Add to queue
-    Transport.inboundQueue.push({raw, iface});
+    this.inboundQueue.push({raw, iface});
     
     // Start processing if not already running
-    if (!Transport.processingInbound) {
+    if (!this.processingInbound) {
       // Use setImmediate to avoid deep call stacks
-      setImmediate(() => Transport.processInboundQueue());
+      setImmediate(() => this.processInboundQueue());
     }
   }
 
@@ -984,22 +1019,22 @@ export class Transport {
    * 
    * @private
    */
-  private static processInboundQueue(): void {
-    if (Transport.processingInbound) return;
+  private processInboundQueue(): void {
+    if (this.processingInbound) return;
     
-    Transport.processingInbound = true;
+    this.processingInbound = true;
     
-    while (Transport.inboundQueue.length > 0) {
-      const {raw, iface} = Transport.inboundQueue.shift()!;
+    while (this.inboundQueue.length > 0) {
+      const {raw, iface} = this.inboundQueue.shift()!;
       
       try {
-        Transport.processInboundPacket(raw, iface);
+        this.processInboundPacket(raw, iface);
       } catch (e) {
         console.error(`Inbound packet error: ${(e as Error).message}`);
       }
     }
     
-    Transport.processingInbound = false;
+    this.processingInbound = false;
   }
 
   /**
@@ -1016,27 +1051,27 @@ export class Transport {
    * @param raw - The raw packet data
    * @param iface - The interface the packet was received on
    */
-  private static processInboundPacket(raw: Buffer, iface?: any): void {
+  private processInboundPacket(raw: Buffer, iface?: any): void {
     // Wait for jobs to finish
     let attempts = 0;
-    while (Transport.jobsRunning && attempts < 100) {
+    while (this.jobsRunning && attempts < 100) {
       attempts++;
     }
 
-    Transport.jobsLocked = true;
+    this.jobsLocked = true;
 
     try {
       const packet = new Packet(undefined, raw);
       packet.receivingInterface = iface;
       packet.hops += 1;
 
-      if (!Transport.packetFilter(packet)) {
-        Transport.jobsLocked = false;
+      if (!this.packetFilter(packet)) {
+        this.jobsLocked = false;
         return;
       }
 
       // Add to packet hashlist for duplicate detection
-      Transport.addPacketHash(packet.packetHash);
+      this.addPacketHash(packet.packetHash);
 
       // Route packet based on type
       // 0x01 = ANNOUNCE, 0x02 = DATA, 0x03 = PROOF, etc.
@@ -1052,7 +1087,7 @@ export class Transport {
       console.error(`Inbound packet error: ${(e as Error).message}`);
     }
 
-    Transport.jobsLocked = false;
+    this.jobsLocked = false;
   }
 
   /**
@@ -1063,12 +1098,12 @@ export class Transport {
    * 
    * @param iface - The interface to synthesize the tunnel on
    */
-  static synthesizeTunnel(iface: any): void {
+  synthesizeTunnel(iface: any): void {
     try {
       // Get interface-specific hash for tunnel identification
       const interfaceHash = iface.getHash ? iface.getHash() : Buffer.alloc(32);
       // Get our transport identity's public key for signature verification
-      const publicKey = Transport.identity.getPublicKey ? Transport.identity.getPublicKey() : Buffer.alloc(32);
+      const publicKey = this.identity.getPublicKey ? this.identity.getPublicKey() : Buffer.alloc(32);
       
       // Generate random hash for tunnel ID uniqueness
       // This prevents tunnel ID collisions across the network
@@ -1085,8 +1120,8 @@ export class Transport {
       
       // Sign the data with transport identity
       let signature: Buffer;
-      if (Transport.identity.sign) {
-        signature = Transport.identity.sign(signedData);
+      if (this.identity.sign) {
+        signature = this.identity.sign(signedData);
       } else {
         signature = Buffer.alloc(64); // Placeholder
       }
@@ -1133,7 +1168,7 @@ export class Transport {
    * @param data - The tunnel synthesis packet data
    * @param packet - The packet object
    */
-  static tunnelSynthesizeHandler(data: Buffer, packet: any): void {
+  tunnelSynthesizeHandler(data: Buffer, packet: any): void {
     try {
       // Expected data structure:
       // [32 bytes: public_key] [32 bytes: interface_hash] [16 bytes: random_hash] [64 bytes: signature]
@@ -1180,7 +1215,7 @@ export class Transport {
         remoteTransportIdentity.loadPublicKey(publicKey);
         
         if (remoteTransportIdentity.validate(signature, signedData)) {
-          Transport.handleTunnel(tunnelId, packet.receivingInterface);
+          this.handleTunnel(tunnelId, packet.receivingInterface);
         } else {
           console.log("Invalid tunnel synthesize signature");
         }
@@ -1200,9 +1235,9 @@ export class Transport {
    * 
    * @param tunnelId - The tunnel ID
    */
-  static voidTunnelInterface(tunnelId: any): void {
-    if (Transport.tunnels.has(tunnelId)) {
-      const tunnel = Transport.tunnels.get(tunnelId);
+  voidTunnelInterface(tunnelId: any): void {
+    if (this.tunnels.has(tunnelId)) {
+      const tunnel = this.tunnels.get(tunnelId);
       console.log(`Voiding tunnel interface ${tunnel[IDX_TT_IF]}`);
       tunnel[IDX_TT_IF] = undefined;
     }
@@ -1217,22 +1252,22 @@ export class Transport {
    * @param tunnelId - The tunnel identifier
    * @param iface - The interface the tunnel is on
    */
-  static handleTunnel(tunnelId: Buffer, iface: any): void {
+  handleTunnel(tunnelId: Buffer, iface: any): void {
     const expires = Date.now() / 1000 + Transport.DESTINATION_TIMEOUT;
     
-    if (!Transport.tunnels.has(tunnelId)) {
+    if (!this.tunnels.has(tunnelId)) {
       // New tunnel endpoint
       console.log(`Tunnel endpoint ${tunnelId.toString('hex').substring(0, 16)}... established.`);
       
       const paths = new Map();
       const tunnelEntry = [tunnelId, iface, paths, expires];
       iface.tunnel_id = tunnelId;
-      Transport.tunnels.set(tunnelId, tunnelEntry);
+      this.tunnels.set(tunnelId, tunnelEntry);
     } else {
       // Existing tunnel reappeared - restore paths
       console.log(`Tunnel endpoint ${tunnelId.toString('hex').substring(0, 16)}... reappeared. Restoring paths...`);
       
-      const tunnelEntry = Transport.tunnels.get(tunnelId);
+      const tunnelEntry = this.tunnels.get(tunnelId);
       tunnelEntry[IDX_TT_IF] = iface;
       tunnelEntry[IDX_TT_EXPIRES] = expires;
       iface.tunnel_id = tunnelId;
@@ -1262,8 +1297,8 @@ export class Transport {
         
         let shouldAdd = false;
         
-        if (Transport.pathTable.has(destinationHash)) {
-          const oldEntry = Transport.pathTable.get(destinationHash);
+        if (this.pathTable.has(destinationHash)) {
+          const oldEntry = this.pathTable.get(destinationHash);
           const oldHops = oldEntry[IDX_PT_HOPS];
           const oldExpires = oldEntry[IDX_PT_EXPIRES];
           
@@ -1281,7 +1316,7 @@ export class Transport {
         }
         
         if (shouldAdd) {
-          Transport.pathTable.set(destinationHash, newEntry);
+          this.pathTable.set(destinationHash, newEntry);
           console.log(`Restored path to ${destinationHash.toString('hex').substring(0, 16)}... is now ${announceHops} hops away via ${receivedFrom.toString('hex').substring(0, 16)}... on ${iface}`);
         } else {
           deprecatedPaths.push(destinationHash);
@@ -1304,9 +1339,9 @@ export class Transport {
    * 
    * @param destination - The destination to register
    */
-  static registerDestination(destination: any): void {
-    if (!Transport.destinations.includes(destination)) {
-      Transport.destinations.push(destination);
+  registerDestination(destination: any): void {
+    if (!this.destinations.includes(destination)) {
+      this.destinations.push(destination);
     }
   }
 
@@ -1315,9 +1350,9 @@ export class Transport {
    * 
    * @param destination - The destination to deregister
    */
-  static deregisterDestination(destination: any): void {
-    if (Transport.destinations.includes(destination)) {
-      Transport.destinations = Transport.destinations.filter(d => d !== destination);
+  deregisterDestination(destination: any): void {
+    if (this.destinations.includes(destination)) {
+      this.destinations = this.destinations.filter(d => d !== destination);
     }
   }
 
@@ -1328,14 +1363,14 @@ export class Transport {
    * 
    * @param link - The link to register
    */
-  static registerLink(link: any): void {
+  registerLink(link: any): void {
     if (link.initiator) {
-      if (!Transport.pendingLinks.includes(link)) {
-        Transport.pendingLinks.push(link);
+      if (!this.pendingLinks.includes(link)) {
+        this.pendingLinks.push(link);
       }
     } else {
-      if (!Transport.activeLinks.includes(link)) {
-        Transport.activeLinks.push(link);
+      if (!this.activeLinks.includes(link)) {
+        this.activeLinks.push(link);
       }
     }
   }
@@ -1347,11 +1382,11 @@ export class Transport {
    * 
    * @param link - The link to activate
    */
-  static activateLink(link: any): void {
-    if (Transport.pendingLinks.includes(link)) {
-      Transport.pendingLinks = Transport.pendingLinks.filter(l => l !== link);
-      if (!Transport.activeLinks.includes(link)) {
-        Transport.activeLinks.push(link);
+  activateLink(link: any): void {
+    if (this.pendingLinks.includes(link)) {
+      this.pendingLinks = this.pendingLinks.filter(l => l !== link);
+      if (!this.activeLinks.includes(link)) {
+        this.activeLinks.push(link);
       }
     }
   }
@@ -1363,10 +1398,10 @@ export class Transport {
    * 
    * @param handler - The announce handler with received_announce callback
    */
-  static registerAnnounceHandler(handler: any): void {
+  registerAnnounceHandler(handler: any): void {
     if (handler.received_announce && typeof handler.received_announce === 'function') {
       if (handler.aspect_filter) {
-        Transport.announceHandlers.push(handler);
+        this.announceHandlers.push(handler);
       }
     }
   }
@@ -1376,8 +1411,8 @@ export class Transport {
    * 
    * @param handler - The announce handler to remove
    */
-  static deregisterAnnounceHandler(handler: any): void {
-    Transport.announceHandlers = Transport.announceHandlers.filter(h => h !== handler);
+  deregisterAnnounceHandler(handler: any): void {
+    this.announceHandlers = this.announceHandlers.filter(h => h !== handler);
   }
 
   /**
@@ -1386,8 +1421,8 @@ export class Transport {
    * @param interfaceHash - The interface hash to search for
    * @returns The matching interface, or null if not found
    */
-  static findInterfaceFromHash(interfaceHash: any): any {
-    for (const iface of Transport.interfaces) {
+  findInterfaceFromHash(interfaceHash: any): any {
+    for (const iface of this.interfaces) {
       if (iface.getHash() === interfaceHash) {
         return iface;
       }
@@ -1401,7 +1436,7 @@ export class Transport {
    * @param _packet - The packet to check
    * @returns Currently always returns false (caching disabled)
    */
-  static shouldCache(_packet: any): boolean {
+  shouldCache(_packet: any): boolean {
     return false;
   }
 
@@ -1411,10 +1446,10 @@ export class Transport {
    * Removes old cached announce packets that are no longer referenced
    * by active paths.
    */
-  static cleanCache(): void {
-    if (!Transport.owner.is_connected_to_shared_instance) {
-      Transport.cleanAnnounceCache();
-      Transport.cacheLastCleaned = Date.now() / 1000;
+  cleanCache(): void {
+    if (!this.owner.is_connected_to_shared_instance) {
+      this.cleanAnnounceCache();
+      this.cacheLastCleaned = Date.now() / 1000;
     }
   }
 
@@ -1424,12 +1459,12 @@ export class Transport {
    * Checks both path table and tunnel paths to determine which cached
    * announce packets are still needed.
    */
-  static cleanAnnounceCache(): void {
+  cleanAnnounceCache(): void {
     // Get list of active announce packet hashes that are still referenced
     const activePaths: Set<string> = new Set();
     
     // Check path table for referenced announce packets
-    for (const pathEntry of Transport.pathTable.values()) {
+    for (const pathEntry of this.pathTable.values()) {
       const packetHash = pathEntry[IDX_PT_PACKET];
       if (packetHash) {
         activePaths.add(packetHash.toString('hex'));
@@ -1437,7 +1472,7 @@ export class Transport {
     }
 
     // Also check tunnel paths - tunnels maintain their own path tables
-    for (const tunnel of Transport.tunnels.values()) {
+    for (const tunnel of this.tunnels.values()) {
       const paths = tunnel[2]; // IDX_TT_PATHS
       if (paths) {
         for (const pathEntry of (paths as Map<any, any>).values()) {
@@ -1463,11 +1498,11 @@ export class Transport {
    * @param forceCache - If true, cache even if shouldCache returns false
    * @param packetType - Optional packet type ("announce" for special handling)
    */
-  static cache(packet: any, forceCache = false, packetType?: string): void {
-    if (!forceCache && !Transport.shouldCache(packet)) return;
+  cache(packet: any, forceCache = false, packetType?: string): void {
+    if (!forceCache && !this.shouldCache(packet)) return;
 
     try {
-      const cachePath = Transport.owner.cachepath;
+      const cachePath = this.owner.cachepath;
       // Announce packets go in a special subdirectory for organization
       const dir = packetType === "announce" ? path.join(cachePath, "announces") : cachePath;
       
@@ -1493,9 +1528,9 @@ export class Transport {
    * @param packetType - Optional packet type ("announce" for special handling)
    * @returns The cached packet, or null if not found
    */
-  static getCachedPacket(packetHash: any, packetType?: string): any {
+  getCachedPacket(packetHash: any, packetType?: string): any {
     try {
-      const cachePath = Transport.owner.cachepath;
+      const cachePath = this.owner.cachepath;
       const dir = packetType === "announce" ? path.join(cachePath, "announces") : cachePath;
       const filePath = path.join(dir, packetHash.toString("hex"));
 
@@ -1510,7 +1545,7 @@ export class Transport {
 
           // Restore interface reference by matching interface string representation
           if (interfaceRef) {
-            for (const iface of Transport.interfaces) {
+            for (const iface of this.interfaces) {
               if (iface.toString() === interfaceRef) {
                 packet.receivingInterface = iface;
                 break;
@@ -1537,20 +1572,20 @@ export class Transport {
    * @param packet - The cache request packet
    * @returns True if the packet was found and replayed, false otherwise
    */
-  static cacheRequestPacket(packet: any): boolean {
+  cacheRequestPacket(packet: any): boolean {
     // Cache request packet data should be exactly a packet hash (HASHLENGTH/8 bytes)
     const HASHLENGTH = 256; // bits
     const hashLength = HASHLENGTH / 8; // 32 bytes
     
     if (packet.data && packet.data.length === hashLength) {
       const requestedPacketHash = packet.data; // Extract requested hash from packet payload
-      const cachedPacket = Transport.getCachedPacket(requestedPacketHash);
+      const cachedPacket = this.getCachedPacket(requestedPacketHash);
       
       if (cachedPacket !== undefined) {
         // If the packet was retrieved from the local cache,
         // replay it to the Transport instance so it can be
         // directed towards its original destination
-        Transport.inbound(cachedPacket.raw, cachedPacket.receivingInterface);
+        this.inbound(cachedPacket.raw, cachedPacket.receivingInterface);
         return true;
       }
     }
@@ -1565,13 +1600,13 @@ export class Transport {
    * @param packetHash - The hash of the packet to request
    * @param destination - The destination to send the network request to
    */
-  static cacheRequest(packetHash: any, destination: any): void {
-    const cachedPacket = Transport.getCachedPacket(packetHash);
+  cacheRequest(packetHash: any, destination: any): void {
+    const cachedPacket = this.getCachedPacket(packetHash);
     
     if (cachedPacket) {
       // The packet was found in the local cache,
       // replay it to the Transport instance
-      Transport.inbound(cachedPacket.raw, cachedPacket.receivingInterface);
+      this.inbound(cachedPacket.raw, cachedPacket.receivingInterface);
     } else {
       // The packet is not in the local cache,
       // query the network by sending a cache request packet
@@ -1596,8 +1631,8 @@ export class Transport {
    * @param destinationHash - The destination hash to check
    * @returns True if a path exists, false otherwise
    */
-  static hasPath(destinationHash: any): boolean {
-    return Transport.pathTable.has(destinationHash);
+  hasPath(destinationHash: any): boolean {
+    return this.pathTable.has(destinationHash);
   }
 
   /**
@@ -1606,9 +1641,9 @@ export class Transport {
    * @param destinationHash - The destination hash
    * @returns The number of hops, or PATHFINDER_M if unknown
    */
-  static hopsTo(destinationHash: any): number {
-    if (Transport.pathTable.has(destinationHash)) {
-      const pathEntry = Transport.pathTable.get(destinationHash);
+  hopsTo(destinationHash: any): number {
+    if (this.pathTable.has(destinationHash)) {
+      const pathEntry = this.pathTable.get(destinationHash);
       return pathEntry[IDX_PT_HOPS];
     }
     return Transport.PATHFINDER_M;
@@ -1620,9 +1655,9 @@ export class Transport {
    * @param destinationHash - The destination hash
    * @returns The next hop transport ID, or null if no path exists
    */
-  static nextHop(destinationHash: any): any {
-    if (Transport.pathTable.has(destinationHash)) {
-      const pathEntry = Transport.pathTable.get(destinationHash);
+  nextHop(destinationHash: any): any {
+    if (this.pathTable.has(destinationHash)) {
+      const pathEntry = this.pathTable.get(destinationHash);
       return pathEntry[IDX_PT_NEXT_HOP];
     }
     return undefined;
@@ -1634,8 +1669,8 @@ export class Transport {
    * @param destinationHash - The destination hash
    * @returns The interface bitrate, or undefined if unknown
    */
-  static nextHopInterfaceBitrate(destinationHash: any): number | undefined {
-    const nextHopIface = Transport.nextHopInterface(destinationHash);
+  nextHopInterfaceBitrate(destinationHash: any): number | undefined {
+    const nextHopIface = this.nextHopInterface(destinationHash);
     return nextHopIface?.bitrate ?? undefined;
   }
 
@@ -1645,8 +1680,8 @@ export class Transport {
    * @param destinationHash - The destination hash
    * @returns The hardware MTU, or undefined if unavailable
    */
-  static nextHopInterfaceHwMtu(destinationHash: any): number | undefined {
-    const nextHopIface = Transport.nextHopInterface(destinationHash);
+  nextHopInterfaceHwMtu(destinationHash: any): number | undefined {
+    const nextHopIface = this.nextHopInterface(destinationHash);
     if (nextHopIface) {
       if (nextHopIface.AUTOCONFIGURE_MTU || nextHopIface.FIXED_MTU) {
         return nextHopIface.hwMtu;
@@ -1661,8 +1696,8 @@ export class Transport {
    * @param destinationHash - The destination hash
    * @returns The per-bit latency in seconds, or undefined if unknown
    */
-  static nextHopPerBitLatency(destinationHash: any): number | undefined {
-    const bitrate = Transport.nextHopInterfaceBitrate(destinationHash);
+  nextHopPerBitLatency(destinationHash: any): number | undefined {
+    const bitrate = this.nextHopInterfaceBitrate(destinationHash);
     return bitrate ? 1 / bitrate : undefined;
   }
 
@@ -1672,8 +1707,8 @@ export class Transport {
    * @param destinationHash - The destination hash
    * @returns The per-byte latency in seconds, or undefined if unknown
    */
-  static nextHopPerByteLatency(destinationHash: any): number | undefined {
-    const perBit = Transport.nextHopPerBitLatency(destinationHash);
+  nextHopPerByteLatency(destinationHash: any): number | undefined {
+    const perBit = this.nextHopPerBitLatency(destinationHash);
     return perBit ? perBit * 8 : undefined;
   }
 
@@ -1685,8 +1720,8 @@ export class Transport {
    * @param destinationHash - The destination hash
    * @returns The timeout in seconds
    */
-  static firstHopTimeout(destinationHash: any): number {
-    const latency = Transport.nextHopPerByteLatency(destinationHash);
+  firstHopTimeout(destinationHash: any): number {
+    const latency = this.nextHopPerByteLatency(destinationHash);
     if (latency) {
       return MTU * latency + 1.0;
     }
@@ -1714,11 +1749,11 @@ export class Transport {
    * @param destinationHash - The destination hash
    * @returns True if path was found and expired, false otherwise
    */
-  static expirePath(destinationHash: any): boolean {
-    if (Transport.pathTable.has(destinationHash)) {
-      const pathEntry = Transport.pathTable.get(destinationHash);
+  expirePath(destinationHash: any): boolean {
+    if (this.pathTable.has(destinationHash)) {
+      const pathEntry = this.pathTable.get(destinationHash);
       pathEntry[IDX_PT_TIMESTAMP] = 0;
-      Transport.tablesLastCulled = 0;
+      this.tablesLastCulled = 0;
       return true;
     }
     return false;
@@ -1732,9 +1767,9 @@ export class Transport {
    * @param destinationHash - The destination hash
    * @returns True if path was found and marked, false otherwise
    */
-  static markPathUnresponsive(destinationHash: any): boolean {
-    if (Transport.pathTable.has(destinationHash)) {
-      Transport.pathStates.set(destinationHash, PathState.UNRESPONSIVE);
+  markPathUnresponsive(destinationHash: any): boolean {
+    if (this.pathTable.has(destinationHash)) {
+      this.pathStates.set(destinationHash, PathState.UNRESPONSIVE);
       return true;
     }
     return false;
@@ -1748,9 +1783,9 @@ export class Transport {
    * @param destinationHash - The destination hash
    * @returns True if path was found and marked, false otherwise
    */
-  static markPathResponsive(destinationHash: any): boolean {
-    if (Transport.pathTable.has(destinationHash)) {
-      Transport.pathStates.set(destinationHash, PathState.RESPONSIVE);
+  markPathResponsive(destinationHash: any): boolean {
+    if (this.pathTable.has(destinationHash)) {
+      this.pathStates.set(destinationHash, PathState.RESPONSIVE);
       return true;
     }
     return false;
@@ -1764,9 +1799,9 @@ export class Transport {
    * @param destinationHash - The destination hash
    * @returns True if path was found and marked, false otherwise
    */
-  static markPathUnknownState(destinationHash: any): boolean {
-    if (Transport.pathTable.has(destinationHash)) {
-      Transport.pathStates.set(destinationHash, PathState.UNKNOWN);
+  markPathUnknownState(destinationHash: any): boolean {
+    if (this.pathTable.has(destinationHash)) {
+      this.pathStates.set(destinationHash, PathState.UNKNOWN);
       return true;
     }
     return false;
@@ -1778,9 +1813,9 @@ export class Transport {
    * @param destinationHash - The destination hash
    * @returns True if path is unresponsive, false otherwise
    */
-  static pathIsUnresponsive(destinationHash: any): boolean {
-    if (Transport.pathStates.has(destinationHash)) {
-      return Transport.pathStates.get(destinationHash) === PathState.UNRESPONSIVE;
+  pathIsUnresponsive(destinationHash: any): boolean {
+    if (this.pathStates.has(destinationHash)) {
+      return this.pathStates.get(destinationHash) === PathState.UNRESPONSIVE;
     }
     return false;
   }
@@ -1795,7 +1830,7 @@ export class Transport {
    * @param tag - Optional tag for tracking the request
    * @param _recursive - Whether this is a recursive request (not fully implemented)
    */
-  static requestPath(destinationHash: any, _onInterface?: any, tag?: any, _recursive = false): void {
+  requestPath(destinationHash: any, _onInterface?: any, tag?: any, _recursive = false): void {
     let requestTag = tag;
     if (!requestTag) {
       requestTag = Buffer.alloc(16);
@@ -1804,9 +1839,9 @@ export class Transport {
       }
     }
 
-    if (Transport.owner.transportEnabled) {
-      if (Transport.identity && Transport.identity.hash) {
-        // pathRequestData would be: Buffer.concat([destinationHash, Transport.identity.hash, requestTag]);
+    if (this.owner.transportEnabled) {
+      if (this.identity && this.identity.hash) {
+        // pathRequestData would be: Buffer.concat([destinationHash, this.identity.hash, requestTag]);
       } else {
         // pathRequestData would be: Buffer.concat([destinationHash, requestTag]);
       }
@@ -1814,7 +1849,7 @@ export class Transport {
       // pathRequestData would be: Buffer.concat([destinationHash, requestTag]);
     }
 
-    Transport.pathRequests.set(destinationHash, Date.now() / 1000);
+    this.pathRequests.set(destinationHash, Date.now() / 1000);
   }
 
   /**
@@ -1831,18 +1866,18 @@ export class Transport {
    * @param requestedAt - Request timestamp
    * @returns Status data array or null
    */
-  static remoteStatusHandler(path: any, data: any, requestId: any, linkId: any, remoteIdentity: any, requestedAt: any): any {
+  remoteStatusHandler(path: any, data: any, requestId: any, linkId: any, remoteIdentity: any, requestedAt: any): any {
     if (remoteIdentity !== undefined && remoteIdentity !== undefined) {
       try {
         if (Array.isArray(data) && data.length > 0) {
           const response: any[] = [];
           
           // Get interface statistics
-          if (Transport.owner && Transport.owner.getInterfaceStats) {
-            response.push(Transport.owner.getInterfaceStats());
+          if (this.owner && this.owner.getInterfaceStats) {
+            response.push(this.owner.getInterfaceStats());
           } else {
             // Provide basic interface stats
-            const stats = Transport.interfaces.map(iface => ({
+            const stats = this.interfaces.map(iface => ({
               name: iface.name || iface.toString(),
               rxb: iface.rxb || 0,
               txb: iface.txb || 0,
@@ -1853,12 +1888,12 @@ export class Transport {
           
           // Include link count if requested
           if (data[0] === true) {
-            if (Transport.owner && Transport.owner.getLinkCount) {
-              response.push(Transport.owner.getLinkCount());
+            if (this.owner && this.owner.getLinkCount) {
+              response.push(this.owner.getLinkCount());
             } else {
               response.push({
-                active: Transport.activeLinks.length,
-                pending: Transport.pendingLinks.length
+                active: this.activeLinks.length,
+                pending: this.pendingLinks.length
               });
             }
           }
@@ -1886,7 +1921,7 @@ export class Transport {
    * @param requestedAt - Request timestamp
    * @returns Path/rate data array or undefined
    */
-  static remotePathHandler(path: any, data: any, requestId: any, linkId: any, remoteIdentity: any, requestedAt: any): any {
+  remotePathHandler(path: any, data: any, requestId: any, linkId: any, remoteIdentity: any, requestedAt: any): any {
     if (remoteIdentity !== undefined) {
       try {
         if (Array.isArray(data) && data.length > 0) {
@@ -1905,7 +1940,7 @@ export class Transport {
             // Return path table entries
             const response: any[] = [];
             
-            for (const [destHash, pathEntry] of Transport.pathTable) {
+            for (const [destHash, pathEntry] of this.pathTable) {
               const hops = pathEntry[IDX_PT_HOPS];
               
               // Filter by destination hash if specified (undefined = all destinations)
@@ -1929,7 +1964,7 @@ export class Transport {
             // Return announce rate table entries
             const response: any[] = [];
             
-            for (const [destHash, rateEntry] of Transport.announceRateTable) {
+            for (const [destHash, rateEntry] of this.announceRateTable) {
               // Filter by destination hash if specified
               if (destinationHash === undefined || destHash.equals(destinationHash)) {
                 response.push({
@@ -1961,7 +1996,7 @@ export class Transport {
    * @param data - The path request data
    * @param packet - The path request packet
    */
-  static pathRequestHandler(data: Buffer, packet: any): void {
+  pathRequestHandler(data: Buffer, packet: any): void {
     try {
       if (data.length >= 16) { // TRUNCATED_HASHLENGTH
         // Extract destination hash (first 16 bytes) - create copy as it's stored in maps
@@ -1991,14 +2026,14 @@ export class Transport {
           // Create unique tag by combining destination hash and tag bytes
           // This prevents duplicate processing of the same request
           const uniqueTag = Buffer.concat([destinationHash, tagBytes]);
-          const tagExists = Transport.discoveryPrTags.some(t => t.equals(uniqueTag));
+          const tagExists = this.discoveryPrTags.some(t => t.equals(uniqueTag));
 
           if (!tagExists) {
             // New unique request - add to tag list and process
-            Transport.discoveryPrTags.push(uniqueTag);
-            Transport.pathRequest(
+            this.discoveryPrTags.push(uniqueTag);
+            this.pathRequest(
               destinationHash,
-              Transport.fromLocalClient(packet),
+              this.fromLocalClient(packet),
               packet.receivingInterface,
               requestorTransportId,
               tagBytes
@@ -2023,23 +2058,23 @@ export class Transport {
    * @param _requestorTransportId - Transport ID of the requester
    * @param tag - Request tag for tracking
    */
-  static pathRequest(destinationHash: any, isFromLocalClient: boolean, attachedInterface: any, _requestorTransportId?: any, tag?: any): void {
+  pathRequest(destinationHash: any, isFromLocalClient: boolean, attachedInterface: any, _requestorTransportId?: any, tag?: any): void {
     // Check if local destination exists
-    const localDest = Transport.destinations.find(d => d.hash.equals(destinationHash));
+    const localDest = this.destinations.find(d => d.hash.equals(destinationHash));
     if (localDest) {
       return;
     }
 
     // Check if path is known
-    if (Transport.pathTable.has(destinationHash)) {
+    if (this.pathTable.has(destinationHash)) {
       return;
     }
 
     // Forward path request
     if (isFromLocalClient) {
-      for (const iface of Transport.interfaces) {
+      for (const iface of this.interfaces) {
         if (iface !== attachedInterface) {
-          Transport.requestPath(destinationHash, iface, tag);
+          this.requestPath(destinationHash, iface, tag);
         }
       }
     }
@@ -2051,7 +2086,7 @@ export class Transport {
    * @param packet - The packet to check
    * @returns True if from local client, false otherwise
    */
-  static fromLocalClient(packet: any): boolean {
+  fromLocalClient(packet: any): boolean {
     if (packet.receiving_interface?.parentInterface) {
       return Transport.isLocalClientInterface(packet.receiving_interface);
     }
@@ -2086,17 +2121,17 @@ export class Transport {
    * 
    * @returns Promise that resolves when all interfaces are detached
    */
-  static async detachInterfaces(): Promise<void> {
+  async detachInterfaces(): Promise<void> {
     const detachableInterfaces: any[] = [];
     
     // Collect all interfaces that need detaching
-    for (const iface of Transport.interfaces) {
+    for (const iface of this.interfaces) {
       if (!iface.detached) {
         detachableInterfaces.push(iface);
       }
     }
     
-    for (const iface of Transport.localClientInterfaces) {
+    for (const iface of this.localClientInterfaces) {
       if (!iface.detached) {
         detachableInterfaces.push(iface);
       }
@@ -2191,20 +2226,20 @@ export class Transport {
    * 
    * Tears down all links and clears routing tables.
    */
-  static sharedConnectionDisappeared(): void {
-    for (const link of Transport.activeLinks) {
+  sharedConnectionDisappeared(): void {
+    for (const link of this.activeLinks) {
       link.teardownLink();
     }
-    for (const link of Transport.pendingLinks) {
+    for (const link of this.pendingLinks) {
       link.teardownLink();
     }
 
-    Transport.announceTable = new Map();
-    Transport.pathTable = new Map();
-    Transport.reverseTable = new Map();
-    Transport.linkTable = new Map();
-    Transport.heldAnnounces = new Map();
-    Transport.tunnels = new Map();
+    this.announceTable = new Map();
+    this.pathTable = new Map();
+    this.reverseTable = new Map();
+    this.linkTable = new Map();
+    this.heldAnnounces = new Map();
+    this.tunnels = new Map();
   }
 
   /**
@@ -2213,12 +2248,12 @@ export class Transport {
    * Re-announces all local SINGLE destinations as path responses to restore
    * routing information in the shared instance.
    */
-  static sharedConnectionReappeared(): void {
-    if (Transport.owner && Transport.owner.isConnectedToSharedInstance) {
+  sharedConnectionReappeared(): void {
+    if (this.owner && this.owner.isConnectedToSharedInstance) {
       // Re-announce all local SINGLE destinations as path responses
       // when the shared connection is restored. This rebuilds routing
       // information in the shared instance after disconnection.
-      for (const registeredDestination of Transport.destinations) {
+      for (const registeredDestination of this.destinations) {
         if (registeredDestination.type === DestinationType.SINGLE) {
           try {
             // Announce with path_response flag set to true
@@ -2241,9 +2276,9 @@ export class Transport {
    * 
    * @returns The total number of announces dropped
    */
-  static dropAnnounceQueues(): number {
+  dropAnnounceQueues(): number {
     let dropped = 0;
-    for (const iface of Transport.interfaces) {
+    for (const iface of this.interfaces) {
       if (iface.announceQueue && iface.announceQueue.length > 0) {
         dropped += iface.announceQueue.length;
         iface.announceQueue = [];
@@ -2289,12 +2324,12 @@ export class Transport {
    * 
    * Only saves if not connected to a shared instance.
    */
-  static savePacketHashlist(): void {
-    if (Transport.owner.isConnectedToSharedInstance) return;
+  savePacketHashlist(): void {
+    if (this.owner.isConnectedToSharedInstance) return;
 
     try {
-      const hashlistPath = path.join(Transport.owner.storagepath, "packet_hashlist");
-      const data = Buffer.from(msgpack.encode(Array.from(Transport.packetHashlist)));
+      const hashlistPath = path.join(this.owner.storagepath, "packet_hashlist");
+      const data = Buffer.from(msgpack.encode(Array.from(this.packetHashlist)));
       fs.mkdirSync(path.dirname(hashlistPath), { recursive: true });
       fs.writeFileSync(hashlistPath, data);
     } catch (e) {
@@ -2308,16 +2343,16 @@ export class Transport {
    * Only saves active paths (where interface still exists) with all
    * necessary metadata for restoration on restart.
    */
-  static savePathTable(): void {
-    if (Transport.owner.isConnectedToSharedInstance) return;
+  savePathTable(): void {
+    if (this.owner.isConnectedToSharedInstance) return;
 
     try {
       const serializedDests: any[] = [];
       
       // Only save paths for interfaces that still exist
-      for (const [destHash, entry] of Transport.pathTable) {
+      for (const [destHash, entry] of this.pathTable) {
         const iface = entry[IDX_PT_RVCD_IF];
-        if (iface && Transport.interfaces.includes(iface)) {
+        if (iface && this.interfaces.includes(iface)) {
           // Get interface hash for restoration on next startup
           const ifaceHash = iface.getHash ? iface.getHash() : undefined;
           // Serialize path entry with all metadata
@@ -2334,7 +2369,7 @@ export class Transport {
         }
       }
 
-      const filePath = path.join(Transport.owner.storagepath, "destination_table");
+      const filePath = path.join(this.owner.storagepath, "destination_table");
       const data = Buffer.from(msgpack.encode(serializedDests));
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
       fs.writeFileSync(filePath, data);
@@ -2348,13 +2383,13 @@ export class Transport {
    * 
    * Includes all tunnel paths and metadata for restoration on restart.
    */
-  static saveTunnelTable(): void {
-    if (Transport.owner.isConnectedToSharedInstance) return;
+  saveTunnelTable(): void {
+    if (this.owner.isConnectedToSharedInstance) return;
 
     try {
       const serializedTunnels: any[] = [];
       
-      for (const [tunnelId, tunnel] of Transport.tunnels) {
+      for (const [tunnelId, tunnel] of this.tunnels) {
         const iface = tunnel[1]; // IDX_TT_IF
         const ifaceHash = iface && iface.getHash ? iface.getHash() : undefined;
         const tunnelPaths = tunnel[2]; // IDX_TT_PATHS - Map of paths through this tunnel
@@ -2383,7 +2418,7 @@ export class Transport {
         serializedTunnels.push([tunnelId, ifaceHash, serializedPaths, tunnel[3]]);
       }
 
-      const filePath = path.join(Transport.owner.storagepath, "tunnels");
+      const filePath = path.join(this.owner.storagepath, "tunnels");
       const data = Buffer.from(msgpack.encode(serializedTunnels));
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
       fs.writeFileSync(filePath, data);
@@ -2397,10 +2432,10 @@ export class Transport {
    * 
    * Saves packet hashlist, path table, and tunnel table.
    */
-  static persistData(): void {
-    Transport.savePacketHashlist();
-    Transport.savePathTable();
-    Transport.saveTunnelTable();
+  persistData(): void {
+    this.savePacketHashlist();
+    this.savePathTable();
+    this.saveTunnelTable();
   }
 
   /**
@@ -2408,9 +2443,9 @@ export class Transport {
    * 
    * Persists data if not connected to a shared instance.
    */
-  static exitHandler(): void {
-    if (!Transport.owner.is_connected_to_shared_instance) {
-      Transport.persistData();
+  exitHandler(): void {
+    if (!this.owner.is_connected_to_shared_instance) {
+      this.persistData();
     }
   }
 

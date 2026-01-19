@@ -146,6 +146,7 @@ export class Reticulum {
   private last_data_persist = Date.now() / 1000;
   private last_cache_clean = 0;
   private rpc_addr?: any;
+  private transportInstance!: Transport;
   static panicOnInterfaceError: any;
 
   // Static Methods
@@ -157,15 +158,24 @@ export class Reticulum {
       if (!Reticulum.__interface_detach_ran) {
         Reticulum.__interface_detach_ran = true;
         // Detach interfaces here
-        Transport.detachInterfaces;
+        const instance = Reticulum.getInstance();
+        if (instance) {
+          instance.transportInstance.detachInterfaces();
+        }
       }
-      Transport.exitHandler();
+      const instance = Reticulum.getInstance();
+      if (instance) {
+        instance.transportInstance.exitHandler();
+      }
       Identity.exit_handler();
     }
   }
 
   static signalHandler(signal: string): void {
-    Transport.detachInterfaces();
+    const instance = Reticulum.getInstance();
+    if (instance) {
+      instance.transportInstance.detachInterfaces();
+    }
     Reticulum.__interface_detach_ran = true;
     RNS.exit(0);
   }
@@ -229,6 +239,8 @@ export class Reticulum {
     }
 
     Reticulum.__instance = this;
+    this.transportInstance = Transport.getInstance();
+    Transport.start(this);
 
     if (options.configdir) {
       Reticulum.configdir = options.configdir;
@@ -412,11 +424,11 @@ loglevel = 4
             try {
               const allowedHash = Buffer.from(hexhash as string, "hex");
               if (
-                !Transport.remoteManagementAllowed.some((h) =>
+                !this.transportInstance.remoteManagementAllowed.some((h) =>
                   h.equals(allowedHash)
                 )
               ) {
-                Transport.remoteManagementAllowed.push(allowedHash);
+                this.transportInstance.remoteManagementAllowed.push(allowedHash);
               }
             } catch (e) {
               throw new Error(
@@ -593,7 +605,7 @@ loglevel = 4
           );
         }
 
-        Transport.interfaces.push(iface);
+        this.transportInstance.interfaces.push(iface);
         iface.finalInit();
       }
     }
@@ -637,7 +649,7 @@ loglevel = 4
       return undefined;
     } else {
       const interfaces: any[] = [];
-      for (const iface of Transport.interfaces) {
+      for (const iface of this.transportInstance.interfaces) {
         const ifstats: any = {};
 
         if (iface.clients !== undefined) {
@@ -686,18 +698,18 @@ loglevel = 4
 
       const stats: any = {
         interfaces: interfaces,
-        rxb: Transport.trafficRxb,
-        txb: Transport.trafficTxb,
-        rxs: Transport.speedRx,
-        txs: Transport.speedTx,
+        rxb: this.transportInstance.trafficRxb,
+        txb: this.transportInstance.trafficTxb,
+        rxs: this.transportInstance.speedRx,
+        txs: this.transportInstance.speedTx,
       };
 
       if (Reticulum.transportEnabled()) {
-        stats.transport_id = Transport.identity.hash;
+        stats.transport_id = this.transportInstance.identity.hash;
         stats.transport_uptime =
-          Transport.startTime == undefined ? 0 : Date.now() / 1000 - Transport.startTime;
+          this.transportInstance.startTime == undefined ? 0 : Date.now() / 1000 - this.transportInstance.startTime;
         if (Reticulum.probeDestinationEnabled()) {
-          stats.probe_responder = Transport.probeDestination?.hash || undefined;
+          stats.probe_responder = this.transportInstance.probeDestination?.hash || undefined;
         } else {
           stats.probe_responder = undefined;
         }
@@ -717,16 +729,16 @@ loglevel = 4
       return [];
     } else {
       const pathTable: any[] = [];
-      for (const dstHash in Transport.pathTable) {
-        const pathHops = Transport.pathTable[dstHash][2];
+      for (const dstHash in this.transportInstance.pathTable) {
+        const pathHops = this.transportInstance.pathTable[dstHash][2];
         if (maxHops == undefined || pathHops <= maxHops) {
           const entry = {
             hash: dstHash,
-            timestamp: Transport.pathTable[dstHash][0],
-            via: Transport.pathTable[dstHash][1],
+            timestamp: this.transportInstance.pathTable[dstHash][0],
+            via: this.transportInstance.pathTable[dstHash][1],
             hops: pathHops,
-            expires: Transport.pathTable[dstHash][3],
-            interface: String(Transport.pathTable[dstHash][5]),
+            expires: this.transportInstance.pathTable[dstHash][3],
+            interface: String(this.transportInstance.pathTable[dstHash][5]),
           };
           pathTable.push(entry);
         }
@@ -745,13 +757,13 @@ loglevel = 4
       return [];
     } else {
       const rateTable: any[] = [];
-      for (const dstHash in Transport.announceRateTable) {
+      for (const dstHash in this.transportInstance.announceRateTable) {
         const entry = {
           hash: dstHash,
-          last: Transport.announceRateTable[dstHash].last,
-          rate_violations: Transport.announceRateTable[dstHash].rate_violations,
-          blocked_until: Transport.announceRateTable[dstHash].blocked_until,
-          timestamps: Transport.announceRateTable[dstHash].timestamps,
+          last: this.transportInstance.announceRateTable[dstHash].last,
+          rate_violations: this.transportInstance.announceRateTable[dstHash].rate_violations,
+          blocked_until: this.transportInstance.announceRateTable[dstHash].blocked_until,
+          timestamps: this.transportInstance.announceRateTable[dstHash].timestamps,
         };
         rateTable.push(entry);
       }
@@ -768,7 +780,7 @@ loglevel = 4
       }
       return false;
     } else {
-      return Transport.expirePath(destination);
+      return this.transportInstance.expirePath(destination);
     }
   }
 
@@ -785,9 +797,9 @@ loglevel = 4
       return 0;
     } else {
       let droppedCount = 0;
-      for (const destinationHash in Transport.pathTable) {
-        if (Transport.pathTable[destinationHash][1].equals(transportHash)) {
-          Transport.expirePath(Buffer.from(destinationHash, "hex"));
+      for (const destinationHash in this.transportInstance.pathTable) {
+        if (this.transportInstance.pathTable[destinationHash][1].equals(transportHash)) {
+          this.transportInstance.expirePath(Buffer.from(destinationHash, "hex"));
           droppedCount++;
         }
       }
@@ -804,7 +816,7 @@ loglevel = 4
       }
       return 0;
     } else {
-      return Transport.dropAnnounceQueues();
+      return this.transportInstance.dropAnnounceQueues();
     }
   }
 
@@ -820,7 +832,7 @@ loglevel = 4
       }
       return "";
     } else {
-      return String(Transport.nextHopInterface(destination));
+      return String(this.transportInstance.nextHopInterface(destination));
     }
   }
 
@@ -860,7 +872,7 @@ loglevel = 4
       }
       return Reticulum.DEFAULT_PER_HOP_TIMEOUT;
     } else {
-      return Transport.firstHopTimeout(destination);
+      return this.transportInstance.firstHopTimeout(destination);
     }
   }
 
@@ -873,7 +885,7 @@ loglevel = 4
       }
       return undefined;
     } else {
-      return Transport.nextHop(destination);
+      return this.transportInstance.nextHop(destination);
     }
   }
 
@@ -886,7 +898,7 @@ loglevel = 4
       }
       return 0;
     } else {
-      return Object.keys(Transport.linkTable).length;
+      return Object.keys(this.transportInstance.linkTable).length;
     }
   }
 
@@ -899,7 +911,7 @@ loglevel = 4
       }
       return undefined;
     } else {
-      for (const entry of Transport.localClientRssiCache) {
+      for (const entry of this.transportInstance.localClientRssiCache) {
         if (entry[0].equals(packetHash)) {
           return entry[1];
         }
@@ -917,7 +929,7 @@ loglevel = 4
       }
       return undefined;
     } else {
-      for (const entry of Transport.localClientSnrCache) {
+      for (const entry of this.transportInstance.localClientSnrCache) {
         if (entry[0].equals(packetHash)) {
           return entry[1];
         }
@@ -935,7 +947,7 @@ loglevel = 4
       }
       return undefined;
     } else {
-      for (const entry of Transport.localClientQCache) {
+      for (const entry of this.transportInstance.localClientQCache) {
         if (entry[0].equals(packetHash)) {
           return entry[1];
         }

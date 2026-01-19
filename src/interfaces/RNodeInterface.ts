@@ -32,6 +32,7 @@
 // NOTE: RNode is a LoRa radio interface with extensive parameter configuration
 
 import { Interface, IFMode } from './Interface';
+import { Transport } from '../Transport';
 import { rnsLog, LogLevel } from '../RNS';
 
 /**
@@ -72,7 +73,6 @@ export class RNodeInterface extends Interface {
   static readonly Q_SNR_MAX = 6;
   static readonly Q_SNR_STEP = 2;
 
-  owner: any;
   port: string;
   frequency: number = 867_000_000;
   bandwidth: number = 125_000;
@@ -89,7 +89,6 @@ export class RNodeInterface extends Interface {
   constructor(owner: any, configuration: any) {
     super();
 
-    this.owner = owner;
     this.hwMtu = RNodeInterface.HW_MTU;
     this.bitrate = RNodeInterface.BITRATE_GUESS;
 
@@ -174,7 +173,6 @@ export class RNodeMultiInterface extends Interface {
   static readonly MAX_CHUNK = 32768;
   static readonly DEFAULT_IFAC_SIZE = 8;
 
-  owner: any;
   port: string;
   subinterfaces: RNodeSubInterface[] = [];
 
@@ -186,7 +184,6 @@ export class RNodeMultiInterface extends Interface {
   constructor(owner: any, configuration: any) {
     super();
 
-    this.owner = owner;
     this.hwMtu = RNodeMultiInterface.HW_MTU;
 
     const config = Interface.getConfigObj(configuration);

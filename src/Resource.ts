@@ -996,7 +996,7 @@ export class Resource {
             expectedProofPacket.pack();
             
             // Request proof packet from network cache
-            Transport.cacheRequest(expectedProofPacket.packetHash, this.link);
+            Transport.getInstance().cacheRequest(expectedProofPacket.packetHash, this.link);
             
             this.lastPartSent = Date.now() / 1000;
             sleepTime = 0.001;
@@ -1156,7 +1156,7 @@ export class Resource {
       });
       
       // Cache proof packet for network-wide retrieval
-      Transport.cache(proofPacket, true);
+      Transport.getInstance().cache(proofPacket, true);
     } catch (e) {
       rnsLog(`Could not send proof packet, cancelling resource: ${(e as Error).message}`, LogLevel.DEBUG);
       this.cancel();

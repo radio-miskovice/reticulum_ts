@@ -32,6 +32,7 @@
 // NOTE: Weave Device Communication Link (WDCL) for USB serial devices
 
 import { Interface, IFMode } from './Interface';
+import { Transport } from '../Transport';
 import { rnsLog, LogLevel } from '../RNS';
 
 /**
@@ -113,7 +114,6 @@ export class WeaveInterface extends Interface {
   static readonly BITRATE_GUESS = 1_000_000; // 1 Mbps
   static readonly DEFAULT_IFAC_SIZE = 8;
 
-  owner: any;
   port: string;
   baudrate: number = 115200;
   serial: any = undefined;
@@ -128,7 +128,6 @@ export class WeaveInterface extends Interface {
   constructor(owner: any, configuration: any) {
     super();
 
-    this.owner = owner;
     this.hwMtu = WeaveInterface.HW_MTU;
     this.bitrate = WeaveInterface.BITRATE_GUESS;
 

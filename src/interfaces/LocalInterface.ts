@@ -160,7 +160,6 @@ export class LocalClientInterface extends Interface {
       this.connect();
     }
 
-    this.owner = owner;
     this.bitrate = 1_000_000_000;
     this.online = true;
 

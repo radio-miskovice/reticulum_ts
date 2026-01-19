@@ -31,6 +31,7 @@
 // TypeScript implementation of UDPInterface.py from Reticulum
 
 import { Interface } from './Interface';
+import { Transport } from '../Transport';
 import { rnsLog, LogLevel } from '../RNS';
 import * as dgram from 'dgram';
 import * as os from 'os';
@@ -43,7 +44,6 @@ export class UDPInterface extends Interface {
   static readonly DEFAULT_IFAC_SIZE = 16;
   static readonly HW_MTU = 1064;
 
-  owner: any;
   socket: dgram.Socket | undefined = undefined;
   bindAddress: string = '0.0.0.0';
   bindPort: number;
@@ -58,7 +58,6 @@ export class UDPInterface extends Interface {
   constructor(owner: any, configuration: any) {
     super();
 
-    this.owner = owner;
     this.hwMtu = UDPInterface.HW_MTU;
     this.bitrate = UDPInterface.BITRATE_GUESS;
     this.IN = true;

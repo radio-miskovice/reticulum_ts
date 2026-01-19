@@ -105,7 +105,6 @@ export class TCPClientInterface extends Interface {
   static readonly DEFAULT_IFAC_SIZE = 16;
   static readonly RECONNECT_WAIT = 5;
 
-  owner: Transport;
   socket: net.Socket | undefined = undefined;
   targetHost: string;
   targetPort: number;
@@ -122,7 +121,6 @@ export class TCPClientInterface extends Interface {
   constructor(owner: any, configuration: ConfigItem, connectedSocket?: net.Socket) {
     super();
 
-    this.owner = owner;
     this.mode = IFMode.FULL;
     this.hwMtu = TCPClientInterface.HW_MTU;
     this.bitrate = TCPClientInterface.BITRATE_GUESS;
@@ -326,7 +324,6 @@ export class TCPServerInterface extends Interface {
   constructor(owner: any, configuration: ConfigItem) {
     super();
 
-    this.owner = owner;
     this.mode = IFMode.FULL;
     this.hwMtu = TCPServerInterface.HW_MTU;
     this.bitrate = TCPServerInterface.BITRATE_GUESS;

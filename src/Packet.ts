@@ -506,7 +506,7 @@ export class Packet {
         this.pack();
       }
 
-      const success = await Transport.outbound(this);
+      const success = await Transport.getInstance().outbound(this);
       if (success) {
         return this.receipt;
       } else {
@@ -533,7 +533,7 @@ export class Packet {
       // Re-pack the packet to obtain new ciphertext for encrypted destinations
       this.pack();
 
-      const success = await Transport.outbound(this);
+      const success = await Transport.getInstance().outbound(this);
       if (success) {
         return this.receipt;
       } else {
@@ -757,7 +757,7 @@ export class PacketReceipt {
         this.destination.hash
       );
       this.timeout +=
-        Packet.TIMEOUT_PER_HOP * Transport.hopsTo(this.destination.hash);
+        Packet.TIMEOUT_PER_HOP * Transport.getInstance().hopsTo(this.destination.hash);
     }
   }
 

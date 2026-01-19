@@ -152,7 +152,7 @@ export class Identity {
         identity.appData = identityData[3];
         return identity;
       } else {
-        for (const registeredDestination of Transport.destinations.values()) {
+        for (const registeredDestination of Transport.getInstance().destinations.values()) {
           if (targetHash.equals(registeredDestination.hash) ) {
             if( registeredDestination.identity) {
             const identity = new Identity(false);
@@ -389,7 +389,7 @@ export class Identity {
           )} for ${ratchetKey}`,
           LogLevel.EXTREME,
         );
-        if (!Transport.owner.is_connected_to_shared_instance) {
+        if (!Transport.getInstance().owner.is_connected_to_shared_instance) {
           setImmediate(async () => {
             await Identity._storeRatchet(destinationHash, ratchet);
           });
@@ -737,7 +737,7 @@ export class Identity {
    * Persists known destinations to storage if not connected to shared instance.
    */
   private static persistData(): void {
-    if (Transport.owner.is_connected_to_shared_instance) {
+    if (Transport.getInstance().owner.is_connected_to_shared_instance) {
       return;
     }
     Identity.saveKnownDestinations();

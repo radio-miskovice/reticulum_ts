@@ -31,6 +31,7 @@
 // TypeScript implementation of SerialInterface.py from Reticulum
 
 import { Interface, IFMode } from './Interface';
+import { Transport } from '../Transport';
 import { rnsLog, LogLevel } from '../RNS';
 import { Reticulum } from '../Reticulum';
 
@@ -99,7 +100,6 @@ export class SerialInterface extends Interface {
   static readonly MAX_CHUNK = 32768;
   static readonly DEFAULT_IFAC_SIZE = 8;
 
-  owner: any;
   port: string;
   speed: number = 9600;
   databits: number = 8;

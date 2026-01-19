@@ -258,7 +258,7 @@ export class Destination {
     ).subarray(0, NAME_HASH_LENGTH / 8);
     this.hexhash = this.hash.toString('hex');
 
-    Transport.registerDestination(this);
+    Transport.getInstance().registerDestination(this);
   }
 
   /**

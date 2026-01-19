@@ -299,13 +299,13 @@ export class Link extends EventEmitter {
       this.sigPrv = this.owner?.identity?.getSigningPrivateKey();
     } else {
       this.initiator = true;
-      this.expectedHops = Transport.hopsTo(destination.hash);
+      this.expectedHops = Transport.getInstance().hopsTo(destination.hash);
       this.establishmentTimeout = Reticulum.getInstance()!.getFirstHopTimeout(
         destination.hash
       );
       this.establishmentTimeout +=
         Link.ESTABLISHMENT_TIMEOUT_PER_HOP *
-        Math.max(1, Transport.hopsTo(destination.hash));
+        Math.max(1, Transport.getInstance().hopsTo(destination.hash));
       const keyPair = crypto.generateKeyPairSync("x25519");
       this.prv = keyPair.privateKey;
       this.pub = keyPair.publicKey;
@@ -334,7 +334,7 @@ export class Link extends EventEmitter {
 
     if (this.initiator) {
       let signallingBytes: Buffer;
-      const nhHwMtu = Transport.nextHopInterfaceHwMtu(destination!.hash);
+      const nhHwMtu = Transport.getInstance().nextHopInterfaceHwMtu(destination!.hash);
 
       if (Reticulum.linkMtuDiscovery() && nhHwMtu) {
         signallingBytes = Link.signallingBytes(nhHwMtu, this.mode);
@@ -359,7 +359,7 @@ export class Link extends EventEmitter {
       this.packet.pack();
       this.establishmentCost += this.packet.raw?.length ?? 0;
       this.setLinkId(this.packet);
-      Transport.registerLink(this);
+      Transport.getInstance().registerLink(this);
       this.requestTime = Date.now() / 1000;
       this.startWatchdog();
       this.packet.send().catch((e) => {
@@ -543,7 +543,7 @@ export class Link extends EventEmitter {
         link.attachedInterface = packet.receivingInterface;
         link.prove();
         link.requestTime = Date.now() / 1000;
-        Transport.registerLink(link);
+        Transport.getInstance().registerLink(link);
         link.lastInbound = Date.now() / 1000;
         link.updatePhysicalStats(packet, true);
         link.startWatchdog();
@@ -782,7 +782,7 @@ export class Link extends EventEmitter {
             this.activatedAt = Date.now() / 1000;
             this.lastProof = this.activatedAt;
             // Register with Transport layer so packets to our destination can be routed through this link
-            Transport.activateLink(this);
+            Transport.getInstance().activateLink(this);
 
             rnsLog(
               `Link ${this} established with ${this.destination}, RTT is ${(this.rtt * 1000).toFixed(1)}ms`,

@@ -33,6 +33,7 @@
 // TODO: Implement epoll-based socket multiplexing
 
 import { Interface, IFMode } from './Interface';
+import { Transport } from '../Transport';
 import { rnsLog, LogLevel } from '../RNS';
 
 /**
@@ -49,7 +50,6 @@ export class BackboneInterface extends Interface {
   private static listeners: BackboneInterface[] = [];
   private static epollFd: number | undefined = undefined;
 
-  owner: any;
   bindAddress: string;
   bindPort: number;
 
@@ -61,7 +61,6 @@ export class BackboneInterface extends Interface {
   constructor(owner: any, configuration: any) {
     super();
 
-    this.owner = owner;
     this.mode = IFMode.FULL;
     this.hwMtu = BackboneInterface.HW_MTU;
     this.bitrate = BackboneInterface.BITRATE_GUESS;

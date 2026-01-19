@@ -1,4 +1,5 @@
 import { Interface } from './Interface';
+import { Transport } from '../Transport';
 import { Socket } from 'net';
 import * as net from 'net';
 
@@ -92,7 +93,6 @@ export class AX25KISSInterface extends Interface {
   static readonly DEFAULT_IFAC_SIZE = 8;
   static readonly HW_MTU = 564;
 
-  private owner: any;
   private host: string;
   private port: number;
   private socket?: Socket;

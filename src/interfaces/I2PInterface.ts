@@ -32,6 +32,7 @@
 // NOTE: I2P tunnel management with async event loop support
 
 import { Interface, IFMode } from './Interface';
+import { Transport } from '../Transport';
 import { rnsLog, LogLevel } from '../RNS';
 
 /**
@@ -130,7 +131,6 @@ export class I2PInterfacePeer extends Interface {
     super();
 
     this.parentInterface = parentInterface;
-    this.owner = owner;
     this.name = name;
     this.mode = IFMode.FULL;
     this.targetI2pDest = targetI2pDest || undefined;
@@ -177,7 +177,6 @@ export class I2PInterface extends Interface {
   static readonly BITRATE_GUESS = 1_000_000; // ~1 Mbps over I2P
   static readonly DEFAULT_IFAC_SIZE = 16;
 
-  owner: any;
   i2pController: I2PController;
   peers: Map<string, I2PInterfacePeer> = new Map();
 
@@ -189,7 +188,6 @@ export class I2PInterface extends Interface {
   constructor(owner: any, configuration: any) {
     super();
 
-    this.owner = owner;
     this.hwMtu = I2PInterface.HW_MTU;
     this.bitrate = I2PInterface.BITRATE_GUESS;
     this.IN = true;

@@ -98,6 +98,7 @@ export class Interface {
   created: number;
   detached: boolean = false;
   online: boolean = false;
+  owner: Transport;
   bitrate: number = 62500;
   hwMtu: number = MTU ; // use default MTU in base class to prevent `undefined` issues
                         // the actual value will be set in subclasses
@@ -146,6 +147,7 @@ export class Interface {
 
   constructor() {
     this.created = Date.now() / 1000;
+    this.owner = Transport.getInstance();
   }
 
   getHash(): Buffer {
@@ -247,7 +249,7 @@ export class Interface {
             this.heldAnnounces.delete(selectedAnnouncePacket.destinationHash);
             
             setImmediate(() => {
-              Transport.inbound(selectedAnnouncePacket!.raw, selectedAnnouncePacket!.receivingInterface);
+              this.owner.inbound(selectedAnnouncePacket!.raw, selectedAnnouncePacket!.receivingInterface);
             });
           }
         }

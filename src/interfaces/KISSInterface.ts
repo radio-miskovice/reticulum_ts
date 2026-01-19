@@ -31,6 +31,7 @@
 // TypeScript implementation of KISSInterface.py from Reticulum
 
 import { Interface, IFMode } from './Interface';
+import { Transport } from '../Transport';
 import { rnsLog, LogLevel } from '../RNS';
 import { Reticulum } from '../Reticulum';
 
@@ -111,7 +112,6 @@ export class KISSInterface extends Interface {
   static readonly BITRATE_GUESS = 1200;
   static readonly DEFAULT_IFAC_SIZE = 8;
 
-  owner: any;
   port: string;
   speed: number = 9600;
   databits: number = 8;
