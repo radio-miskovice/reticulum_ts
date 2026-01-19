@@ -41,7 +41,7 @@ import { Identity } from "./Identity";
 import * as Cryptography from "./Cryptography";
 import { Interface, IFMode } from "./interfaces/Interface";
 import * as RNS from "./RNS";
-import { booleanFrom, parseConfig } from "./config_object";
+import { booleanFrom, parseConfig } from "./vendor/config_object";
 import { LogLevel, rnsLog } from "./RNS";
 
 export let loglevel = LogLevel.NOTICE;
@@ -289,7 +289,7 @@ export class Reticulum {
         const configContent = fs.readFileSync(Reticulum.configpath, "utf-8");
         Reticulum.config = parseConfig(configContent);
       } catch (e) {
-        console.error("Could not parse configuration:", e);
+        console.error("Could not parse configuration:", (e as Error).message);
         process.exit(1);
       }
     } else {
@@ -576,7 +576,7 @@ loglevel = 4
           }
 
           const ifac_origin_hash = Cryptography.fullHash(ifac_origin);
-          iface.ifacKey = RNS.Cryptography.hkdf(
+          iface.ifacKey = Cryptography.hkdf(
             64,
             ifac_origin_hash,
             this.ifac_salt,
@@ -693,7 +693,7 @@ loglevel = 4
         stats.transport_uptime =
           Transport.startTime == undefined ? 0 : Date.now() / 1000 - Transport.startTime;
         if (Reticulum.probeDestinationEnabled()) {
-          stats.probe_responder = Transport.probeDestination?.hash || null;
+          stats.probe_responder = Transport.probeDestination?.hash || undefined;
         } else {
           stats.probe_responder = null;
         }
@@ -850,7 +850,7 @@ loglevel = 4
         }
       } catch (e) {
         rnsLog(
-          `An error occurred while getting first hop timeout from shared instance: ${e}`,
+          `An error occurred while getting first hop timeout from shared instance: ${(e as Error).message}`,
           LogLevel.ERROR
         );
       }
@@ -860,7 +860,7 @@ loglevel = 4
     }
   }
 
-  getNextHop(destination: Buffer): Buffer | null {
+  getNextHop(destination: Buffer): Buffer | undefined {
     if (this.is_connected_to_shared_instance) {
       const rpcConnection = this.getRpcClient();
       if (rpcConnection) {
@@ -886,7 +886,7 @@ loglevel = 4
     }
   }
 
-  getPacketRssi(packetHash: Buffer): number | null {
+  getPacketRssi(packetHash: Buffer): number | undefined {
     if (this.is_connected_to_shared_instance) {
       const rpcConnection = this.getRpcClient();
       if (rpcConnection) {
@@ -904,7 +904,7 @@ loglevel = 4
     }
   }
 
-  getPacketSnr(packetHash: Buffer): number | null {
+  getPacketSnr(packetHash: Buffer): number | undefined {
     if (this.is_connected_to_shared_instance) {
       const rpcConnection = this.getRpcClient();
       if (rpcConnection) {
@@ -922,7 +922,7 @@ loglevel = 4
     }
   }
 
-  getPacketQ(packetHash: Buffer): number | null {
+  getPacketQ(packetHash: Buffer): number | undefined {
     if (this.is_connected_to_shared_instance) {
       const rpcConnection = this.getRpcClient();
       if (rpcConnection) {

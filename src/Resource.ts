@@ -108,7 +108,7 @@ interface OutgoingResourcePart extends Packet {
 }
 
 /** Resource part for incoming transfers - null or Buffer data */
-type IncomingResourcePart = Buffer | null;
+type IncomingResourcePart = Buffer | undefined;
 
 /** Resource status enumeration */
 export enum ResourceStatus {
@@ -289,14 +289,14 @@ export class Resource {
    * @param {Function} [callback] - Optional callback function called when the resource transfer concludes
    * @param {Function} [progressCallback] - Optional callback function called when transfer progress is updated
    * @param {Buffer} [requestId] - Optional request ID to associate with this resource
-   * @returns {Resource|null} The created Resource instance, or null if the advertisement is invalid or already transferring
+   * @returns {Resource|undefined} The created Resource instance, or undefined if the advertisement is invalid or already transferring
    */
   static accept(
     advertisementPacket: any,
     callback?: (resource: Resource) => void,
     progressCallback?: (resource: Resource) => void,
     requestId?: Buffer
-  ): Resource | null {
+  ): Resource | undefined {
     try {
       const adv = ResourceAdvertisement.unpack(advertisementPacket.plaintext);
       
@@ -878,7 +878,7 @@ export class Resource {
         await this.sleep(25);
       }
       
-      let sleepTime: number | null = null;
+      let sleepTime: number | undefined = undefined;
       
       if (this.status === ResourceStatus.ADVERTISED) {
         // Handle advertisement timeout and retries

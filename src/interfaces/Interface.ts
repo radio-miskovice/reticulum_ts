@@ -1,11 +1,3 @@
-import { Identity } from '../Identity';
-import { Transport } from '../Transport';
-import { Reticulum } from '../Reticulum';
-import * as Cryptography from '../Cryptography';
-import { rnsLog, LogLevel } from '../RNS';
-import { MTU } from '../Constants';
-
-// filepath: /C:/Users/jvavruska/dev/@reticulum/reticulum-ts/src/interfaces/Interface.ts
 // Reticulum License
 //
 // Copyright (c) 2016-2025 Mark Qvist
@@ -37,6 +29,13 @@ import { MTU } from '../Constants';
 // SOFTWARE.
 
 // TypeScript implementation of the original Interface.py from Reticulum
+
+import { Identity } from '../Identity';
+import { Transport } from '../Transport';
+import { Reticulum } from '../Reticulum';
+import * as Cryptography from '../Cryptography';
+import { rnsLog, LogLevel } from '../RNS';
+import { MTU } from '../Constants';
 
 interface AnnounceQueueEntry {
   destination: Buffer;
@@ -234,7 +233,7 @@ export class Interface {
         const iaFreq = this.incomingAnnounceFrequency();
         
         if (iaFreq < freqThreshold) {
-          let selectedAnnouncePacket: AnnouncePacket | null = null;
+          let selectedAnnouncePacket: AnnouncePacket | undefined = undefined;
           let minHops = Transport.PATHFINDER_M;
           
           for (const [, announcePacket] of this.heldAnnounces) {
@@ -244,7 +243,7 @@ export class Interface {
             }
           }
 
-          if (selectedAnnouncePacket !== null) {
+          if (selectedAnnouncePacket !== undefined) {
             rnsLog(`Releasing held announce packet ${selectedAnnouncePacket} from ${this}`, LogLevel.EXTREME);
             this.icHeldRelease = Date.now() / 1000 + this.icHeldReleaseInterval;
             this.heldAnnounces.delete(selectedAnnouncePacket.destinationHash);
@@ -257,7 +256,7 @@ export class Interface {
       }
     } catch (e) {
       rnsLog(`An error occurred while processing held announces for ${this}`, LogLevel.ERROR);
-      rnsLog(`The contained exception was: ${e}`, LogLevel.ERROR);
+      rnsLog(`The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
     }
   }
 
@@ -366,7 +365,7 @@ export class Interface {
       }
     } catch (e) {
       this.announceQueue = [];
-      rnsLog(`Error while processing announce queue on ${this}. The contained exception was: ${e}`, LogLevel.ERROR);
+      rnsLog(`Error while processing announce queue on ${this}. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
       rnsLog('The announce queue for this interface has been cleared.', LogLevel.ERROR);
     }
   }
@@ -391,13 +390,13 @@ export class Interface {
   static getConfigObj(configIn: any): any {
     // TypeScript doesn't have a direct equivalent to Python's ConfigObj
     // This would need to be implemented based on your config parsing needs
-    if (typeof configIn === 'object' && configIn !== null) {
+    if (typeof configIn === 'object' && configIn !== undefined) {
       return configIn;
     } else {
       try {
         return JSON.parse(configIn);
       } catch (e) {
-        rnsLog(`Could not parse supplied configuration data. The contained exception was: ${e}`, LogLevel.ERROR);
+        rnsLog(`Could not parse supplied configuration data. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
         throw new Error('Invalid configuration data supplied');
       }
     }

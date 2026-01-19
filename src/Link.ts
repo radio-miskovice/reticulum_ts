@@ -46,7 +46,7 @@ import { Resource, ResourceAdvertisement, ResourceStatus } from "./Resource";
 import { Transport } from "./Transport";
 import { Reticulum } from "./Reticulum";
 import { Channel, LinkChannelOutlet } from "./Channel";
-import { Token, exportPublicBytes, publicKeyFromBytes, truncatedHash as cryptoTruncatedHash, TOKEN_OVERHEAD, AES128_BLOCKSIZE, HASHLENGTH } from "./Cryptography";
+import { Token, hkdf, exportPublicBytes, publicKeyFromBytes, truncatedHash as cryptoTruncatedHash, TOKEN_OVERHEAD, AES128_BLOCKSIZE, HASHLENGTH } from "./Cryptography";
 import { rnsLog, LogLevel, prettyHexrep } from "./RNS";
 import { MTU } from "./Constants";
 import { Interface } from "./interfaces/Interface";
@@ -293,8 +293,10 @@ export class Link extends EventEmitter {
 
     if (!destination) {
       this.initiator = false;
-      this.prv = crypto.generateKeyPairSync("x25519").privateKey;
-      this.sigPrv = this.owner?.identity?.sigPrv;
+      const keyPair = crypto.generateKeyPairSync("x25519");
+      this.prv = keyPair.privateKey;
+      this.pub = keyPair.publicKey;
+      this.sigPrv = this.owner?.identity?.getSigningPrivateKey();
     } else {
       this.initiator = true;
       this.expectedHops = Transport.hopsTo(destination.hash);
@@ -304,15 +306,17 @@ export class Link extends EventEmitter {
       this.establishmentTimeout +=
         Link.ESTABLISHMENT_TIMEOUT_PER_HOP *
         Math.max(1, Transport.hopsTo(destination.hash));
-      this.prv = crypto.generateKeyPairSync("x25519").privateKey;
-      this.sigPrv = crypto.generateKeyPairSync("ed25519").privateKey;
+      const keyPair = crypto.generateKeyPairSync("x25519");
+      this.prv = keyPair.privateKey;
+      this.pub = keyPair.publicKey;
+      const sigKeyPair = crypto.generateKeyPairSync("ed25519");
+      this.sigPrv = sigKeyPair.privateKey;
+      this.sigPub = sigKeyPair.publicKey;
     }
 
-    this.pub = crypto.createPublicKey(this.prv);
     this.pubBytes = exportPublicBytes(this.pub);
 
-    if (this.sigPrv) {
-      this.sigPub = crypto.createPublicKey(this.sigPrv);
+    if (this.sigPub) {
       this.sigPubBytes = exportPublicBytes(this.sigPub);
     }
 
@@ -630,14 +634,11 @@ export class Link extends EventEmitter {
 
       // Use HKDF-SHA256 to derive encryption key from shared secret
       // This extracts entropy from the shared secret and expands it to the required length
-      this.derivedKey = Buffer.from(
-        crypto.hkdfSync(
-          "sha256",
-          this.sharedKey,
-          this.getSalt(),
-          this.getContext() || Buffer.alloc(0),
-          derivedKeyLength
-        )
+      this.derivedKey = hkdf(
+        derivedKeyLength,
+        this.sharedKey,
+        this.getSalt(),
+        this.getContext() || Buffer.alloc(0)
       );
     } else {
       rnsLog(
@@ -1228,7 +1229,7 @@ export class Link extends EventEmitter {
     this.outgoingResources.forEach((r) => r.cancel());
 
     if (this._channel) {
-      this._channel._shutdown();
+      this._channel.close();
     }
 
     this.prv = undefined;

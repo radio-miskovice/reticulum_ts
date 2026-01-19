@@ -30,21 +30,13 @@
 
 // Collected definitions of constants across the project
 
-import { setMaxIdleHTTPParsers } from "http";
+// Import crypto byte-length constants to avoid duplication
+import { TRUNCATED_HASH_BYTES } from './Cryptography';
 
-// crypto constants
-export const KEYSIZE = 256; // bits
-export const KEYSIZE_BYTES = Math.floor(KEYSIZE / 8); // bytes
-export const AES128_BLOCKSIZE = 16; // bytes
-export const TOKEN_OVERHEAD = 48; // bytes
-export const TRUNCATED_HASH_LENGTH = 128; // bits
-export const TRUNCATED_HASH_BYTES = TRUNCATED_HASH_LENGTH / 8; // bytes
-export const HASH_LENGTH = 256; // bits
-export const HASH_BYTES = HASH_LENGTH / 8; // bytes
-export const SIG_LENGTH = 512; // bits
-export const SIG_BYTES = SIG_LENGTH / 8; // bytes
-export const NAME_HASH_LENGTH = 80; // bits
-export const NAME_HASH_BYTES = NAME_HASH_LENGTH / 8; // bytes
+// Crypto constants imported from Cryptography.ts to avoid duplication
+// All bit-length and byte-length constants are centralized in Cryptography.ts
+
+// Layout and interface constants
 export const RATCHET_SIZE = 256; // bits
 export const RATCHET_EXPIRY = 60 * 60 * 24 * 30; // 30 days in seconds
 // Announce-related constants

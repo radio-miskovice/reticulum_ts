@@ -48,7 +48,7 @@ class StreamDataMessage extends MessageBase {
   // Default max data length; actual MDU depends on Link instance at runtime
   static readonly MAX_DATA_LEN = 16 * 1024 - StreamDataMessage.OVERHEAD;
 
-  streamId: number | null;
+  streamId: number | undefined;
   compressed: boolean;
   data: Buffer;
   eof: boolean;
@@ -60,7 +60,7 @@ class StreamDataMessage extends MessageBase {
    */
   constructor() {
     super();
-    this.streamId = null;
+    this.streamId = undefined;
     this.compressed = false;
     this.data = Buffer.alloc(0);
     this.eof = false;
@@ -98,7 +98,7 @@ class StreamDataMessage extends MessageBase {
    * @throws {Error} If streamId has not been set
    */
   pack(): Buffer {
-    if (this.streamId === null) {
+    if (this.streamId === undefined) {
       throw new Error('stream_id must be set before packing');
     }
     const headerVal = (0x3fff & this.streamId) | (this.eof ? 0x8000 : 0x0000) | (this.compressed ? 0x4000 : 0x0000);
@@ -197,7 +197,7 @@ class RawChannelReader {
   private _handleMessage(message: MessageBase): boolean {
     if (message instanceof StreamDataMessage) {
       if (message.streamId === this._streamId) {
-        if (message.data !== null) {
+        if (message.data !== undefined) {
           this._buffer = Buffer.concat([this._buffer, message.data]);
         }
         if (message.eof) {
@@ -222,12 +222,12 @@ class RawChannelReader {
    * Read up to `size` bytes from the buffer.
    * 
    * @param {number} size - Maximum number of bytes to read
-   * @returns {Buffer | null} The requested bytes, or null if no data available and EOF reached
+   * @returns {Buffer | undefined} The requested bytes, or undefined if no data available and EOF reached
    */
-  read(size: number): Buffer | null {
+  read(size: number): Buffer | undefined {
     const result = this._buffer.subarray(0, size);
     this._buffer = this._buffer.subarray(size);
-    return result.length > 0 || this._eof ? result : null;
+    return result.length > 0 || this._eof ? result : undefined;
   }
 
   /**

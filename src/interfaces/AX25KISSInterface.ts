@@ -403,7 +403,7 @@ export class AX25KISSInterface extends Interface {
       try {
         this.openSocket();
       } catch (e) {
-        console.error(`Error while reconnecting socket: ${e}`);
+        console.error(`Error while reconnecting socket: ${(e as Error).message}`);
       }
     }
     console.log(`Reconnected TCP socket for ${this.toString()}`);

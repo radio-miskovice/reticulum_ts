@@ -20,8 +20,8 @@ type ConfigItem = {
 export function parseConfig(source: string) {
   let lines = source.split(/\r?\n/);
   let config: ConfigItem = {};
-  let currentSectionName: string | null = null;
-  let currentSubsectionName: string | null = null;
+  let currentSectionName: string | undefined = undefined;
+  let currentSubsectionName: string | undefined = undefined;
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i].trim();
     if (line.length === 0 || line.startsWith("#") || line.startsWith(";")) {
@@ -31,7 +31,7 @@ export function parseConfig(source: string) {
     if (line.startsWith("[") && line.endsWith("]")) {
       // in any case finish the current subsection if it exists
 
-      currentSubsectionName = null;
+      currentSubsectionName = undefined;
       // check if the next is a subsection
       if (line.startsWith("[[") && line.endsWith("]]")) {
         // new subsection, but the current section remains
@@ -46,9 +46,9 @@ export function parseConfig(source: string) {
           .toLowerCase(); // section names are case-insensitive
         config[currentSectionName] = {};
       }
-    } else if (currentSectionName !== null) {
+    } else if (currentSectionName !== undefined) {
       let [k, v] = parseKeyValueLine(line);
-      if (currentSubsectionName !== null) {
+      if (currentSubsectionName !== undefined) {
         config[currentSectionName][currentSubsectionName][k] = v;
       } else {
         config[currentSectionName][k] = v;

@@ -230,7 +230,7 @@ export class AutoInterface extends Interface {
         suitableInterfaces++;
 
       } catch (e) {
-        rnsLog(`Could not configure the system interface ${ifname} for use with ${this}, skipping it. The contained exception was: ${e}`, LogLevel.ERROR);
+        rnsLog(`Could not configure the system interface ${ifname} for use with ${this}, skipping it. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
       }
     }
 
@@ -307,7 +307,7 @@ export class AutoInterface extends Interface {
         mcastSocket.addMembership(this.mcastDiscoveryAddress, linkLocalAddr);
         mcastSocket.setMulticastInterface(`::%${ifname}`);
       } catch (e) {
-        rnsLog(`Error setting up multicast on ${ifname}: ${e}`, LogLevel.ERROR);
+        rnsLog(`Error setting up multicast on ${ifname}: ${(e as Error).message}`, LogLevel.ERROR);
       }
       this.discoveryHandler(mcastSocket, ifname, true);
     });
@@ -362,7 +362,7 @@ export class AutoInterface extends Interface {
       announceSocket.close();
     } catch (e) {
       if (!this.timedOutInterfaces.get(ifname)) {
-        rnsLog(`${this} Detected possible carrier loss on ${ifname}: ${e}`, LogLevel.WARNING);
+        rnsLog(`${this} Detected possible carrier loss on ${ifname}: ${(e as Error).message}`, LogLevel.WARNING);
       }
     }
   }
@@ -384,7 +384,7 @@ export class AutoInterface extends Interface {
       await sendPromise;
       announceSocket.close();
     } catch (e) {
-      rnsLog(`Could not send reverse peering packet to ${peerAddr} on ${ifname}: ${e}`, LogLevel.ERROR);
+      rnsLog(`Could not send reverse peering packet to ${peerAddr} on ${ifname}: ${(e as Error).message}`, LogLevel.ERROR);
     }
   }
 
@@ -411,7 +411,7 @@ export class AutoInterface extends Interface {
 
     // Start peer job background task (don't await, let it run continuously)
     this.peerJobs().catch(e => {
-      rnsLog(`Peer jobs error: ${e}`, LogLevel.ERROR);
+      rnsLog(`Peer jobs error: ${(e as Error).message}`, LogLevel.ERROR);
     });
 
     await this.sleep(peeringWait * 1000);
@@ -455,7 +455,7 @@ export class AutoInterface extends Interface {
             peer.lastOutbound = Date.now() / 1000;
           }
         } catch (e) {
-          rnsLog(`Error while sending reverse peering packet to ${peerAddr}: ${e}`, LogLevel.ERROR);
+          rnsLog(`Error while sending reverse peering packet to ${peerAddr}: ${(e as Error).message}`, LogLevel.ERROR);
         }
       }
 
@@ -514,7 +514,7 @@ export class AutoInterface extends Interface {
             }
           }
         } catch (e) {
-          rnsLog(`Could not get device information while updating link-local addresses for ${this}. The contained exception was: ${e}`, LogLevel.ERROR);
+          rnsLog(`Could not get device information while updating link-local addresses for ${this}. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
         }
       }
 
@@ -628,7 +628,7 @@ export class AutoInterface extends Interface {
         peer.lastHeard = Date.now() / 1000;
       }
     } catch (e) {
-      rnsLog(`An error occurred while refreshing peer ${addr} on ${this}: ${e}`, LogLevel.ERROR);
+      rnsLog(`An error occurred while refreshing peer ${addr} on ${this}: ${(e as Error).message}`, LogLevel.ERROR);
     }
   }
 
@@ -750,7 +750,7 @@ export class AutoInterfacePeer extends Interface {
           this.txb += data.length;
           this.owner.txb += data.length;
         } catch (e) {
-          rnsLog(`Could not transmit on ${this}. The contained exception was: ${e}`, LogLevel.ERROR);
+          rnsLog(`Could not transmit on ${this}. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
         }
       });
     }

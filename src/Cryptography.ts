@@ -1,11 +1,11 @@
 // Reticulum License
 //
-// Copyright(c) 2016 - 2025 Mark Qvist
+// Copyright (c) 2016-2025 Mark Qvist
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files(the "Software"), to deal
+// of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and / or sell
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
 //
@@ -22,16 +22,15 @@
 //
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.IN NO EVENT SHALL THE
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 // AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-// TypeScript implementation of the original Cryptography.py from Reticulum
+// Collection of cryptographic utilities and classes for Reticulum
 
 import { createHash, createHmac, randomBytes, JsonWebKey, KeyObject, createPublicKey, createPrivateKey, createCipheriv, createDecipheriv } from "crypto";
-import { TRUNCATED_HASH_BYTES } from "./Constants";
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 
 /**
@@ -49,6 +48,24 @@ export const NAME_HASH_LENGTH = 80;
 
 /** Name hash length in bytes. */
 export const NAME_HASH_BYTES = NAME_HASH_LENGTH / 8;
+
+/** Key size in bits for cryptographic operations. */
+export const KEYSIZE = 256;
+
+/** Key size in bytes for cryptographic operations. */
+export const KEYSIZE_BYTES = KEYSIZE / 8;
+
+/** Full hash length in bytes. SHA-256 produces 32-byte hashes. */
+export const HASH_BYTES = HASHLENGTH / 8;
+
+/** Truncated hash length in bytes used for destination and identity hashes. */
+export const TRUNCATED_HASH_BYTES = TRUNCATED_HASHLENGTH / 8;
+
+/** Signature length in bits for Ed25519 signatures. */
+export const SIG_LENGTH = 512;
+
+/** Signature length in bytes for Ed25519 signatures. */
+export const SIG_BYTES = SIG_LENGTH / 8;
 
 /** Key derivation output length in bytes using HKDF. */
 export const DERIVED_KEY_LENGTH = 512 / 8;
@@ -246,8 +263,8 @@ export class Token {
   /**
    * Creates a new Token instance with the specified key.
    * The key length determines the encryption mode (32 bytes = AES-128, 64 bytes = AES-256).
-   * @param {Buffer | null} key - The encryption key (32 or 64 bytes)
-   * @throws {Error} If key is null or has invalid length
+   * @param {Buffer | undefined} key - The encryption key (32 or 64 bytes)
+   * @throws {Error} If key is undefined or has invalid length
    */
   constructor(key?: Buffer) {
     if (key == undefined) {
@@ -354,7 +371,7 @@ export class Token {
       ]);
       return this.pkcs7Unpad(decrypted);
     } catch (error) {
-      throw new Error(`Could not decrypt token: ${error}`);
+      throw new Error(`Could not decrypt token: ${(error as Error).message}`);
     }
   }
 

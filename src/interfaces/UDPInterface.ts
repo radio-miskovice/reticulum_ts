@@ -1,0 +1,200 @@
+// Reticulum License
+//
+// Copyright (c) 2016-2025 Mark Qvist
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// - The Software shall not be used in any kind of system which includes amongst
+//   its functions the ability to purposefully do harm to human beings.
+//
+// - The Software shall not be used, directly or indirectly, in the creation of
+//   an artificial intelligence, machine learning or language model training
+//   dataset, including but not limited to any use that contributes to the
+//   training or development of such a model or algorithm.
+//
+// - The above copyright notice and this permission notice shall be included in
+//   all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+// TypeScript implementation of UDPInterface.py from Reticulum
+
+import { Interface, IFMode } from './Interface';
+import { rnsLog, LogLevel } from '../RNS';
+import * as dgram from 'dgram';
+import * as os from 'os';
+
+/**
+ * UDP interface for broadcast/multicast transport
+ */
+export class UDPInterface extends Interface {
+  static readonly BITRATE_GUESS = 10 * 1000 * 1000; // 10 Mbps
+  static readonly DEFAULT_IFAC_SIZE = 16;
+  static readonly HW_MTU = 1064;
+
+  owner: any;
+  socket: dgram.Socket | null = null;
+  bindAddress: string = '0.0.0.0';
+  bindPort: number;
+  forwardAddress: string = '255.255.255.255';
+  forwardPort: number;
+
+  /**
+   * Creates a UDPInterface instance
+   * @param owner The owning Reticulum instance
+   * @param configuration Configuration object
+   */
+  constructor(owner: any, configuration: any) {
+    super();
+
+    this.owner = owner;
+    this.hwMtu = UDPInterface.HW_MTU;
+    this.bitrate = UDPInterface.BITRATE_GUESS;
+    this.IN = true;
+    this.OUT = true;
+
+    const config = Interface.getConfigObj(configuration);
+    this.name = config.name || 'UDP';
+    this.bindAddress = config.address || this.getAddressForIf(config.interface || 'lo');
+    this.bindPort = parseInt(config.port) || 4242;
+    this.forwardAddress = config.forward_ip || this.getBroadcastForIf(config.interface || 'lo');
+    this.forwardPort = parseInt(config.forward_port) || this.bindPort;
+
+    this.startSocket();
+  }
+
+  /**
+   * Gets the IP address for a network interface
+   * @param interfaceName The interface name
+   * @returns The IP address or '127.0.0.1'
+   */
+  private getAddressForIf(interfaceName: string): string {
+    try {
+      const interfaces = os.networkInterfaces();
+      const interfaceAddrs = interfaces[interfaceName];
+      
+      if (interfaceAddrs) {
+        for (const addr of interfaceAddrs) {
+          if (addr.family === 'IPv4') {
+            return addr.address;
+          }
+        }
+      }
+    } catch (e) {
+      // Fall through to default
+    }
+    return '127.0.0.1';
+  }
+
+  /**
+   * Gets the broadcast address for a network interface
+   * @param interfaceName The interface name
+   * @returns The broadcast address or '255.255.255.255'
+   */
+  private getBroadcastForIf(interfaceName: string): string {
+    try {
+      const interfaces = os.networkInterfaces();
+      const interfaceAddrs = interfaces[interfaceName];
+      
+      if (interfaceAddrs) {
+        for (const addr of interfaceAddrs) {
+          if (addr.family === 'IPv4' && addr.broadcast) {
+            return addr.broadcast;
+          }
+        }
+      }
+    } catch (e) {
+      // Fall through to default
+    }
+    return '255.255.255.255';
+  }
+
+  /**
+   * Starts the UDP socket
+   */
+  private startSocket(): void {
+    try {
+      this.socket = dgram.createSocket('udp4');
+
+      this.socket.on('message', (msg, remoteInfo) => {
+        this.processIncoming(msg);
+      });
+
+      this.socket.on('error', (err) => {
+        rnsLog(`UDP socket error: ${err.message}`, LogLevel.ERROR);
+      });
+
+      this.socket.bind(this.bindPort, this.bindAddress, () => {
+        rnsLog(
+          `UDP interface listening on ${this.bindAddress}:${this.bindPort}`,
+          LogLevel.INFO
+        );
+
+        // Enable broadcasting if available
+        try {
+          this.socket!.setBroadcast(true);
+        } catch (e) {
+          // Broadcast not available
+        }
+
+        this.online = true;
+      });
+    } catch (e) {
+      rnsLog(`Error starting UDP socket: ${(e as Error).message}`, LogLevel.ERROR);
+    }
+  }
+
+  /**
+   * Processes incoming data
+   * @param data The received data
+   */
+  processIncoming(data: Buffer): void {
+    this.rxb += data.length;
+    try {
+      this.owner.inbound(data, this);
+    } catch (e) {
+      rnsLog(
+        `Error processing incoming UDP data: ${(e as Error).message}`,
+        LogLevel.ERROR
+      );
+    }
+  }
+
+  /**
+   * Processes outgoing data
+   * @param data The data to transmit
+   */
+  processOutgoing(data: Buffer): void {
+    if (!this.online || !this.socket) return;
+
+    try {
+      this.socket.send(data, this.forwardPort, this.forwardAddress, (err) => {
+        if (err) {
+          rnsLog(`Error sending UDP packet: ${err.message}`, LogLevel.ERROR);
+        } else {
+          this.txb += data.length;
+        }
+      });
+    } catch (e) {
+      rnsLog(`Error in processOutgoing: ${(e as Error).message}`, LogLevel.ERROR);
+    }
+  }
+
+  /**
+   * String representation
+   */
+  toString(): string {
+    return `UDPInterface[${this.name}:${this.bindAddress}:${this.bindPort}]`;
+  }
+}

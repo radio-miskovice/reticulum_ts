@@ -70,9 +70,9 @@ export enum LogDestination {
 
 export const LOG_MAXSIZE = 5 * 1024 * 1024;
 
-export let logfile?: string;
+export let logfile: string | undefined = undefined;
 export let logdest = LogDestination.LOG_STDOUT;
-export let logcall?: (msg: string) => void;
+export let logcall: ((msg: string) => void) | undefined = undefined;
 // export let logtimefmt = "%Y-%m-%d %H:%M:%S";
 // export let logtimefmt_p = "%H:%M:%S.%f";
 export let compact_log_fmt = false;
@@ -83,20 +83,61 @@ const loggingLock = { locked: false };
 
 export function loglevelname(level: LogLevel): string {
   switch (level) {
-    case LogLevel.LOG_CRITICAL: return "[Critical]";
-    case LogLevel.LOG_ERROR: return "[Error]   ";
-    case LogLevel.LOG_WARNING: return "[Warning] ";
-    case LogLevel.LOG_NOTICE: return "[Notice]  ";
-    case LogLevel.LOG_INFO: return "[Info]    ";
-    case LogLevel.LOG_VERBOSE: return "[Verbose] ";
-    case LogLevel.LOG_DEBUG: return "[Debug]   ";
-    case LogLevel.LOG_EXTREME: return "[Extra]   ";
+    case LogLevel.CRITICAL: return "[Critical]";
+    case LogLevel.ERROR: return "[Error]   ";
+    case LogLevel.WARNING: return "[Warning] ";
+    case LogLevel.NOTICE: return "[Notice]  ";
+    case LogLevel.INFO: return "[Info]    ";
+    case LogLevel.VERBOSE: return "[Verbose] ";
+    case LogLevel.DEBUG: return "[Debug]   ";
+    case LogLevel.EXTREME: return "[Extra]   ";
     default: return "Unknown";
   }
 }
 
 export function version(): string {
   return __version__;
+}
+
+/**
+ * Returns the current platform/OS identifier.
+ * @returns Platform string: 'win32', 'darwin', 'linux', 'android', etc.
+ */
+export function hostOS(): string {
+  return process.platform;
+}
+
+/**
+ * Check if running on Windows.
+ * @returns True if on Windows platform
+ */
+export function isWindows(): boolean {
+  return process.platform === 'win32';
+}
+
+/**
+ * Check if running on macOS.
+ * @returns True if on macOS/Darwin platform
+ */
+export function isDarwin(): boolean {
+  return process.platform === 'darwin';
+}
+
+/**
+ * Check if running on Linux.
+ * @returns True if on Linux platform
+ */
+export function isLinux(): boolean {
+  return process.platform === 'linux';
+}
+
+/**
+ * Check if running on Android.
+ * Note: Node.js can run on Android via Termux or NodeJS Mobile.
+ * @returns True if on Android platform
+ */
+export function isAndroid(): boolean {
+  return process.platform === 'android';
 }
 
 export function timestampStr(timeS: number): string {
@@ -109,8 +150,8 @@ export function preciseTimestampStr(timeS: number): string {
   return date.toISOString().slice(11, 23);
 }
 
-export function rnsLog(msg: string, level: LogLevel = LogLevel.LOG_NOTICE, overrideDestination: boolean = false, pt: boolean = false): void {
-  if (loglevel === LogLevel.LOG_NONE) return;
+export function rnsLog(msg: string, level: LogLevel = LogLevel.NOTICE, overrideDestination: boolean = false, pt: boolean = false): void {
+  if (loglevel === LogLevel.NONE) return;
   
   if (loglevel >= level) {
     let logstring: string;
@@ -142,8 +183,8 @@ export function rnsLog(msg: string, level: LogLevel = LogLevel.LOG_NOTICE, overr
         }
       } catch (e) {
         _always_override_destination = true;
-        rnsLog(`Exception occurred while writing log message to log file: ${e}`, LogLevel.LOG_CRITICAL);
-        rnsLog("Dumping future log events to console!", LogLevel.LOG_CRITICAL);
+        rnsLog(`Exception occurred while writing log message to log file: ${(e as Error).message}`, LogLevel.CRITICAL);
+        rnsLog("Dumping future log events to console!", LogLevel.CRITICAL);
         rnsLog(msg, level);
       }
     } else if (logdest === LogDestination.LOG_CALLBACK && logcall !== undefined) {
@@ -151,8 +192,8 @@ export function rnsLog(msg: string, level: LogLevel = LogLevel.LOG_NOTICE, overr
         logcall(logstring);
       } catch (e) {
         _always_override_destination = true;
-        rnsLog(`Exception occurred while calling external log handler: ${e}`, LogLevel.LOG_CRITICAL);
-        rnsLog("Dumping future log events to console!", LogLevel.LOG_CRITICAL);
+        rnsLog(`Exception occurred while calling external log handler: ${(e as Error).message}`, LogLevel.CRITICAL);
+        rnsLog("Dumping future log events to console!", LogLevel.CRITICAL);
         rnsLog(msg, level);
       }
     }
@@ -164,8 +205,8 @@ export function rand(): number {
 }
 
 export function traceException(e: Error): void {
-  rnsLog(`An unhandled ${e.constructor.name} exception occurred: ${e.message}`, LogLevel.LOG_ERROR);
-  rnsLog(e.stack || "", LogLevel.LOG_ERROR);
+  rnsLog(`An unhandled ${e.constructor.name} exception occurred: ${e.message}`, LogLevel.ERROR);
+  rnsLog(e.stack || "", LogLevel.ERROR);
 }
 
 export function hexrep(data: number | number[] | Uint8Array, delimit: boolean = true): string {
@@ -329,3 +370,115 @@ export function exit(code: number = 0): void {
     process.exit(code);
   }
 }
+
+/**
+ * Performance profiling utility for measuring execution time of code blocks.
+ * This is a stub implementation - full functionality to be implemented later.
+ * 
+ * Usage pattern (when fully implemented):
+ * ```
+ * const profiler = Profiler.getProfiler("myOperation");
+ * // Code to profile
+ * profiler.pause();
+ * // Code not profiled
+ * profiler.resume();
+ * ```
+ */
+export class Profiler {
+  private static _ran: boolean = false;
+  private static profilers: Map<string, Profiler> = new Map();
+  private static tags: Map<string, any> = new Map();
+
+  paused: boolean = false;
+  pauseTime: number = 0;
+  pauseStarted?: number;
+  tag?: string;
+  superTag?: string;
+  superProfiler?: Profiler;
+
+  /**
+   * Get or create a profiler instance for a given tag.
+   * @param tag - Identifier for this profiler
+   * @param superTag - Optional parent profiler tag for hierarchical profiling
+   * @returns Profiler instance
+   */
+  static getProfiler(tag?: string, superTag?: string): Profiler {
+    if (tag && Profiler.profilers.has(tag)) {
+      return Profiler.profilers.get(tag)!;
+    }
+    const profiler = new Profiler(tag, superTag);
+    if (tag) {
+      Profiler.profilers.set(tag, profiler);
+    }
+    return profiler;
+  }
+
+  constructor(tag?: string, superTag?: string) {
+    this.tag = tag;
+    this.superTag = superTag;
+    // TODO: Implement super profiler linking
+  }
+
+  /**
+   * Start profiling a code section.
+   * TODO: Implement timing logic
+   */
+  start(): void {
+    // Stub - to be implemented
+  }
+
+  /**
+   * End profiling a code section.
+   * TODO: Implement timing capture
+   */
+  end(): void {
+    // Stub - to be implemented
+  }
+
+  /**
+   * Pause profiling temporarily.
+   * @param pauseStarted - Optional timestamp when pause started
+   */
+  pause(pauseStarted?: number): void {
+    if (!this.paused) {
+      this.paused = true;
+      this.pauseStarted = pauseStarted || Date.now() / 1000;
+      // TODO: Implement pause for super profiler
+    }
+  }
+
+  /**
+   * Resume profiling after pause.
+   */
+  resume(): void {
+    if (this.paused) {
+      this.pauseTime += (Date.now() / 1000) - this.pauseStarted!;
+      this.paused = false;
+      // TODO: Implement resume for super profiler
+    }
+  }
+
+  /**
+   * Check if any profiler has run.
+   * @returns True if profiling has occurred
+   */
+  static ran(): boolean {
+    return Profiler._ran;
+  }
+
+  /**
+   * Get profiling results.
+   * TODO: Implement results collection and statistics
+   * @returns Profiling results object
+   */
+  static results(): any {
+    // Stub - to be implemented
+    return {};
+  }
+}
+
+/**
+ * Convenience function to get a profiler instance.
+ * Alias for Profiler.getProfiler()
+ */
+export const profile = Profiler.getProfiler;

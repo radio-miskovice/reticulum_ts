@@ -34,19 +34,17 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as fsPromises from "fs/promises";
 import * as path from "path";
-import { Transport, TransportType } from "./Transport";
 import * as Cryptography from "./Cryptography";
-import { Token, NAME_HASH_LENGTH, NAME_HASH_BYTES, DERIVED_KEY_LENGTH } from "./Cryptography";
-import { loadX25519PrivateKey } from "./Cryptography";
-import { Reticulum } from "./Reticulum";
 import * as msgpack from "@msgpack/msgpack";
+import { Transport, TransportType } from "./Transport";
+import { Token, NAME_HASH_LENGTH, NAME_HASH_BYTES, DERIVED_KEY_LENGTH, loadX25519PrivateKey, TRUNCATED_HASH_BYTES, exportPrivateBytes, exportPublicBytes, fullHash, truncatedHash, loadEd25519PrivateKey, publicKeyFromBytes, hkdf } from "./Cryptography";
+import { Reticulum } from "./Reticulum";
 import { LogLevel, prettyHexrep, rnsLog, traceException } from "./RNS";
-import { TRUNCATED_HASH_BYTES } from "./Constants";
 import { Packet, ProofDestination, PacketType, PacketHeader, PacketContext, ContextFlag } from "./Packet";
 import { Destination } from "./Destination";
 
 type StoredDestinations = Map<string, [number, Buffer, Buffer, Buffer | undefined]>;
-// value is [timestamp (seconds), packet_hash (Buffer), public_key (Buffer), app_data (string or null)]
+// value is [timestamp (seconds), packet_hash (Buffer), public_key (Buffer), app_data (Buffer or undefined)]
 
 /**
  * This class is used to manage identities in Reticulum. It provides methods
@@ -129,7 +127,7 @@ export class Identity {
       ``from_identity_hash`` argument.
    * @param targetHash  {Buffer} Destination or identity hash 
    * @param fromIdentityHash {boolean} Whether to search based on identity hash instead of destination hash
-   * @returns {Identity}  that can be used to create a {Destination} instance, or null if not found 
+   * @returns {Identity}  that can be used to create a {Destination} instance, or undefined if not found 
    */
   static recall(
     targetHash: Buffer,
@@ -137,7 +135,7 @@ export class Identity {
   ): Identity | undefined {
     if (fromIdentityHash) {
       for (const [destHash, identityData] of Identity.knownDestinations) {
-        if (targetHash.equals(Cryptography.truncatedHash(identityData[2]))) {
+        if (targetHash.equals(truncatedHash(identityData[2]))) {
           const identity = new Identity(false);
           identity.loadPublicKey(identityData[2]);
           identity.appData = identityData[3];
@@ -214,7 +212,7 @@ export class Identity {
             );
           } catch (error) {
             rnsLog(
-              `Could not load known destinations: ${error}`,
+              `Could not load known destinations: ${(error as Error).message}`,
               LogLevel.WARNING,
             );
           }
@@ -238,7 +236,7 @@ export class Identity {
         fs.writeFileSync(knownIdentitiesPath, encoded);
       } catch (error) {
         rnsLog(
-          `Could not persist known destinations: ${error}`,
+          `Could not persist known destinations: ${(error as Error).message}`,
           LogLevel.WARNING,
         );
       } finally {
@@ -302,7 +300,7 @@ export class Identity {
    * @returns {Buffer} Ratchet ID
    */
   static _getRatchetId(ratchetPubBytes: Buffer): Buffer {
-    return Cryptography.fullHash(ratchetPubBytes).subarray(
+    return fullHash(ratchetPubBytes).subarray(
       0,
       NAME_HASH_BYTES
     );
@@ -315,7 +313,7 @@ export class Identity {
    */
   static _ratchetPublicBytes(ratchet: Buffer): Buffer {
     // Convert private key bytes to public key bytes
-    return Cryptography.exportPublicBytes(loadX25519PrivateKey(ratchet));
+    return exportPublicBytes(loadX25519PrivateKey(ratchet));
   }
 
   /**
@@ -326,7 +324,7 @@ export class Identity {
    */
   static _generateRatchet(): Buffer {
     const { privateKey } = crypto.generateKeyPairSync("x25519");
-    return Cryptography.exportPrivateBytes(privateKey);
+    return exportPrivateBytes(privateKey);
   }
 
   /**
@@ -346,7 +344,7 @@ export class Identity {
     };
     const ratchetDir = path.join(Reticulum.storagepath, "ratchets");
     try {
-      const ratchetStat = await fsPromises.stat(ratchetDir).catch(() => null);
+      const ratchetStat = await fsPromises.stat(ratchetDir).catch(() => undefined);
       if (!ratchetStat) {
         await fsPromises.mkdir(ratchetDir, { recursive: true });
       } else {
@@ -627,7 +625,7 @@ export class Identity {
             nameHash,
             announcedIdentity.hash!,
           ]);
-          const expectedHash = Cryptography.fullHash(hashMaterial).subarray(
+          const expectedHash = fullHash(hashMaterial).subarray(
             0,
             TRUNCATED_HASH_BYTES,
           );
@@ -661,11 +659,11 @@ export class Identity {
             );
 
             let signalStr = "";
-            if (packet.rssi !== null || packet.snr !== null) {
+            if (packet.rssi !== undefined || packet.snr !== undefined) {
               signalStr = " [";
-              if (packet.rssi !== null) {
+              if (packet.rssi !== undefined) {
                 signalStr += `RSSI ${packet.rssi}dBm`;
-                if (packet.snr !== null) {
+                if (packet.snr !== undefined) {
                   signalStr += ", ";
                 }
               }
@@ -677,7 +675,7 @@ export class Identity {
 
             if (
               packet.transportId !== undefined &&
-              packet.transportId !== null
+              packet.transportId !== undefined
             ) {
               rnsLog(
                 `Valid announce for ${prettyHexrep(destinationHash)} ${
@@ -758,7 +756,7 @@ export class Identity {
    * Can be used to load previously created and saved identities into Reticulum.
    *
    * @param {Buffer} prvBytes - The bytes of a saved private key. **HAZARD!** Never use this to generate a new key by feeding random data in prvBytes.
-   * @returns An Identity instance, or null if the bytes data was invalid.
+   * @returns An Identity instance, or undefined if the bytes data was invalid.
    */
   static fromBytes(prvBytes: Buffer): Identity | undefined {
     const identity = new Identity(false);
@@ -770,7 +768,7 @@ export class Identity {
    * Can be used to load previously created and saved identities into Reticulum.
    *
    * @param {string} filePath - The full path to the saved Identity data.
-   * @returns An Identity instance, or null if the loaded data was invalid.
+   * @returns An Identity instance, or undefined if the loaded data was invalid.
    */
   static fromFile(filePath: string): Identity | undefined {
     const identity = new Identity(false);
@@ -812,7 +810,7 @@ export class Identity {
       return true;
     } catch (e) {
       rnsLog(`Error while saving identity to ${filePath}`, LogLevel.ERROR);
-      rnsLog(`The contained exception was: ${e}`, LogLevel.ERROR);
+      rnsLog(`The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
       return false;
     }
   }
@@ -824,16 +822,16 @@ export class Identity {
     // Generate X25519 key pair for encryption
     const x25519KeyPair = crypto.generateKeyPairSync("x25519");
     this.prv = x25519KeyPair.privateKey;
-    this.prvBytes = Cryptography.exportPrivateBytes(this.prv);
+    this.prvBytes = exportPrivateBytes(this.prv);
     this.pub = x25519KeyPair.publicKey;
-    this.pubBytes = Cryptography.exportPublicBytes(this.pub);
+    this.pubBytes = exportPublicBytes(this.pub);
 
     // Generate Ed25519 key pair for signing
     const ed25519KeyPair = crypto.generateKeyPairSync("ed25519");
     this.sigPrv = ed25519KeyPair.privateKey;
-    this.sigPrvBytes = Cryptography.exportPrivateBytes(this.sigPrv);
+    this.sigPrvBytes = exportPrivateBytes(this.sigPrv);
     this.sigPub = ed25519KeyPair.publicKey;
-    this.sigPubBytes = Cryptography.exportPublicBytes(this.sigPub);
+    this.sigPubBytes = exportPublicBytes(this.sigPub);
     this.updateHashes();
   }
 
@@ -872,14 +870,14 @@ export class Identity {
       this.prvBytes = prvBytes.subarray(0, keysize);
       this.sigPrvBytes = prvBytes.subarray(keysize);
       // Load private keys
-      this.prv = Cryptography.loadX25519PrivateKey(this.prvBytes);
-      this.sigPrv = Cryptography.loadEd25519PrivateKey(this.sigPrvBytes);
+      this.prv = loadX25519PrivateKey(this.prvBytes);
+      this.sigPrv = loadEd25519PrivateKey(this.sigPrvBytes);
       // Derive public keys
       this.pub = crypto.createPublicKey(this.prv);
-      this.pubBytes = Cryptography.exportPublicBytes(this.pub);
+      this.pubBytes = exportPublicBytes(this.pub);
 
       this.sigPub = crypto.createPublicKey(this.sigPrv);
-      this.sigPubBytes = Cryptography.exportPublicBytes(this.sigPub);
+      this.sigPubBytes = exportPublicBytes(this.sigPub);
 
       this.updateHashes();
       return true;
@@ -910,6 +908,15 @@ export class Identity {
   }
 
   /**
+   * Gets the signing private key for controlled access.
+   * Used by Link to access the identity's signing key without exposing the private property.
+   * @returns {crypto.KeyObject | undefined} The Ed25519 signing private key, or undefined if not loaded
+   */
+  getSigningPrivateKey(): crypto.KeyObject | undefined {
+    return this.sigPrv;
+  }
+
+  /**
    * Load a public key into the instance.
    * TODO: verify if this method is called immediately after loadPrivateKey in any file in this project
    * (if so, we can optimize by avoiding double loading of public key).
@@ -922,8 +929,8 @@ export class Identity {
       this.pubBytes = pubBytes.subarray(0, keysize);
       this.sigPubBytes = pubBytes.subarray(keysize);
 
-      this.pub = Cryptography.publicKeyFromBytes(this.pubBytes, "X25519");
-      this.sigPub = Cryptography.publicKeyFromBytes(
+      this.pub = publicKeyFromBytes(this.pubBytes, "X25519");
+      this.sigPub = publicKeyFromBytes(
         this.sigPubBytes,
         "Ed25519",
       );
@@ -942,7 +949,7 @@ export class Identity {
    * Update the identity hashes based on the current public key.
    */
   updateHashes(): void {
-    this.hash = Cryptography.truncatedHash(this.getPublicKey());
+    this.hash = truncatedHash(this.getPublicKey());
     this.hexhash = this.hash.toString("hex");
   }
 
@@ -999,7 +1006,7 @@ export class Identity {
 
     // Generate ephemeral key pair
     const ephemeralKeyPair = crypto.generateKeyPairSync("x25519");
-    const ephemeralPubBytes = Cryptography.exportPublicBytes(
+    const ephemeralPubBytes = exportPublicBytes(
       ephemeralKeyPair.publicKey,
     );
 
@@ -1007,19 +1014,16 @@ export class Identity {
     const sharedSecret = crypto.diffieHellman({
       privateKey: ephemeralKeyPair.privateKey,
       publicKey: ratchet
-        ? Cryptography.publicKeyFromBytes(ratchet, "X25519")
+        ? publicKeyFromBytes(ratchet, "X25519")
         : this.pub,
     });
 
     // Derive encryption key
-    const derivedKey = Buffer.from(
-      crypto.hkdfSync(
-        "sha256",
-        sharedSecret,
-        this.getSalt(),
-        this.getContext(),
-        DERIVED_KEY_LENGTH,
-      ),
+    const derivedKey = hkdf(
+      DERIVED_KEY_LENGTH,
+      sharedSecret,
+      this.getSalt(),
+      this.getContext()
     );
 
     const token = new Token(derivedKey); // encapsulates encryption and signing; mode inferred from key length
@@ -1059,7 +1063,7 @@ export class Identity {
       const keysize = Identity.KEYSIZE_BYTES / 2;
       // Token format: [ephemeral_public_key (keysize bytes)][IV (16 bytes)][ciphertext][HMAC (32 bytes)]
       const peerPubBytes = ciphertextToken.subarray(0, keysize);
-      const peerPub = Cryptography.publicKeyFromBytes(peerPubBytes, "X25519");
+      const peerPub = publicKeyFromBytes(peerPubBytes, "X25519");
       const ciphertext = ciphertextToken.subarray(keysize);
 
       let plaintext: Buffer | undefined = undefined;
@@ -1069,9 +1073,9 @@ export class Identity {
       if (ratchets) {
         for (const ratchet of ratchets) {
           try {
-            const ratchetPrv = Cryptography.loadX25519PrivateKey(ratchet);
+            const ratchetPrv = loadX25519PrivateKey(ratchet);
             const ratchetId = Identity._getRatchetId(
-              Cryptography.exportPublicBytes(
+              exportPublicBytes(
                 crypto.createPublicKey(ratchetPrv),
               ),
             );
@@ -1135,14 +1139,11 @@ export class Identity {
     try {
       // Derive a key from the shared secret using HKDF with SHA256.
       // This provides key separation and expansion for security.
-      const derivedKey = Buffer.from(
-        crypto.hkdfSync(
-          "sha256",
-          sharedKey,
-          this.getSalt(),
-          this.getContext(),
-          DERIVED_KEY_LENGTH,
-        ),
+      const derivedKey = hkdf(
+        DERIVED_KEY_LENGTH,
+        sharedKey,
+        this.getSalt(),
+        this.getContext()
       );
       // Token handles both encryption and authentication (HMAC verification).
       // The derived key length determines the cipher mode (AES-128, AES-256, etc).
@@ -1171,7 +1172,7 @@ export class Identity {
         "Signing failed because identity does not hold a private key",
       );
     }
-    return crypto.sign(null, message, this.sigPrv);
+    return crypto.sign(undefined, message, this.sigPrv);
   }
 
   /**
@@ -1189,7 +1190,7 @@ export class Identity {
       );
     }
     try {
-      return crypto.verify(null, message, this.sigPub, signature);
+      return crypto.verify(undefined, message, this.sigPub, signature);
     } catch {
       return false;
     }
@@ -1222,7 +1223,7 @@ export class Identity {
       packet.receivingInterface,
     );
     proof.send().catch((e) => {
-      rnsLog(`Failed to send proof packet: ${e}`, LogLevel.ERROR);
+      rnsLog(`Failed to send proof packet: ${(e as Error).message}`, LogLevel.ERROR);
     });
   }
 

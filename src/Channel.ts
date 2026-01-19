@@ -238,7 +238,7 @@ export class Channel {
   ): void {
     const msgtype = (messageClass as any).MSGTYPE;
 
-    if (msgtype === null || msgtype === undefined) {
+    if (msgtype === undefined || msgtype === undefined) {
       throw new ChannelException(
         CEType.ME_INVALID_MSG_TYPE,
         `${messageClass.name} has invalid MSGTYPE class attribute.`
@@ -277,7 +277,7 @@ export class Channel {
     }
   }
 
-  _shutdown(): void {
+  private _shutdown(): void {
     this._messageCallbacks = [];
     this._clearRings();
   }
@@ -325,7 +325,7 @@ export class Channel {
           return;
         }
       } catch (e) {
-        console.error(`Channel error in message callback: ${e}`);
+        console.error(`Channel error in message callback: ${(e as Error).message}`);
       }
     }
   }
@@ -370,7 +370,7 @@ export class Channel {
         this._runCallbacks(m);
       }
     } catch (e) {
-      console.error(`Error receiving data on channel: ${e}`);
+      console.error(`Error receiving data on channel: ${(e as Error).message}`);
     }
   }
 
@@ -550,6 +550,14 @@ export class Channel {
   close(): void {
     this._shutdown();
   }
+
+  /**
+   * Implements Disposable interface for use with explicit resource management
+   * (using declare syntax when available)
+   */
+  [Symbol.dispose](): void {
+    this.close();
+  }
 }
 
 /**
@@ -598,7 +606,7 @@ export class LinkChannelOutlet extends ChannelOutletBase {
   }
 
   getPacketState(packet: any): MessageState {
-    if (packet.receipt === null || packet.receipt === undefined) {
+    if (packet.receipt === undefined || packet.receipt === undefined) {
       return MessageState.MSGSTATE_FAILED;
     }
 
@@ -667,6 +675,6 @@ export class LinkChannelOutlet extends ChannelOutletBase {
     if (packet && typeof packet.getHash === 'function') {
       return packet.getHash();
     }
-    return null;
+    return undefined;
   }
 }

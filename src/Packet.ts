@@ -198,7 +198,7 @@ export class Packet {
    * @param context_flag - The context flag value
    */
   constructor(
-    destination: Destination | Link | ProofDestination | null,
+    destination: Destination | Link | ProofDestination | undefined,
     data: Buffer,
     packet_type: PacketType = PacketType.DATA,
     context: PacketContext = PacketContext.NONE,
@@ -471,7 +471,7 @@ export class Packet {
       return true;
     } catch (e) {
       rnsLog(
-        `Received malformed packet, dropping it. The contained exception was: ${e}`,
+        `Received malformed packet, dropping it. The contained exception was: ${(e as Error).message}`,
         LogLevel.EXTREME
       );
       return false;
@@ -640,9 +640,9 @@ export class Packet {
 
   /**
    * Gets the physical layer Received Signal Strength Indication if available.
-   * @returns {number | null} The RSSI value in dBm, or null if not available
+   * @returns {number | undefined} The RSSI value in dBm, or undefined if not available
    */
-  getRssi(): number | null {
+  getRssi(): number | undefined {
     if (this.rssi !== undefined) {
       return this.rssi;
     } else {
@@ -652,9 +652,9 @@ export class Packet {
 
   /**
    * Gets the physical layer Signal-to-Noise Ratio if available.
-   * @returns {number | null} The SNR value in dB, or null if not available
+   * @returns {number | undefined} The SNR value in dB, or undefined if not available
    */
-  getSnr(): number | null {
+  getSnr(): number | undefined {
     if (this.snr !== undefined) {
       return this.snr;
     } else {
@@ -664,9 +664,9 @@ export class Packet {
 
   /**
    * Gets the physical layer Link Quality if available.
-   * @returns {number | null} The link quality value, or null if not available
+   * @returns {number | undefined} The link quality value, or undefined if not available
    */
-  getQ(): number | null {
+  getQ(): number | undefined {
     if (this.q !== undefined) {
       return this.q;
     } else {
@@ -789,7 +789,7 @@ export class PacketReceipt {
    * Validates a raw proof for a link.
    * @param {Buffer} proof - The raw proof data
    * @param {Link} link - The link to validate against
-   * @param {Packet | null} [proofPacket=null] - The proof packet if available
+   * @param {Packet | undefined} [proofPacket=undefined] - The proof packet if available
    * @returns {boolean} True if the proof is valid, false otherwise
    */
   validateLinkProof(proof: Buffer, link: Link, proofPacket?: Packet): boolean {
@@ -816,7 +816,7 @@ export class PacketReceipt {
                 `An error occurred while evaluating external delivery callback for ${link}`,
                 LogLevel.ERROR
               );
-              rnsLog(`The contained exception was: ${e}`, LogLevel.ERROR);
+              rnsLog(`The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
               traceException(e as Error);
             }
           }
@@ -838,7 +838,7 @@ export class PacketReceipt {
   /**
    * Validates a raw proof buffer.
    * @param {Buffer} proof - The raw proof data
-   * @param {Packet | null} [proofPacket=null] - The proof packet if available
+   * @param {Packet | undefined} [proofPacket=undefined] - The proof packet if available
    * @returns {boolean} True if the proof is valid, false otherwise
    */
   validateProof(proof: Buffer, proofPacket?: Packet): boolean {
@@ -870,7 +870,7 @@ export class PacketReceipt {
               this.callbacks.delivery(this);
             } catch (e) {
               rnsLog(
-                `Error while executing proof validated callback. The contained exception was: ${e}`,
+                `Error while executing proof validated callback. The contained exception was: ${(e as Error).message}`,
                 LogLevel.ERROR
               );
             }
@@ -911,7 +911,7 @@ export class PacketReceipt {
             this.callbacks.delivery(this);
           } catch (e) {
             rnsLog(
-              `Error while executing proof validated callback. The contained exception was: ${e}`,
+              `Error while executing proof validated callback. The contained exception was: ${(e as Error).message}`,
               LogLevel.ERROR
             );
           }
