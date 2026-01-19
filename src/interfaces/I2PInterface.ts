@@ -109,8 +109,8 @@ export class I2PInterfacePeer extends Interface {
 
   parentInterface: any;
   name: string;
-  targetI2pDest: string | null = null;
-  socket: any = null;
+  targetI2pDest: string | undefined = undefined;
+  socket: any = undefined;
 
   /**
    * Creates an I2PInterfacePeer instance
@@ -132,8 +132,9 @@ export class I2PInterfacePeer extends Interface {
     this.parentInterface = parentInterface;
     this.owner = owner;
     this.name = name;
-    this.targetI2pDest = targetI2pDest || null;
-    this.socket = connectedSocket || null;
+    this.mode = IFMode.FULL;
+    this.targetI2pDest = targetI2pDest || undefined;
+    this.socket = connectedSocket || undefined;
   }
 
   /**

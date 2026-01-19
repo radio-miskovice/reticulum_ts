@@ -667,7 +667,7 @@ export class Identity {
                   signalStr += ", ";
                 }
               }
-              if (packet.snr !== null) {
+              if (packet.snr !== undefined) {
                 signalStr += `SNR ${packet.snr}dB`;
               }
               signalStr += "]";

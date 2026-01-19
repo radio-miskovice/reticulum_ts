@@ -33,7 +33,9 @@
 import { Interface, IFMode } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import * as net from 'net';
-import * as os from 'os';
+// import * as os from 'os';
+import { Transport } from '../Transport';
+import type { ConfigItem } from '../vendor/config_object';
 
 /**
  * KISS protocol constants for TCP transport
@@ -103,8 +105,8 @@ export class TCPClientInterface extends Interface {
   static readonly DEFAULT_IFAC_SIZE = 16;
   static readonly RECONNECT_WAIT = 5;
 
-  owner: any;
-  socket: net.Socket | null = null;
+  owner: Transport;
+  socket: net.Socket | undefined = undefined;
   targetHost: string;
   targetPort: number;
   framebuffer: Buffer = Buffer.alloc(0);
@@ -117,10 +119,11 @@ export class TCPClientInterface extends Interface {
    * @param configuration Configuration object
    * @param connectedSocket Already connected socket
    */
-  constructor(owner: any, configuration: any, connectedSocket?: net.Socket) {
+  constructor(owner: any, configuration: ConfigItem, connectedSocket?: net.Socket) {
     super();
 
     this.owner = owner;
+    this.mode = IFMode.FULL;
     this.hwMtu = TCPClientInterface.HW_MTU;
     this.bitrate = TCPClientInterface.BITRATE_GUESS;
 
@@ -156,11 +159,13 @@ export class TCPClientInterface extends Interface {
       this.socket.on('connect', () => {
         rnsLog(`Connected to ${this.targetHost}:${this.targetPort}`, LogLevel.INFO);
         this.online = true;
-        this.startReadLoop();
+        // this is not needed with event-based data handling
+        // kept only for reference
+        // this.startReadLoop();
       });
 
       this.socket.on('data', (data) => {
-        this.handleData(data);
+        this.handleData(data); // this event replaces read loop
       });
 
       this.socket.on('close', () => {
@@ -202,15 +207,63 @@ export class TCPClientInterface extends Interface {
    * Processes complete frames from the buffer
    */
   private processFrames(): void {
-    // TODO: Implement frame processing based on framing type (KISS/HDLC)
+    // Standard HDLC framing
+    let flagsRemaining = true;
+    while (flagsRemaining) {
+      const frameStart = this.framebuffer.indexOf(HDLC.FLAG);
+      if (frameStart !== -1) {
+        const frameEnd = this.framebuffer.indexOf(HDLC.FLAG, frameStart + 1);
+        if (frameEnd !== -1) {
+          // Extract frame between flags
+          let frame = this.framebuffer.subarray(frameStart + 1, frameEnd);
+          
+          // Unescape HDLC sequences
+          frame = HDLC.unescape(frame);
+          
+          // Process frame if it's large enough
+          if (frame.length > 0) {
+            this.processIncoming(frame);
+          }
+          
+          // Remove processed frame from buffer
+          this.framebuffer = this.framebuffer.subarray(frameEnd);
+        } else {
+          flagsRemaining = false;
+        }
+      } else {
+        flagsRemaining = false;
+      }
+    }
   }
 
   /**
-   * Starts the read loop
+   * Processes incoming frame data
+   * @param data The frame data to process
    */
-  private startReadLoop(): void {
-    // TODO: Implement read loop if needed (event-based is already set up)
+  private processIncoming(data: Buffer): void {
+    if (this.online) {
+      this.rxb += data.length;
+      // TODO: owner type is Transport but should support inbound() method - verify Transport.inbound() signature
+      // the problem is that here we assume owner is Transport instance 
+      // but Transport class has all members static only... 
+      // it is not clear what Mark had in mind here
+      // Python has peculiaritys with class and instance methods:
+      // you may call static (class) methods on instances as well
+      // TODO: need to figure out what was the intention here
+      this.owner.inbound(data, this);
+    }
   }
+
+  // `read loop` makes no sense in typescript with event-based socket handling
+  // unlike in python where it is a real loop running in a separate thread.
+  // keep the method for reference only
+  // /**
+  //  * Starts the read loop
+  //  */
+  // private startReadLoop(): void {
+  //   // TODO: Complex - requires implementing Transport.synthesize_tunnel() and coordination with Transport layer
+  //   // Event-based data handling via socket.on('data') is already functioning
+  // }
 
   /**
    * Processes outgoing data
@@ -220,7 +273,15 @@ export class TCPClientInterface extends Interface {
     if (!this.online || !this.socket) return;
 
     try {
-      this.socket.write(data);
+      // Frame data with HDLC flags and escaping
+      const escaped = HDLC.escape(data);
+      const framed = Buffer.concat([
+        Buffer.from([HDLC.FLAG]),
+        escaped,
+        Buffer.from([HDLC.FLAG])
+      ]);
+      
+      this.socket.write(framed);
       this.txb += data.length;
     } catch (e) {
       rnsLog(`Error sending data: ${(e as Error).message}`, LogLevel.ERROR);
@@ -247,18 +308,26 @@ export class TCPServerInterface extends Interface {
   owner: any;
   bindAddress: string = '0.0.0.0';
   bindPort: number;
-  server: net.Server | null = null;
-  clients: Map<string, TCPClientInterface> = new Map();
+  server: net.Server | undefined = undefined;
+  spawnedInterfaces: Map<string, TCPClientInterface> = new Map();
+
+  /**
+   * Gets the number of connected clients (computed property like Python)
+   */
+  get clients(): number {
+    return this.spawnedInterfaces.size;
+  }
 
   /**
    * Creates a TCPServerInterface instance
    * @param owner The owning Reticulum instance
    * @param configuration Configuration object
    */
-  constructor(owner: any, configuration: any) {
+  constructor(owner: any, configuration: ConfigItem) {
     super();
 
     this.owner = owner;
+    this.mode = IFMode.FULL;
     this.hwMtu = TCPServerInterface.HW_MTU;
     this.bitrate = TCPServerInterface.BITRATE_GUESS;
 

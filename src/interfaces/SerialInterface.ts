@@ -106,7 +106,7 @@ export class SerialInterface extends Interface {
   parity: string = 'N';
   stopbits: number = 1;
   timeout: number = 100;
-  serial: any = null;
+  serial: any = undefined;
   bitrate: number;
 
   /**

@@ -116,7 +116,7 @@ export class WeaveInterface extends Interface {
   owner: any;
   port: string;
   baudrate: number = 115200;
-  serial: any = null;
+  serial: any = undefined;
   framebuffer: Buffer = Buffer.alloc(0);
   timeout: number = 100;
 

@@ -321,7 +321,7 @@ export class Resource {
       resource.totalParts = Math.ceil((resource.size ?? 0) / resource.sdu);
       resource.receivedCount = 0;
       resource.outstandingParts = 0;
-      resource.parts = new Array(resource.totalParts).fill(null);
+      resource.parts = new Array(resource.totalParts).fill(undefined);
       resource.window = Resource.WINDOW;
       resource.windowMax = Resource.WINDOW_MAX_SLOW;
       resource.windowMin = Resource.WINDOW_MIN;
@@ -344,7 +344,7 @@ export class Resource {
       resource.split = adv.l > 1;
       resource.hasMetadata = !!adv.x;
       
-      resource.hashmap = new Array(resource.totalParts).fill(null);
+      resource.hashmap = new Array(resource.totalParts).fill(undefined);
       resource.hashmapHeight = 0;
       resource.waitingForHmu = false;
       resource.receivingPart = false;
@@ -373,11 +373,11 @@ export class Resource {
         return resource;
       } else {
         console.log(`Ignoring resource advertisement for ${resource.hash?.toString('hex')}, resource already transferring`);
-        return null;
+        return undefined;
       }
     } catch (e) {
       console.log('Could not decode resource advertisement, dropping resource');
-      return null;
+      return undefined;
     }
   }
 
@@ -399,7 +399,7 @@ export class Resource {
     } = {}
   ) {
     const {
-      metadata = null,
+      metadata = undefined,
       advertise = true,
       autoCompress = true,
       callback,
@@ -416,7 +416,7 @@ export class Resource {
     let resourceData: Buffer | undefined = undefined;
 
     // Handle data size calculation and file/buffer processing
-    if (data !== undefined && data !== null) {
+    if (data !== undefined) {
       if (Buffer.isBuffer(data)) {
         dataSize = data.length;
       } else if (typeof (data as any).read === 'function') {
@@ -459,7 +459,7 @@ export class Resource {
     }
 
     // Handle metadata
-    if (metadata !== null) {
+    if (metadata !== undefined) {
       // Serialize metadata using msgpack for compact binary representation
       const packed_metadata = msgpack.encode(metadata);
       const metadata_size = packed_metadata.length;
@@ -482,7 +482,7 @@ export class Resource {
     }
 
     // Process data and determine if splitting is needed
-    if (data !== undefined && data !== null) {
+    if (data !== undefined) {
       // Check if we need to convert small buffer into temp file
       if (Buffer.isBuffer(data) && this.metadataSize + data.length > Resource.MAX_EFFICIENT_SIZE) {
         // For large buffers, we'd normally create a temp file
@@ -551,7 +551,7 @@ export class Resource {
     }
 
     // Initialize data if provided
-    if (data !== undefined && data !== null && Buffer.isBuffer(data)) {
+    if (data !== undefined && Buffer.isBuffer(data)) {
       this.initiator = true;
       this.callback = callback;
       this.uncompressedData = data;
@@ -715,7 +715,7 @@ export class Resource {
       
       for (let i = 0; i < hashes; i++) {
         const idx = i + segment * seg_len;
-        if (this.hashmap![idx] === null) {
+        if (this.hashmap![idx] === undefined) {
           this.hashmapHeight++;
         }
         this.hashmap![idx] = hashmap.subarray(
@@ -1011,12 +1011,12 @@ export class Resource {
       if (sleepTime === 0) {
         rnsLog('Warning! Link watchdog sleep time of 0!', LogLevel.DEBUG);
       }
-      if (sleepTime === null || sleepTime < 0) {
+      if (sleepTime === undefined || sleepTime < 0) {
         rnsLog('Timing error, cancelling resource transfer.', LogLevel.ERROR);
         this.cancel();
       }
       
-      if (sleepTime !== null) {
+      if (sleepTime !== undefined) {
         await this.sleep(Math.min(sleepTime * 1000, Resource.WATCHDOG_MAX_SLEEP * 1000));
       }
     }
@@ -1286,7 +1286,7 @@ export class Resource {
         
         for (const mapHash of this.hashmap!.slice(consecutiveIndex, consecutiveIndex + this.window)) {
           if (mapHash && mapHash.equals(partHash)) {
-            if (this.parts[i] === null) {
+            if (this.parts[i] === undefined) {
               // Insert data into parts list
               this.parts[i] = partData;
               this.rttRxdBytes += partData.length;
@@ -1299,7 +1299,7 @@ export class Resource {
               }
               
               let cp = this.consecutiveCompletedHeight + 1;
-              while (cp < this.parts.length && this.parts[cp] !== null) {
+              while (cp < this.parts.length && this.parts[cp] !== undefined) {
                 this.consecutiveCompletedHeight = cp;
                 cp += 1;
               }
@@ -1395,10 +1395,10 @@ export class Resource {
       
       // Scan through window to find missing parts
       for (const part of this.parts.slice(searchStart, searchStart + searchSize)) {
-        if (part === null) {
+        if (part === undefined) {
           // This part is missing - check if we have its hash in hashmap
           const partHash = this.hashmap![pn];
-          if (partHash !== null && partHash !== undefined) {
+          if (partHash !== undefined) {
             // We have the hash - request this part
             requestedHashes = Buffer.concat([requestedHashes, partHash]);
             this.outstandingParts++;

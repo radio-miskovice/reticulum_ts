@@ -41,7 +41,7 @@ import { Identity } from "./Identity";
 import * as Cryptography from "./Cryptography";
 import { Interface, IFMode } from "./interfaces/Interface";
 import * as RNS from "./RNS";
-import { booleanFrom, parseConfig } from "./vendor/config_object";
+import { booleanFrom, ConfigObj } from "./vendor/config_object";
 import { LogLevel, rnsLog } from "./RNS";
 
 export let loglevel = LogLevel.NOTICE;
@@ -104,8 +104,8 @@ export class Reticulum {
   static readonly PERSIST_INTERVAL = 60 * 60 * 12;
   static readonly GRACIOUS_PERSIST_INTERVAL = 60 * 5;
 
-  static router: any = null;
-  static config: any = null;
+  static router?: any ;
+  static config?: ConfigObj ;
 
   static userdir = os.homedir();
   static configdir?: string;
@@ -130,7 +130,7 @@ export class Reticulum {
   private local_socket_path?: string;
   private share_instance = true;
   private shared_instance_type?: string;
-  private rpc_listener: any = null;
+  private rpc_listener: any = undefined;
   private rpc_key?: Buffer;
   private rpc_type = "AF_INET";
   private use_af_unix = false;
@@ -138,14 +138,14 @@ export class Reticulum {
   private requested_loglevel?: number;
   private requested_verbosity?: number;
   private is_shared_instance = false;
-  private shared_instance_interface: any = null;
+  private shared_instance_interface: any = undefined;
   private require_shared = false;
   private is_connected_to_shared_instance = false;
   private is_standalone_instance = false;
   private jobs_thread?: NodeJS.Timeout;
   private last_data_persist = Date.now() / 1000;
   private last_cache_clean = 0;
-  private rpc_addr: any = null;
+  private rpc_addr?: any;
   static panicOnInterfaceError: any;
 
   // Static Methods
@@ -287,7 +287,8 @@ export class Reticulum {
     if (fs.existsSync(Reticulum.configpath)) {
       try {
         const configContent = fs.readFileSync(Reticulum.configpath, "utf-8");
-        Reticulum.config = parseConfig(configContent);
+        // Reticulum.config = parseConfig(configContent);
+        Reticulum.config = new ConfigObj(configContent);
       } catch (e) {
         console.error("Could not parse configuration:", (e as Error).message);
         process.exit(1);
@@ -322,11 +323,11 @@ loglevel = 4
 
   private __applyConfig(): void {
     // Apply configuration settings
-    if (Reticulum.config?.logging) {
-      for (const option in Reticulum.config.logging) {
-        const value = Reticulum.config.logging[option];
-        if (option === "loglevel" && this.requested_loglevel === null) {
-          loglevel = parseInt(value);
+    const loggingSection = Reticulum.config?.getSection("logging");
+    if (loggingSection) {
+      for (const [option, value] of loggingSection) {
+        if (option === "loglevel" && this.requested_loglevel === undefined) {
+          loglevel = parseInt(value as string);
           if (this.requested_verbosity !== undefined) {
             loglevel += this.requested_verbosity;
           }
@@ -340,21 +341,21 @@ loglevel = 4
       }
     }
 
-    if (Reticulum.config?.reticulum) {
-      for (const option in Reticulum.config.reticulum) {
-        const value = Reticulum.config.reticulum[option];
+    const reticulumSection = Reticulum.config?.getSection("reticulum");
+    if (reticulumSection) {
+      for (const [option, value] of reticulumSection) {
 
         if (option === "share_instance") {
-          this.share_instance = booleanFrom(value);
+          this.share_instance = booleanFrom(value as string);
         }
 
         if (option === "instance_name") {
-          this.local_socket_path = value;
+          this.local_socket_path = value as string;
         }
 
         if (option === "shared_instance_type") {
-          if (this.shared_instance_type === null) {
-            const typeValue = value.toLowerCase();
+          if (this.shared_instance_type === undefined) {
+            const typeValue = (value as string).toLowerCase();
             if (typeValue === "tcp" || typeValue === "unix") {
               this.shared_instance_type = typeValue;
             }
@@ -362,16 +363,16 @@ loglevel = 4
         }
 
         if (option === "shared_instance_port") {
-          this.local_interface_port = parseInt(value);
+          this.local_interface_port = parseInt(value as string);
         }
 
         if (option === "instance_control_port") {
-          this.local_control_port = parseInt(value);
+          this.local_control_port = parseInt(value as string);
         }
 
         if (option === "rpc_key") {
           try {
-            this.rpc_key = Buffer.from(value, "hex");
+            this.rpc_key = Buffer.from(value as string, "hex");
           } catch (e) {
             console.error(
               "Invalid shared instance RPC key specified, falling back to default key"
@@ -381,19 +382,19 @@ loglevel = 4
         }
 
         if (option === "enable_transport") {
-          if (booleanFrom(value)) {
+          if (booleanFrom(value as string)) {
             Reticulum.__transport_enabled = true;
           }
         }
 
         if (option === "link_mtu_discovery") {
-          if (booleanFrom(value)) {
+          if (booleanFrom(value as string)) {
             Reticulum.__link_mtu_discovery = true;
           }
         }
 
         if (option === "enable_remote_management") {
-          if (booleanFrom(value)) {
+          if (booleanFrom(value as string)) {
             Reticulum.__remote_management_enabled = true;
           }
         }
@@ -403,13 +404,13 @@ loglevel = 4
           const destLen = (Reticulum.TRUNCATED_HASHLENGTH / 8) * 2;
 
           for (const hexhash of allowedList) {
-            if (hexhash.length !== destLen) {
+            if ((hexhash as string).length !== destLen) {
               throw new Error(
                 `Identity hash length for remote management ACL ${hexhash} is invalid`
               );
             }
             try {
-              const allowedHash = Buffer.from(hexhash, "hex");
+              const allowedHash = Buffer.from(hexhash as string, "hex");
               if (
                 !Transport.remoteManagementAllowed.some((h) =>
                   h.equals(allowedHash)
@@ -426,19 +427,19 @@ loglevel = 4
         }
 
         if (option === "respond_to_probes") {
-          if (booleanFrom(value)) {
+          if (booleanFrom(value as string)) {
             Reticulum.__allow_probes = true;
           }
         }
 
         if (option === "panic_on_interface_error") {
-          if (booleanFrom(value)) {
+          if (booleanFrom(value as string)) {
             Reticulum.panic_on_interface_error = true;
           }
         }
 
         if (option === "use_implicit_proof") {
-          Reticulum.__use_implicit_proof = booleanFrom(value);
+          Reticulum.__use_implicit_proof = booleanFrom(value as string);
         }
       }
     }
@@ -449,7 +450,7 @@ loglevel = 4
       this.use_af_unix = true;
     }
 
-    if (this.local_socket_path === null && this.use_af_unix) {
+    if (this.local_socket_path === undefined && this.use_af_unix) {
       this.local_socket_path = "default";
     }
 
@@ -458,12 +459,15 @@ loglevel = 4
     if (this.is_shared_instance || this.is_standalone_instance) {
       rnsLog("Bringing up system interfaces...", LogLevel.VERBOSE);
       let interface_names: string[] = [];
-      for (const name in Reticulum.config["interfaces"]) {
-        if (!interface_names.includes(name)) {
-          const c = Reticulum.config["interfaces"][name];
-          const interfaceMode = Interface;
+      const interfaces = Reticulum.config?.getSection("interfaces");
+      if (interfaces) {
+        for (const [name, config] of interfaces) {
+          if (!interface_names.includes(name)) {
+            const c = config;
+            const interfaceMode = Interface;
+          }
+          interface_names.push(name);
         }
-        interface_names.push(name);
       }
     }
   }
@@ -485,7 +489,7 @@ loglevel = 4
   }
 
   private __startJobs(): void {
-    if (this.jobs_thread === null) {
+    if (this.jobs_thread === undefined) {
       this.jobs_thread = setInterval(
         () => this.__jobs(),
         Reticulum.JOB_INTERVAL * 1000
@@ -529,8 +533,8 @@ loglevel = 4
     announce_rate_penalty?: number
   ): void {
     if (!this.is_connected_to_shared_instance) {
-      if (iface !== null && iface instanceof Interface) {
-        if (mode === null) {
+      if (iface !== undefined && iface instanceof Interface) {
+        if (mode === undefined) {
           mode = IFMode.FULL;
         }
         iface.mode = mode; // FIXME
@@ -547,7 +551,7 @@ loglevel = 4
         }
 
         iface.announceCap =
-          announce_cap !== null ? announce_cap : Reticulum.ANNOUNCE_CAP / 100.0;
+          announce_cap !== undefined ? announce_cap : Reticulum.ANNOUNCE_CAP / 100.0;
         iface.announceRateTarget = announce_rate_target;
         iface.announceRateGrace = announce_rate_grace;
         iface.announceRatePenalty = announce_rate_penalty;
@@ -580,7 +584,7 @@ loglevel = 4
             64,
             ifac_origin_hash,
             this.ifac_salt,
-            null
+            undefined
           );
 
           iface.ifacIdentity = Identity.fromBytes(iface.ifacKey);
@@ -620,7 +624,7 @@ loglevel = 4
       "RPC client not yet fully implemented in TypeScript",
       LogLevel.WARNING
     );
-    return null;
+    return undefined;
   }
 
   getInterfaceStats(): any {
@@ -630,7 +634,7 @@ loglevel = 4
         rpcConnection.send({ get: "interface_stats" });
         return rpcConnection.recv();
       }
-      return null;
+      return undefined;
     } else {
       const interfaces: any[] = [];
       for (const iface of Transport.interfaces) {
@@ -639,7 +643,7 @@ loglevel = 4
         if (iface.clients !== undefined) {
           ifstats.clients = iface.clients;
         } else {
-          ifstats.clients = null;
+          ifstats.clients = undefined;
         }
 
         if (iface.parentInterface !== undefined) {
@@ -648,15 +652,15 @@ loglevel = 4
         }
 
         if (iface.bitrate !== undefined) {
-          ifstats.bitrate = iface.bitrate !== null ? iface.bitrate : null;
+          ifstats.bitrate = iface.bitrate !== undefined ? iface.bitrate : undefined;
         } else {
-          ifstats.bitrate = null;
+          ifstats.bitrate = undefined;
         }
 
         if (iface.peers !== undefined) {
-          ifstats.peers = iface.peers !== null ? iface.peers.length : null;
+          ifstats.peers = iface.peers !== undefined ? iface.peers.size : undefined;
         } else {
-          ifstats.peers = null;
+          ifstats.peers = undefined;
         }
 
         if (iface.ifacSignature !== undefined) {
@@ -664,9 +668,9 @@ loglevel = 4
           ifstats.ifac_size = iface.ifacSize;
           ifstats.ifac_netname = iface.ifacNetname;
         } else {
-          ifstats.ifac_signature = null;
-          ifstats.ifac_size = null;
-          ifstats.ifac_netname = null;
+          ifstats.ifac_signature = undefined;
+          ifstats.ifac_size = undefined;
+          ifstats.ifac_netname = undefined;
         }
 
         ifstats.name = String(iface);
@@ -695,7 +699,7 @@ loglevel = 4
         if (Reticulum.probeDestinationEnabled()) {
           stats.probe_responder = Transport.probeDestination?.hash || undefined;
         } else {
-          stats.probe_responder = null;
+          stats.probe_responder = undefined;
         }
       }
 
@@ -867,7 +871,7 @@ loglevel = 4
         rpcConnection.send({ get: "next_hop", destination_hash: destination });
         return rpcConnection.recv();
       }
-      return null;
+      return undefined;
     } else {
       return Transport.nextHop(destination);
     }
@@ -893,14 +897,14 @@ loglevel = 4
         rpcConnection.send({ get: "packet_rssi", packet_hash: packetHash });
         return rpcConnection.recv();
       }
-      return null;
+      return undefined;
     } else {
       for (const entry of Transport.localClientRssiCache) {
         if (entry[0].equals(packetHash)) {
           return entry[1];
         }
       }
-      return null;
+      return undefined;
     }
   }
 
@@ -911,14 +915,14 @@ loglevel = 4
         rpcConnection.send({ get: "packet_snr", packet_hash: packetHash });
         return rpcConnection.recv();
       }
-      return null;
+      return undefined;
     } else {
       for (const entry of Transport.localClientSnrCache) {
         if (entry[0].equals(packetHash)) {
           return entry[1];
         }
       }
-      return null;
+      return undefined;
     }
   }
 
@@ -929,14 +933,14 @@ loglevel = 4
         rpcConnection.send({ get: "packet_q", packet_hash: packetHash });
         return rpcConnection.recv();
       }
-      return null;
+      return undefined;
     } else {
       for (const entry of Transport.localClientQCache) {
         if (entry[0].equals(packetHash)) {
           return entry[1];
         }
       }
-      return null;
+      return undefined;
     }
   }
 

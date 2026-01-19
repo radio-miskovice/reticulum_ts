@@ -103,17 +103,17 @@ export class LocalClientInterface extends Interface {
   epollBackend: boolean = false;
   hwMtu: number = 262144;
   online: boolean = false;
-  socketPath: string | null = null;
-  socket: any = null; // Node.js Net.Socket or similar
-  targetIp: string | null = null;
-  targetPort: number | null = null;
+  socketPath?: string;
+  socket?: any; // Node.js Net.Socket or similar
+  targetIp?: string;
+  targetPort?: number;
   reconnecting: boolean = false;
   neverConnected: boolean = true;
   frameBuffer: Buffer = Buffer.alloc(0);
   transmitBuffer: Buffer = Buffer.alloc(0);
   writing: boolean = false;
   forcebitrate: boolean = false;
-  sendLock: any = null; // For bitrate simulation
+  sendLock: any = undefined; // For bitrate simulation
 
   /**
    * Creates a LocalClientInterface instance
@@ -135,7 +135,7 @@ export class LocalClientInterface extends Interface {
     if (socketPath && Reticulum.get_instance()?.use_af_unix) {
       this.socketPath = `\0rns/${socketPath}`;
     } else {
-      this.socketPath = null;
+      this.socketPath = undefined;
     }
 
     this.IN = true;
@@ -147,12 +147,12 @@ export class LocalClientInterface extends Interface {
 
     if (connectedSocket) {
       this.socket = connectedSocket;
-      this.targetIp = null;
-      this.targetPort = null;
+      this.targetIp = undefined;
+      this.targetPort = undefined;
       this.isConnectedToSharedInstance = false;
     } else if (this.socketPath) {
-      this.targetIp = null;
-      this.targetPort = null;
+      this.targetIp = undefined;
+      this.targetPort = undefined;
       this.connect();
     } else if (targetPort) {
       this.targetIp = '127.0.0.1';
@@ -431,7 +431,7 @@ export class LocalClientInterface extends Interface {
           rnsLog(`Error while closing socket for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);
         }
 
-        this.socket = null;
+        this.socket = undefined;
       } catch (e) {
         rnsLog(`Error in detach: ${(e as Error).message}`, LogLevel.DEBUG);
       }
@@ -497,10 +497,10 @@ export class LocalServerInterface extends Interface {
 
   epollBackend: boolean = false;
   bindIp: string = '127.0.0.1';
-  bindPort: number | null = null;
-  socketPath: string | null = null;
+  bindPort: number | undefined = undefined;
+  socketPath: string | undefined = undefined;
   clients: number = 0;
-  server: any = null;
+  server: any = undefined;
 
   /**
    * Creates a LocalServerInterface instance
@@ -517,7 +517,7 @@ export class LocalServerInterface extends Interface {
     if (socketPath && Reticulum.get_instance()?.use_af_unix) {
       this.socketPath = `\0rns/${socketPath}`;
     } else {
-      this.socketPath = null;
+      this.socketPath = undefined;
     }
 
     this.IN = true;
@@ -529,7 +529,7 @@ export class LocalServerInterface extends Interface {
     this.isLocalSharedInstance = true;
 
     if (socketPath && this.epollBackend) {
-      this.bindPort = null;
+      this.bindPort = undefined;
       // TODO: Use BackboneInterface.add_listener
     } else if (bindPort) {
       this.bindPort = bindPort;

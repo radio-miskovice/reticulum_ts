@@ -35,13 +35,14 @@ import {
   HEADER_MAXSIZE,
   MDU,
   MTU,
-  TRUNCATED_HASH_BYTES,
+  
+} from "./Constants";
+import {TRUNCATED_HASH_BYTES,
   TOKEN_OVERHEAD,
   KEYSIZE,
   AES128_BLOCKSIZE,
   HASH_BYTES,
-  SIG_BYTES,
-} from "./Constants";
+  SIG_BYTES,} from "./Cryptography";
 import * as Cryptography from "./Cryptography";
 import { Destination, DestinationType } from "./Destination";
 import { Transport, TransportType } from "./Transport";
@@ -209,8 +210,8 @@ export class Packet {
     create_receipt: boolean = true,
     context_flag: ContextFlag = ContextFlag.UNSET
   ) {
-    if (destination !== null && destination !== undefined) {
-      if (transport_type === null) {
+    if (destination !== undefined) {
+      if (transport_type === undefined) {
         transport_type = TransportType.BROADCAST;
       }
 
@@ -646,7 +647,7 @@ export class Packet {
     if (this.rssi !== undefined) {
       return this.rssi;
     } else {
-      return Reticulum.getInstance()?.getPacketRssi(this.packetHash!) ?? null;
+      return Reticulum.getInstance()?.getPacketRssi(this.packetHash!) ?? undefined;
     }
   }
 
@@ -658,7 +659,7 @@ export class Packet {
     if (this.snr !== undefined) {
       return this.snr;
     } else {
-      return Reticulum.getInstance()?.getPacketSnr(this.packetHash!) ?? null;
+      return Reticulum.getInstance()?.getPacketSnr(this.packetHash!) ?? undefined;
     }
   }
 
@@ -670,7 +671,7 @@ export class Packet {
     if (this.q !== undefined) {
       return this.q;
     } else {
-      return Reticulum.getInstance()?.getPacketQ(this.packetHash!) ?? null;
+      return Reticulum.getInstance()?.getPacketQ(this.packetHash!) ?? undefined;
     }
   }
 }

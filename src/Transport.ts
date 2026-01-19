@@ -126,6 +126,15 @@ const IDX_TT_EXPIRES = 3;
 /**
  * Through static methods of this class you can interact with the
  * Transport system of Reticulum.
+ * Transport class has no instance methods or properties; all members are static.
+ * most likely, there is no instance of Transport created anywhere.( TODO: verify this assumption )
+ * If that's true, we need to adjust the typing of 'owner' property in Interface and its subclasses
+ * and perhaps instantiate a singleton, like the Reticulum instance.
+ * @remarks
+ * The Transport system manages network interfaces, destinations, links,
+ * and packet routing within Reticulum. It handles tasks such as
+ * pathfinding, announce retransmissions, link management, and
+ * traffic monitoring.
  */
 export class Transport {
   // ============================================================================
@@ -910,7 +919,7 @@ export class Transport {
 
     // Filter packets addressed to other transport instances
     // Non-announce packets with transport IDs must match our identity
-    if (packet.transportId !== null && packet.packetType !== 0x01) { // ANNOUNCE
+    if (packet.transportId !== undefined && packet.packetType !== 0x01) { // ANNOUNCE
       if (!packet.transportId.equals(Transport.identity.hash)) {
         return false; // Packet is for a different transport instance
       }
@@ -1383,7 +1392,7 @@ export class Transport {
         return iface;
       }
     }
-    return null;
+    return undefined;
   }
 
   /**
@@ -1467,7 +1476,7 @@ export class Transport {
       const filePath = path.join(dir, packetHash);
       
       // Store both packet data and interface reference for replay
-      const interfaceRef = packet.receivingInterface ? packet.receivingInterface.toString() : null;
+      const interfaceRef = packet.receivingInterface ? packet.receivingInterface.toString() : undefined;
       const data = Buffer.from(msgpack.encode([packet.raw, interfaceRef]));
       
       fs.mkdirSync(dir, { recursive: true });
@@ -1516,7 +1525,7 @@ export class Transport {
       console.error(`Get cached packet error: ${(e as Error).message}`);
     }
 
-    return null;
+    return undefined;
   }
 
   /**
@@ -1537,7 +1546,7 @@ export class Transport {
       const requestedPacketHash = packet.data; // Extract requested hash from packet payload
       const cachedPacket = Transport.getCachedPacket(requestedPacketHash);
       
-      if (cachedPacket !== null) {
+      if (cachedPacket !== undefined) {
         // If the packet was retrieved from the local cache,
         // replay it to the Transport instance so it can be
         // directed towards its original destination
@@ -1616,7 +1625,7 @@ export class Transport {
       const pathEntry = Transport.pathTable.get(destinationHash);
       return pathEntry[IDX_PT_NEXT_HOP];
     }
-    return null;
+    return undefined;
   }
 
   /**
@@ -1823,7 +1832,7 @@ export class Transport {
    * @returns Status data array or null
    */
   static remoteStatusHandler(path: any, data: any, requestId: any, linkId: any, remoteIdentity: any, requestedAt: any): any {
-    if (remoteIdentity !== null && remoteIdentity !== undefined) {
+    if (remoteIdentity !== undefined && remoteIdentity !== undefined) {
       try {
         if (Array.isArray(data) && data.length > 0) {
           const response: any[] = [];
@@ -1860,7 +1869,7 @@ export class Transport {
         console.error(`Error processing remote status request from ${remoteIdentity}: ${(e as Error).message}`);
       }
     }
-    return null;
+    return undefined;
   }
 
   /**
@@ -1875,15 +1884,15 @@ export class Transport {
    * @param linkId - Link identifier
    * @param remoteIdentity - Identity of requester
    * @param requestedAt - Request timestamp
-   * @returns Path/rate data array or null
+   * @returns Path/rate data array or undefined
    */
   static remotePathHandler(path: any, data: any, requestId: any, linkId: any, remoteIdentity: any, requestedAt: any): any {
-    if (remoteIdentity !== null && remoteIdentity !== undefined) {
+    if (remoteIdentity !== undefined) {
       try {
         if (Array.isArray(data) && data.length > 0) {
           const command = data[0];
-          let destinationHash: Buffer | null = null;
-          let maxHops: number | null = null;
+          let destinationHash: Buffer | undefined = undefined;
+          let maxHops: number | undefined = undefined;
           
           if (data.length > 1) {
             destinationHash = data[1];
@@ -1899,10 +1908,10 @@ export class Transport {
             for (const [destHash, pathEntry] of Transport.pathTable) {
               const hops = pathEntry[IDX_PT_HOPS];
               
-              // Filter by destination hash if specified (null = all destinations)
-              if (destinationHash === null || destHash.equals(destinationHash)) {
-                // Filter by max hops if specified (null = no hop limit)
-                if (maxHops === null || hops <= maxHops) {
+              // Filter by destination hash if specified (undefined = all destinations)
+              if (destinationHash === undefined || destHash.equals(destinationHash)) {
+                // Filter by max hops if specified (undefined = no hop limit)
+                if (maxHops === undefined || hops <= maxHops) {
                   response.push({
                     hash: destHash,
                     timestamp: pathEntry[IDX_PT_TIMESTAMP],
@@ -1922,7 +1931,7 @@ export class Transport {
             
             for (const [destHash, rateEntry] of Transport.announceRateTable) {
               // Filter by destination hash if specified
-              if (destinationHash === null || destHash.equals(destinationHash)) {
+              if (destinationHash === undefined || destHash.equals(destinationHash)) {
                 response.push({
                   hash: destHash,
                   last: rateEntry.last || 0,
@@ -1940,7 +1949,7 @@ export class Transport {
         console.error(`Error processing remote path request from ${remoteIdentity}: ${(e as Error).message}`);
       }
     }
-    return null;
+    return undefined;
   }
 
   /**
@@ -1957,8 +1966,8 @@ export class Transport {
       if (data.length >= 16) { // TRUNCATED_HASHLENGTH
         // Extract destination hash (first 16 bytes) - create copy as it's stored in maps
         const destinationHash = Buffer.from(data.subarray(0, 16));
-        let requestorTransportId: Buffer | null = null;
-        let tagBytes: Buffer | null = null;
+        let requestorTransportId: Buffer | undefined = undefined;
+        let tagBytes: Buffer | undefined = undefined;
 
         // Parse optional fields based on packet length
         if (data.length > 32) {
@@ -2093,7 +2102,7 @@ export class Transport {
       }
     }
     
-    let sharedInstanceMaster: any = null;
+    let sharedInstanceMaster: any = undefined;
     const localInterfaces: any[] = [];
     const regularInterfaces: any[] = [];
     
@@ -2160,7 +2169,7 @@ export class Transport {
     console.log("Detaching shared instance");
     
     // Finally detach the shared instance master
-    if (sharedInstanceMaster !== null) {
+    if (sharedInstanceMaster !== undefined) {
       try {
         if (sharedInstanceMaster.detach && typeof sharedInstanceMaster.detach === 'function') {
           sharedInstanceMaster.detach();
@@ -2310,7 +2319,7 @@ export class Transport {
         const iface = entry[IDX_PT_RVCD_IF];
         if (iface && Transport.interfaces.includes(iface)) {
           // Get interface hash for restoration on next startup
-          const ifaceHash = iface.getHash ? iface.getHash() : null;
+          const ifaceHash = iface.getHash ? iface.getHash() : undefined;
           // Serialize path entry with all metadata
           serializedDests.push([
             destHash, // Destination hash
@@ -2347,7 +2356,7 @@ export class Transport {
       
       for (const [tunnelId, tunnel] of Transport.tunnels) {
         const iface = tunnel[1]; // IDX_TT_IF
-        const ifaceHash = iface && iface.getHash ? iface.getHash() : null;
+        const ifaceHash = iface && iface.getHash ? iface.getHash() : undefined;
         const tunnelPaths = tunnel[2]; // IDX_TT_PATHS - Map of paths through this tunnel
 
         const serializedPaths: any[] = [];

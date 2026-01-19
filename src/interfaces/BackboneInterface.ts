@@ -47,7 +47,7 @@ export class BackboneInterface extends Interface {
 
   // Static listener management for epoll backend
   private static listeners: BackboneInterface[] = [];
-  private static epollFd: number | null = null;
+  private static epollFd: number | undefined = undefined;
 
   owner: any;
   bindAddress: string;
@@ -62,6 +62,7 @@ export class BackboneInterface extends Interface {
     super();
 
     this.owner = owner;
+    this.mode = IFMode.FULL;
     this.hwMtu = BackboneInterface.HW_MTU;
     this.bitrate = BackboneInterface.BITRATE_GUESS;
     this.IN = true;
@@ -87,7 +88,7 @@ export class BackboneInterface extends Interface {
   static addListener(
     interface: BackboneInterface,
     bindAddress: string,
-    socketType: number = 2 // AF_INET
+    socketType: number = AF_INET // AF_INET
   ): void {
     BackboneInterface.listeners.push(interface);
     rnsLog(`Added backbone listener: ${bindAddress}`, LogLevel.DEBUG);

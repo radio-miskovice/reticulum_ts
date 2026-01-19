@@ -92,7 +92,7 @@ export class PipeInterface extends Interface {
 
   owner: any;
   command: string;
-  process: child_process.ChildProcess | null = null;
+  process: child_process.ChildProcess | undefined = undefined;
   framebuffer: Buffer = Buffer.alloc(0);
   timeout: number = 100;
 

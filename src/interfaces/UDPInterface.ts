@@ -30,7 +30,7 @@
 
 // TypeScript implementation of UDPInterface.py from Reticulum
 
-import { Interface, IFMode } from './Interface';
+import { Interface } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import * as dgram from 'dgram';
 import * as os from 'os';
@@ -44,7 +44,7 @@ export class UDPInterface extends Interface {
   static readonly HW_MTU = 1064;
 
   owner: any;
-  socket: dgram.Socket | null = null;
+  socket: dgram.Socket | undefined = undefined;
   bindAddress: string = '0.0.0.0';
   bindPort: number;
   forwardAddress: string = '255.255.255.255';
@@ -109,8 +109,12 @@ export class UDPInterface extends Interface {
       
       if (interfaceAddrs) {
         for (const addr of interfaceAddrs) {
-          if (addr.family === 'IPv4' && addr.broadcast) {
-            return addr.broadcast;
+          if (addr.family === 'IPv4' && !addr.internal) {
+            // Calculate broadcast address from IP and netmask
+            const ip = addr.address.split('.').map(Number);
+            const mask = addr.netmask.split('.').map(Number);
+            const broadcast = ip.map((octet, i) => octet | (~mask[i] & 0xFF));
+            return broadcast.join('.');
           }
         }
       }
@@ -127,7 +131,7 @@ export class UDPInterface extends Interface {
     try {
       this.socket = dgram.createSocket('udp4');
 
-      this.socket.on('message', (msg, remoteInfo) => {
+      this.socket.on('message', (msg) => {
         this.processIncoming(msg);
       });
 

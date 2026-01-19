@@ -30,7 +30,6 @@
 
 // TypeScript implementation of the original Interface.py from Reticulum
 
-import { Identity } from '../Identity';
 import { Transport } from '../Transport';
 import { Reticulum } from '../Reticulum';
 import * as Cryptography from '../Cryptography';
@@ -143,8 +142,7 @@ export class Interface {
   announceRatePenalty?: number;
 
   // Interface-specific properties (used by some interface types)
-  clients?: number;
-  peers?: Map<string, any>;
+  peers?: Map<string, any>; // TODO: determine specific value types!
 
   constructor() {
     this.created = Date.now() / 1000;

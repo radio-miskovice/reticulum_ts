@@ -45,75 +45,184 @@
  *  @module config_object
  */
 
-type ConfigItem = {
-  [key: string]: any;
-};
+type ConfigValue = string | ConfigObj;
 
-export function parseConfig(source: string) {
-  let lines = source.split(/\r?\n/);
-  let config: ConfigItem = {};
-  let currentSectionName: string | undefined = undefined;
-  let currentSubsectionName: string | undefined = undefined;
-  for (let i = 0; i < lines.length; i++) {
-    let line = lines[i].trim();
-    if (line.length === 0 || line.startsWith("#") || line.startsWith(";")) {
-      continue; // Skip empty lines and comments
-    }
-    // Section or subsection header
-    if (line.startsWith("[") && line.endsWith("]")) {
-      // in any case finish the current subsection if it exists
-
-      currentSubsectionName = undefined;
-      // check if the next is a subsection
-      if (line.startsWith("[[") && line.endsWith("]]")) {
-        // new subsection, but the current section remains
-        currentSubsectionName = line.substring(2, line.length - 2).trim(); // keep case as-is for subsection names (they may be identifiers)
-        config[currentSectionName!][currentSubsectionName] = {};
-      } // finish the current section
-      else {
-        // start new section
-        currentSectionName = line
-          .substring(1, line.length - 1)
-          .trim()
-          .toLowerCase(); // section names are case-insensitive
-        config[currentSectionName] = {};
-      }
-    } else if (currentSectionName !== undefined) {
-      let [k, v] = parseKeyValueLine(line);
-      if (currentSubsectionName !== undefined) {
-        config[currentSectionName][currentSubsectionName][k] = v;
-      } else {
-        config[currentSectionName][k] = v;
-      }
-    } else {
-      throw new Error(
-        `Key-value pair found outside of a section: (line ${i + 1})${line}`
-      );
+/**
+ * ConfigObj class matching Python's ConfigObj functionality
+ * Supports nested configurations and type conversion methods
+ */
+export class ConfigObj extends Map<string, ConfigValue> {
+  /**
+   * Creates a new ConfigObj instance
+   * @param source Optional configuration source string to parse
+   */
+  constructor(source?: string) {
+    super();
+    if (source) {
+      this.parse(source);
     }
   }
-  return config;
+
+  /**
+   * Parse a configuration string and populate this ConfigObj
+   * @param source Configuration source string in INI format
+   */
+  parse(source: string): void {
+    const lines = source.split(/\r?\n/);
+    let currentSection: ConfigObj | undefined = undefined;
+    let currentSectionName: string | undefined = undefined;
+    let currentSubsection: ConfigObj | undefined = undefined;
+    let currentSubsectionName: string | undefined = undefined;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (line.length === 0 || line.startsWith('#') || line.startsWith(';')) {
+        continue; // Skip empty lines and comments
+      }
+
+      // Section or subsection header
+      if (line.startsWith('[') && line.endsWith(']')) {
+        // Subsection [[name]]
+        if (line.startsWith('[[') && line.endsWith(']]')) {
+          if (!currentSection) {
+            throw new Error(`Subsection found outside of section: (line ${i + 1}) ${line}`);
+          }
+          currentSubsectionName = line.substring(2, line.length - 2).trim();
+          currentSubsection = new ConfigObj();
+          currentSection.set(currentSubsectionName, currentSubsection);
+        }
+        // Section [name]
+        else {
+          currentSectionName = line.substring(1, line.length - 1).trim().toLowerCase();
+          currentSection = new ConfigObj();
+          currentSubsection = undefined;
+          currentSubsectionName = undefined;
+          this.set(currentSectionName, currentSection);
+        }
+      } else if (currentSection !== undefined) {
+        const [key, value] = parseKeyValueLine(line);
+        const target = currentSubsection || currentSection;
+        target.set(key, value);
+      } else {
+        throw new Error(`Key-value pair found outside of section: (line ${i + 1}) ${line}`);
+      }
+    }
+  }
+
+  /**
+   * Get a value as a boolean
+   * Accepts: "true", "1", "yes", "on" (case-insensitive) -> true
+   * Accepts: "false", "0", "no", "off" (case-insensitive) -> false
+   */
+  asBool(key: string): boolean {
+    const value = this.get(key);
+    if (value === undefined) {
+      throw new Error(`Key not found: ${key}`);
+    }
+    if (typeof value === 'boolean') {
+      return value;
+    }
+    if (typeof value === 'number') {
+      return value !== 0;
+    }
+    const val = String(value).toLowerCase().trim();
+    if (val === 'true' || val === '1' || val === 'yes' || val === 'on') {
+      return true;
+    } else if (val === 'false' || val === '0' || val === 'no' || val === 'off') {
+      return false;
+    }
+    throw new Error(`Cannot convert value to boolean: ${value}`);
+  }
+
+  /**
+   * Get a value as an integer
+   */
+  asInt(key: string): number {
+    const value = this.get(key);
+    if (value === undefined) {
+      throw new Error(`Key not found: ${key}`);
+    }
+    const num = parseInt(String(value), 10);
+    if (isNaN(num)) {
+      throw new Error(`Invalid literal for int(): ${value}`);
+    }
+    return num;
+  }
+
+  /**
+   * Get a value as a float
+   */
+  asFloat(key: string): number {
+    const value = this.get(key);
+    if (value === undefined) {
+      throw new Error(`Key not found: ${key}`);
+    }
+    const num = parseFloat(String(value));
+    if (isNaN(num)) {
+      throw new Error(`Invalid literal for float(): ${value}`);
+    }
+    return num;
+  }
+
+  /**
+   * Check if a key exists (Python "in" operator)
+   */
+  contains(key: string): boolean {
+    return this.has(key);
+  }
+
+  /**
+   * Get a nested ConfigObj section
+   */
+  getSection(key: string): ConfigObj | undefined {
+    const value = this.get(key);
+    if (value instanceof ConfigObj) {
+      return value;
+    }
+    return undefined;
+  }
 }
 
-function parseKeyValueLine(line: string): [string, string | number | boolean] {
-  let separatorIndex = line.indexOf("=");
+/**
+ * Legacy type alias for backwards compatibility
+ */
+export type ConfigItem = ConfigObj | { [key: string]: any };
+
+/**
+ * Parse configuration source string and return a ConfigObj
+ * @param source Configuration source string in INI format
+ * @returns Parsed ConfigObj instance
+ */
+export function parseConfig(source: string): ConfigObj {
+  return new ConfigObj(source);
+}
+
+function parseKeyValueLine(line: string): [string, string] {
+  const separatorIndex = line.indexOf('=');
   if (separatorIndex === -1) {
     throw new Error(`Invalid key-value line: ${line}`);
   }
-  let key = line.substring(0, separatorIndex).trim().toLowerCase().replace(/  +/, " ").replace(/-| /g, "_"); // keys are case-insensitive and dashes are replaced with underscores
-  let value: string | number | boolean = line
-    .substring(separatorIndex + 1)
-    .trim();
+  const key = line
+    .substring(0, separatorIndex)
+    .trim()
+    .toLowerCase()
+    .replace(/  +/g, ' ')
+    .replace(/[-\s]/g, '_'); // keys are case-insensitive and dashes/spaces become underscores
+  const value = line.substring(separatorIndex + 1).trim();
   return [key, value];
 }
 
+/**
+ * Legacy helper function for backwards compatibility
+ */
 export function booleanFrom(value: string | undefined): boolean {
   if (value === undefined) {
     return false;
   }
-  const val = value.toLowerCase();
-  if (val === "true" || val === "1" || val === "yes") {
+  const val = value.toLowerCase().trim();
+  if (val === 'true' || val === '1' || val === 'yes' || val === 'on') {
     return true;
-  } else if (val === "false" || val === "0" || val === "no") {
+  } else if (val === 'false' || val === '0' || val === 'no' || val === 'off') {
     return false;
   } else {
     throw new Error(`Cannot convert value to boolean: ${value}`);

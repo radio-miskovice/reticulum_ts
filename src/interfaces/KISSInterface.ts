@@ -118,7 +118,7 @@ export class KISSInterface extends Interface {
   parity: string = 'N';
   stopbits: number = 1;
   timeout: number = 100;
-  serial: any = null; // SerialPort instance from npm serialport package
+  serial: any = undefined; // SerialPort instance from npm serialport package
   
   packetQueue: Buffer[] = [];
   flowControl: boolean = false;
@@ -131,9 +131,9 @@ export class KISSInterface extends Interface {
   persistence: number = 64;
   slottime: number = 20;
 
-  beaconInterval: number | null = null;
+  beaconInterval: number | undefined = undefined;
   beaconData: Buffer = Buffer.alloc(0);
-  firstTx: number | null = null;
+  firstTx: number | undefined = undefined;
 
   reconnecting: boolean = false;
 
@@ -158,7 +158,7 @@ export class KISSInterface extends Interface {
     const databits = config.databits ? parseInt(config.databits) : 8;
     const parity = config.parity || 'N';
     const stopbits = config.stopbits ? parseInt(config.stopbits) : 1;
-    const beaconInterval = config.id_interval ? parseInt(config.id_interval) : null;
+    const beaconInterval = config.id_interval ? parseInt(config.id_interval) : undefined;
     const beaconData = config.id_callsign || '';
 
     if (!port) {
@@ -403,9 +403,9 @@ export class KISSInterface extends Interface {
       this.txb += datalen;
 
       if (data.equals(this.beaconData)) {
-        this.firstTx = null;
+        this.firstTx = undefined;
       } else {
-        if (this.firstTx === null) {
+        if (this.firstTx === undefined) {
           this.firstTx = Date.now() / 1000;
         }
       }

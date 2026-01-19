@@ -878,7 +878,7 @@ export class Link extends EventEmitter {
    */
   async request(
     path: string,
-    data: any = null,
+    data: any = undefined,
     responseCallback?: (receipt: RequestReceipt) => void,
     failedCallback?: (receipt: RequestReceipt) => void,
     progressCallback?: (receipt: RequestReceipt) => void,
@@ -1238,7 +1238,7 @@ export class Link extends EventEmitter {
     this.sharedKey = undefined;
     this.derivedKey = undefined;
 
-    if (this.destination != null) {
+    if (this.destination !== undefined) {
       if (this.destination.direction === Direction.IN) {
         const index = this.destination.links.indexOf(this);
         if (index > -1) {
@@ -1445,7 +1445,7 @@ export class Link extends EventEmitter {
             requestedAt
           );
 
-          if (response !== null) {
+          if (response !== undefined) {
             const packedResponse = Buffer.from(
               JSON.stringify([requestId, response])
             );
@@ -1487,7 +1487,7 @@ export class Link extends EventEmitter {
     responseData: any,
     responseSize: number,
     responseTransferSize: number,
-    metadata: any = null
+    metadata: any = undefined
   ): void {
     if (this.status === LinkState.ACTIVE) {
       const pending = this.pendingRequests.find((pr) =>
@@ -1496,7 +1496,7 @@ export class Link extends EventEmitter {
       if (pending) {
         try {
           pending.responseSize = responseSize;
-          if (pending.responseTransferSize === null) {
+          if (pending.responseTransferSize === undefined) {
             pending.responseTransferSize = 0;
           }
           pending.responseTransferSize ??= 0;
@@ -1794,16 +1794,16 @@ export class Link extends EventEmitter {
               requestId
             );
             if (responseResource) {
-              if (pendingRequest.responseSize === null) {
+              if (pendingRequest.responseSize === undefined) {
                 pendingRequest.responseSize =
                   ResourceAdvertisement.readSize(packet);
               }
-              if (pendingRequest.responseTransferSize === null) {
+              if (pendingRequest.responseTransferSize === undefined) {
                 pendingRequest.responseTransferSize = 0;
               }
               pendingRequest.responseTransferSize! +=
                 ResourceAdvertisement.readTransferSize(packet)!;
-              if (pendingRequest.startedAt === null) {
+              if (pendingRequest.startedAt === undefined) {
                 pendingRequest.startedAt = Date.now() / 1000;
               }
               if (pendingRequest.responseResourceProgress) {
@@ -2311,7 +2311,7 @@ export class RequestReceipt {
   requestId?: Buffer;
   requestSize: number;
   resource?: Resource;
-  response: any = null;
+  response: any = undefined;
   responseConcludedAt?: number;
   responseSize?: number;
   responseTransferSize?: number;
@@ -2379,7 +2379,7 @@ export class RequestReceipt {
         `Request ${prettyHexrep(this.requestId!)} successfully sent as resource.`,
         LogLevel.DEBUG
       );
-      if (this.startedAt === null) {
+      if (this.startedAt === undefined) {
         this.startedAt = Date.now() / 1000;
       }
       this.status = RRStatus.DELIVERED;
@@ -2489,7 +2489,7 @@ export class RequestReceipt {
    * @param {any} [metadata=null] - Optional metadata
    * @returns {void}
    */
-  responseReceived(response: any, metadata: any = null): void {
+  responseReceived(response: any, metadata: any = undefined): void {
     if (this.status !== RRStatus.FAILED) {
       this.progress = 1.0;
       this.response = response;

@@ -79,7 +79,7 @@ export class RNodeInterface extends Interface {
   txpower: number = 14;
   sf: number = 7;
   cr: number = 5;
-  serial: any = null;
+  serial: any = undefined;
 
   /**
    * Creates an RNodeInterface instance
