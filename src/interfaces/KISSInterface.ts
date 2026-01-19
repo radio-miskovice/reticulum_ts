@@ -59,26 +59,18 @@ export class KISS {
    * @returns Escaped data
    */
   static escape(data: Buffer): Buffer {
-    // First replace FESC bytes
-    let result = data;
-    result = Buffer.from(
-      result.toString('latin1').replace(
-        new RegExp(String.fromCharCode(KISS.FESC), 'g'),
-        String.fromCharCode(KISS.FESC, KISS.TFESC)
-      ),
-      'latin1'
-    );
-
-    // Then replace FEND bytes
-    result = Buffer.from(
-      result.toString('latin1').replace(
-        new RegExp(String.fromCharCode(KISS.FEND), 'g'),
-        String.fromCharCode(KISS.FESC, KISS.TFEND)
-      ),
-      'latin1'
-    );
-
-    return result;
+    const result: number[] = [];
+    for (let i = 0; i < data.length; i++) {
+      const byte = data[i];
+      if (byte === KISS.FESC) {
+        result.push(KISS.FESC, KISS.TFESC);
+      } else if (byte === KISS.FEND) {
+        result.push(KISS.FESC, KISS.TFEND);
+      } else {
+        result.push(byte);
+      }
+    }
+    return Buffer.from(result);
   }
 
   /**
@@ -87,27 +79,27 @@ export class KISS {
    * @returns Unescaped data
    */
   static unescape(data: Buffer): Buffer {
-    let result = data;
-
-    // Replace escaped FEND bytes
-    result = Buffer.from(
-      result.toString('latin1').replace(
-        new RegExp(String.fromCharCode(KISS.FESC) + String.fromCharCode(KISS.TFEND), 'g'),
-        String.fromCharCode(KISS.FEND)
-      ),
-      'latin1'
-    );
-
-    // Replace escaped FESC bytes
-    result = Buffer.from(
-      result.toString('latin1').replace(
-        new RegExp(String.fromCharCode(KISS.FESC) + String.fromCharCode(KISS.TFESC), 'g'),
-        String.fromCharCode(KISS.FESC)
-      ),
-      'latin1'
-    );
-
-    return result;
+    const result: number[] = [];
+    let i = 0;
+    while (i < data.length) {
+      if (data[i] === KISS.FESC && i + 1 < data.length) {
+        const nextByte = data[i + 1];
+        if (nextByte === KISS.TFEND) {
+          result.push(KISS.FEND);
+          i += 2;
+        } else if (nextByte === KISS.TFESC) {
+          result.push(KISS.FESC);
+          i += 2;
+        } else {
+          result.push(data[i]);
+          i++;
+        }
+      } else {
+        result.push(data[i]);
+        i++;
+      }
+    }
+    return Buffer.from(result);
   }
 }
 

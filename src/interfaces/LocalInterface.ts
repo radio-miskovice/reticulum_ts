@@ -49,20 +49,18 @@ export class HDLC {
    * @returns Escaped data
    */
   static escape(data: Buffer): Buffer {
-    let result = data;
-    // Replace ESC bytes first to avoid double-escaping
-    result = Buffer.from(result.toString('latin1').replace(
-      new RegExp(String.fromCharCode(HDLC.ESC), 'g'),
-      String.fromCharCode(HDLC.ESC, HDLC.ESC ^ HDLC.ESC_MASK)
-    ), 'latin1');
-    
-    // Replace FLAG bytes
-    result = Buffer.from(result.toString('latin1').replace(
-      new RegExp(String.fromCharCode(HDLC.FLAG), 'g'),
-      String.fromCharCode(HDLC.ESC, HDLC.FLAG ^ HDLC.ESC_MASK)
-    ), 'latin1');
-    
-    return result;
+    const result: number[] = [];
+    for (let i = 0; i < data.length; i++) {
+      const byte = data[i];
+      if (byte === HDLC.ESC) {
+        result.push(HDLC.ESC, HDLC.ESC ^ HDLC.ESC_MASK);
+      } else if (byte === HDLC.FLAG) {
+        result.push(HDLC.ESC, HDLC.FLAG ^ HDLC.ESC_MASK);
+      } else {
+        result.push(byte);
+      }
+    }
+    return Buffer.from(result);
   }
 
   /**
@@ -71,20 +69,27 @@ export class HDLC {
    * @returns Unescaped data
    */
   static unescape(data: Buffer): Buffer {
-    let result = data;
-    // Replace escaped FLAG bytes
-    result = Buffer.from(result.toString('latin1').replace(
-      new RegExp(String.fromCharCode(HDLC.ESC) + String.fromCharCode(HDLC.FLAG ^ HDLC.ESC_MASK), 'g'),
-      String.fromCharCode(HDLC.FLAG)
-    ), 'latin1');
-    
-    // Replace escaped ESC bytes
-    result = Buffer.from(result.toString('latin1').replace(
-      new RegExp(String.fromCharCode(HDLC.ESC) + String.fromCharCode(HDLC.ESC ^ HDLC.ESC_MASK), 'g'),
-      String.fromCharCode(HDLC.ESC)
-    ), 'latin1');
-    
-    return result;
+    const result: number[] = [];
+    let i = 0;
+    while (i < data.length) {
+      if (data[i] === HDLC.ESC && i + 1 < data.length) {
+        const nextByte = data[i + 1];
+        if (nextByte === (HDLC.FLAG ^ HDLC.ESC_MASK)) {
+          result.push(HDLC.FLAG);
+          i += 2;
+        } else if (nextByte === (HDLC.ESC ^ HDLC.ESC_MASK)) {
+          result.push(HDLC.ESC);
+          i += 2;
+        } else {
+          result.push(data[i]);
+          i++;
+        }
+      } else {
+        result.push(data[i]);
+        i++;
+      }
+    }
+    return Buffer.from(result);
   }
 }
 

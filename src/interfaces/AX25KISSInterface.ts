@@ -51,10 +51,18 @@ class KISS {
   static readonly CMD_RETURN = 0xFF;
 
   static escape(data: Buffer): Buffer {
-    let result = data;
-    result = Buffer.from(result.toString('binary').replace(/\xdb/g, '\xdb\xdd'), 'binary');
-    result = Buffer.from(result.toString('binary').replace(/\xc0/g, '\xdb\xdc'), 'binary');
-    return result;
+    const result: number[] = [];
+    for (let i = 0; i < data.length; i++) {
+      const byte = data[i];
+      if (byte === 0xdb) {
+        result.push(0xdb, 0xdd);
+      } else if (byte === 0xc0) {
+        result.push(0xdb, 0xdc);
+      } else {
+        result.push(byte);
+      }
+    }
+    return Buffer.from(result);
   }
 }
 

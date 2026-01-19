@@ -31,7 +31,6 @@
 // TypeScript implementation of the original RNS.py from Reticulum
 
 import * as fs from 'fs';
-import * as path from 'path';
 import * as crypto from 'crypto';
 
 

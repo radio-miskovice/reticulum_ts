@@ -61,24 +61,18 @@ export class WDCL {
    * @returns Escaped data
    */
   static escape(data: Buffer): Buffer {
-    let result = data;
-    // Replace ESC byte
-    result = Buffer.from(
-      result.toString('latin1').replace(
-        new RegExp(String.fromCharCode(WDCL.ESC), 'g'),
-        String.fromCharCode(WDCL.ESC, WDCL.ESC ^ 0x20)
-      ),
-      'latin1'
-    );
-    // Replace FEND byte
-    result = Buffer.from(
-      result.toString('latin1').replace(
-        new RegExp(String.fromCharCode(WDCL.FEND), 'g'),
-        String.fromCharCode(WDCL.ESC, WDCL.FEND ^ 0x20)
-      ),
-      'latin1'
-    );
-    return result;
+    const result: number[] = [];
+    for (let i = 0; i < data.length; i++) {
+      const byte = data[i];
+      if (byte === WDCL.ESC) {
+        result.push(WDCL.ESC, WDCL.ESC ^ 0x20);
+      } else if (byte === WDCL.FEND) {
+        result.push(WDCL.ESC, WDCL.FEND ^ 0x20);
+      } else {
+        result.push(byte);
+      }
+    }
+    return Buffer.from(result);
   }
 
   /**
@@ -87,24 +81,27 @@ export class WDCL {
    * @returns Unescaped data
    */
   static unescape(data: Buffer): Buffer {
-    let result = data;
-    // Replace escaped FEND byte
-    result = Buffer.from(
-      result.toString('latin1').replace(
-        new RegExp(String.fromCharCode(WDCL.ESC) + String.fromCharCode(WDCL.FEND ^ 0x20), 'g'),
-        String.fromCharCode(WDCL.FEND)
-      ),
-      'latin1'
-    );
-    // Replace escaped ESC byte
-    result = Buffer.from(
-      result.toString('latin1').replace(
-        new RegExp(String.fromCharCode(WDCL.ESC) + String.fromCharCode(WDCL.ESC ^ 0x20), 'g'),
-        String.fromCharCode(WDCL.ESC)
-      ),
-      'latin1'
-    );
-    return result;
+    const result: number[] = [];
+    let i = 0;
+    while (i < data.length) {
+      if (data[i] === WDCL.ESC && i + 1 < data.length) {
+        const nextByte = data[i + 1];
+        if (nextByte === (WDCL.FEND ^ 0x20)) {
+          result.push(WDCL.FEND);
+          i += 2;
+        } else if (nextByte === (WDCL.ESC ^ 0x20)) {
+          result.push(WDCL.ESC);
+          i += 2;
+        } else {
+          result.push(data[i]);
+          i++;
+        }
+      } else {
+        result.push(data[i]);
+        i++;
+      }
+    }
+    return Buffer.from(result);
   }
 }
 
