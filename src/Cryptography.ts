@@ -31,7 +31,7 @@
 // Collection of cryptographic utilities and classes for Reticulum
 
 import { createHash, createHmac, randomBytes, JsonWebKey, KeyObject, createPublicKey, createPrivateKey, createCipheriv, createDecipheriv } from "crypto";
-import { ed25519, x25519 } from '@noble/curves/ed25519';
+import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 
 /**
  * Cryptographic constants used for encryption, key derivation, and hashing operations.

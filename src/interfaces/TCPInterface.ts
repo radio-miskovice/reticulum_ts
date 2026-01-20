@@ -34,7 +34,7 @@ import { Interface, IFMode, HDLC, KISS } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import * as net from 'net';
 import { ConfigObj } from '../vendor/config_object';
-import { validateConfig, TCPClientInterfaceSchema, TCPServerInterfaceSchema } from './InterfaceSchema';
+import { validateConfig, TCPClientInterfaceSchema, TCPServerInterfaceSchema } from '../ConfigSchema';
 
 /**
  * TCP client interface for network connectivity

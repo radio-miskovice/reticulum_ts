@@ -34,7 +34,7 @@ import { Interface, HDLC } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import { Reticulum } from '../Reticulum';
 import { ConfigObj } from '../vendor/config_object';
-import { validateConfig, SerialInterfaceSchema } from './InterfaceSchema';
+import { validateConfig, SerialInterfaceSchema } from '../ConfigSchema';
 
 /**
  * Generic serial interface using HDLC framing

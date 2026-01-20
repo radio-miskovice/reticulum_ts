@@ -181,6 +181,21 @@ export class ConfigObj extends Map<string, ConfigValue> {
     }
     return undefined;
   }
+
+  /**
+   * Get value as a list (array of strings)
+   * Parses comma-separated values
+   */
+  asList(key: string): string[] {
+    const value = this.get(key);
+    if (value === undefined) {
+      return [];
+    }
+    if (typeof value === 'string') {
+      return value.split(',').map(s => s.trim()).filter(s => s.length > 0);
+    }
+    return [];
+  }
 }
 
 /**

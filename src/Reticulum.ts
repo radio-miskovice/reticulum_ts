@@ -41,8 +41,9 @@ import { Identity } from "./Identity";
 import * as Cryptography from "./Cryptography";
 import { Interface, IFMode } from "./interfaces/Interface";
 import * as RNS from "./RNS";
-import { booleanFrom, ConfigObj } from "./vendor/config_object";
+import { ConfigObj } from "./vendor/config_object";
 import { LogLevel, rnsLog } from "./RNS";
+import { ValidateSection, LoggingSchema, ReticulumSchema, InterfaceSchemas, CommonInterfaceSchema, validateConfig } from "./ConfigSchema";
 
 export let loglevel = LogLevel.NOTICE;
 
@@ -240,6 +241,9 @@ export class Reticulum {
     this.transportInstance = Transport.getInstance();
     Transport.start(this);
 
+    // Register exit handler with RNS module to avoid circular dependency
+    RNS.setExitHandler(() => Reticulum.exitHandler());
+
     if (options.configdir) {
       Reticulum.configdir = options.configdir;
     } else {
@@ -335,9 +339,11 @@ loglevel = 4
     // Apply configuration settings
     const loggingSection = Reticulum.config?.getSection("logging");
     if (loggingSection) {
-      for (const [option, value] of loggingSection) {
-        if (option === "loglevel" && this.requestedLoglevel === undefined) {
-          loglevel = parseInt(value as string);
+      try {
+        const validatedLogging = ValidateSection(loggingSection, LoggingSchema);
+        
+        if (validatedLogging.loglevel !== undefined && this.requestedLoglevel === undefined) {
+          loglevel = validatedLogging.loglevel;
           if (this.requestedVerbosity !== undefined) {
             loglevel += this.requestedVerbosity;
           }
@@ -347,80 +353,82 @@ loglevel = 4
           if (loglevel > 7) {
             loglevel = 7;
           }
+          // Update RNS module's loglevel to avoid circular dependency
+          RNS.loglevel = loglevel;
         }
+      } catch (error) {
+        rnsLog(`Configuration validation error in [logging]: ${(error as Error).message}`, LogLevel.ERROR);
       }
     }
 
     const reticulumSection = Reticulum.config?.getSection("reticulum");
     if (reticulumSection) {
-      for (const [option, value] of reticulumSection) {
+      try {
+        const validatedReticulum = ValidateSection(reticulumSection, ReticulumSchema);
 
-        if (option === "share_instance") {
-          this.shareInstance = booleanFrom(value as string);
+        if (validatedReticulum.shareInstance !== undefined) {
+          this.shareInstance = validatedReticulum.shareInstance;
         }
 
-        if (option === "instance_name") {
-          this.localSocketPath = value as string;
+        if (validatedReticulum.instanceName !== undefined) {
+          this.localSocketPath = validatedReticulum.instanceName;
         }
 
-        if (option === "shared_instance_type") {
-          if (this.sharedInstanceType === undefined) {
-            const typeValue = (value as string).toLowerCase();
-            if (typeValue === "tcp" || typeValue === "unix") {
-              this.sharedInstanceType = typeValue;
-            }
+        if (validatedReticulum.sharedInstanceType !== undefined && this.sharedInstanceType === undefined) {
+          const typeValue = validatedReticulum.sharedInstanceType.toLowerCase();
+          if (typeValue === "tcp" || typeValue === "unix") {
+            this.sharedInstanceType = typeValue;
+          }
+          else {
+            throw new Error(`Invalid shared instance type: ${validatedReticulum.sharedInstanceType}`);
           }
         }
 
-        if (option === "shared_instance_port") {
-          this.localInterfacePort = parseInt(value as string);
+        if (validatedReticulum.sharedInstancePort !== undefined) {
+          this.localInterfacePort = validatedReticulum.sharedInstancePort;
+          // TODO: validate port range
         }
 
-        if (option === "instance_control_port") {
-          this.localControlPort = parseInt(value as string);
+        if (validatedReticulum.instanceControlPort !== undefined) {
+          this.localControlPort = validatedReticulum.instanceControlPort;
+          // TODO: validate port range
         }
 
-        if (option === "rpc_key") {
+        if (validatedReticulum.rpcKey !== undefined) {
           try {
-            this.rpcKey = Buffer.from(value as string, "hex");
+            this.rpcKey = Buffer.from(validatedReticulum.rpcKey, "hex");
           } catch (e) {
-            console.error(
-              "Invalid shared instance RPC key specified, falling back to default key"
+            rnsLog(
+              "Invalid shared instance RPC key specified, falling back to default key",
+              LogLevel.ERROR
             );
             this.rpcKey = undefined;
           }
         }
 
-        if (option === "enable_transport") {
-          if (booleanFrom(value as string)) {
-            Reticulum.__transportEnabled = true;
-          }
+        if (validatedReticulum.enableTransport !== undefined) {
+          Reticulum.__transportEnabled = validatedReticulum.enableTransport;
         }
 
-        if (option === "link_mtu_discovery") {
-          if (booleanFrom(value as string)) {
-            Reticulum.__linkMtuDiscovery = true;
-          }
+        if (validatedReticulum.linkMtuDiscovery !== undefined) {
+          Reticulum.__linkMtuDiscovery = validatedReticulum.linkMtuDiscovery;
         }
 
-        if (option === "enable_remote_management") {
-          if (booleanFrom(value as string)) {
-            Reticulum.__remoteManagementEnabled = true;
-          }
+        if (validatedReticulum.enableRemoteManagement !== undefined) {
+          Reticulum.__remoteManagementEnabled = validatedReticulum.enableRemoteManagement;
         }
 
-        if (option === "remote_management_allowed") {
-          const allowedList = Array.isArray(value) ? value : [value];
+        if (validatedReticulum.remoteManagementAllowed !== undefined) {
           const destLen = (Cryptography.TRUNCATED_HASH_BYTES) * 2;
 
-          for (const hexhash of allowedList) {
-            if ((hexhash as string).length !== destLen) {
+          for (const hexhash of validatedReticulum.remoteManagementAllowed) {
+            if (hexhash.length !== destLen) {
               throw new Error(
                 `Identity hash length for remote management ACL ${hexhash} is invalid`
               );
             }
             try {
-              const allowedHash = Buffer.from(hexhash as string, "hex");
+              const allowedHash = Buffer.from(hexhash, "hex");
               if (
                 !this.transportInstance.remoteManagementAllowed.some((h) =>
                   h.equals(allowedHash)
@@ -436,21 +444,20 @@ loglevel = 4
           }
         }
 
-        if (option === "respond_to_probes") {
-          if (booleanFrom(value as string)) {
-            Reticulum.__allowProbes = true;
-          }
+        if (validatedReticulum.respondToProbes !== undefined) {
+          Reticulum.__allowProbes = validatedReticulum.respondToProbes;
         }
 
-        if (option === "panic_on_interface_error") {
-          if (booleanFrom(value as string)) {
-            Reticulum.panicOnInterfaceError = true;
-          }
+        if (validatedReticulum.panicOnInterfaceError !== undefined) {
+          Reticulum.panicOnInterfaceError = validatedReticulum.panicOnInterfaceError;
         }
 
-        if (option === "use_implicit_proof") {
-          Reticulum.__useImplicitProof = booleanFrom(value as string);
+        if (validatedReticulum.useImplicitProof !== undefined) {
+          Reticulum.__useImplicitProof = validatedReticulum.useImplicitProof;
         }
+      } catch (error) {
+        rnsLog(`Configuration validation error in [reticulum]: ${(error as Error).message}`, LogLevel.ERROR);
+        throw error;
       }
     }
 
@@ -464,19 +471,59 @@ loglevel = 4
       this.localSocketPath = "default";
     }
 
-    this.__startLocalInterface();
+    this.__startLocalInterface(); // TODO: check how configuration affects this
+
+    // Bring up system interfaces
 
     if (this.isSharedInstance || this.isStandaloneInstance) {
       rnsLog("Bringing up system interfaces...", LogLevel.VERBOSE);
-      let interface_names: string[] = [];
-      const interfaces = Reticulum.config?.getSection("interfaces");
-      if (interfaces) {
-        for (const [name, config] of interfaces) {
-          if (!interface_names.includes(name)) {
-            const c = config;
-            const interfaceMode = Interface;
+      const interfacesSection = Reticulum.config?.getSection("interfaces");
+      if (interfacesSection) {
+        for (const [name, interfaceConfigValue] of interfacesSection) {
+          try {
+            // 1. Get the interface subsection (must be a ConfigObj)
+            if (!(interfaceConfigValue instanceof ConfigObj)) {
+              throw new Error(`Interface '${name}' is not a valid configuration subsection`);
+            }
+            const interfaceConfig = interfaceConfigValue;
+
+            // 2. Read the type field
+            const interfaceType = interfaceConfig.get("type");
+            if (!interfaceType || typeof interfaceType !== "string") {
+              throw new Error(`Interface '${name}' missing required 'type' field`);
+            }
+
+            // 3. Load the appropriate schema for the type from InterfaceSchemas
+            const interfaceSpecificSchema = InterfaceSchemas.get(interfaceType);
+            if (!interfaceSpecificSchema) {
+              throw new Error(`Unknown interface type '${interfaceType}' for interface '${name}'`);
+            }
+
+            // 4. Merge CommonInterfaceSchema with interface-specific schema
+            const mergedSchema = { ...CommonInterfaceSchema, ...interfaceSpecificSchema };
+
+            // 5. Validate using the merged schema
+            const validatedConfig = validateConfig(
+              interfaceConfig,
+              mergedSchema,
+              name,
+            );
+
+            // TODO: Instantiate the actual interface based on type
+            // This will require dynamic interface creation based on validatedConfig.type
+            rnsLog(
+              `Validated interface: ${name} (type: ${interfaceType})`,
+              LogLevel.DEBUG,
+            );
+          } catch (error) {
+            rnsLog(
+              `Configuration validation error for interface [${name}]: ${(error as Error).message}`,
+              LogLevel.ERROR
+            );
+            if (Reticulum.panicOnInterfaceError) {
+              throw error;
+            }
           }
-          interface_names.push(name);
         }
       }
     }

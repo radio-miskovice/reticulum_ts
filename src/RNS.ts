@@ -37,7 +37,8 @@ import * as crypto from 'crypto';
 export const __version__ = "0.1.0"; // Import from version file
 
 // Import other modules (these would need to be implemented separately)
-import { Reticulum, loglevel } from './Reticulum';
+// Loglevel is managed by Reticulum and stored here to avoid circular dependency
+export let loglevel = 4; // Default to LogLevel.INFO
 // export { Identity } from './Identity';
 // export { Link, RequestReceipt } from './Link';
 // export { MessageBase } from './Channel';
@@ -361,11 +362,22 @@ export function panic(): void {
 }
 
 let exitCalled = false;
+let exitHandlerCallback: (() => void) | undefined = undefined;
+
+/**
+ * Register a callback to be called before process exit
+ * Used by Reticulum to register cleanup handlers without creating circular dependency
+ */
+export function setExitHandler(callback: () => void): void {
+  exitHandlerCallback = callback;
+}
 
 export function exit(code: number = 0): void {
   if (!exitCalled) {
     exitCalled = true;
-    Reticulum.exitHandler();
+    if (exitHandlerCallback) {
+      exitHandlerCallback();
+    }
     process.exit(code);
   }
 }

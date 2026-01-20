@@ -34,7 +34,7 @@
 import { Interface } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import { ConfigObj } from '../vendor/config_object';
-import { validateConfig, RNodeInterfaceSchema, RNodeMultiInterfaceSchema } from './InterfaceSchema';
+import { validateConfig, RNodeInterfaceSchema, RNodeMultiInterfaceSchema } from '../ConfigSchema';
 
 /**
  * KISS protocol constants for RNode

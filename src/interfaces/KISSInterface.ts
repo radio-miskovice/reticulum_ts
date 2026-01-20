@@ -34,7 +34,7 @@ import { Interface, IFMode, KISS } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import { Reticulum } from '../Reticulum';
 import { ConfigObj } from '../vendor/config_object';
-import { validateConfig, KISSInterfaceSchema } from './InterfaceSchema';
+import { validateConfig, KISSInterfaceSchema } from '../ConfigSchema';
 
 /**
  * KISS serial interface for modem/TNC devices

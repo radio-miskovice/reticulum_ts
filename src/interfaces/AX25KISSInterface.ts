@@ -3,7 +3,7 @@ import { Transport } from '../Transport';
 import { Socket } from 'net';
 import * as net from 'net';
 import { ConfigObj } from '../vendor/config_object';
-import { validateConfig, AX25KISSInterfaceSchema } from './InterfaceSchema';
+import { validateConfig, AX25KISSInterfaceSchema } from '../ConfigSchema';
 
 // Reticulum License
 //

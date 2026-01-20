@@ -38,7 +38,7 @@ import { ConfigObj } from '../vendor/config_object';
 import { rnsLog, LogLevel } from '../RNS';
 import * as dgram from 'dgram';
 import * as os from 'os';
-import { validateConfig, AutoInterfaceSchema } from './InterfaceSchema';
+import { validateConfig, AutoInterfaceSchema } from '../ConfigSchema';
 
 interface PeerInfo {
   ifname: string;

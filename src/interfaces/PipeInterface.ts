@@ -34,7 +34,7 @@ import { Interface, HDLC } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import * as child_process from 'child_process';
 import { ConfigObj } from '../vendor/config_object';
-import { validateConfig, PipeInterfaceSchema } from './InterfaceSchema';
+import { validateConfig, PipeInterfaceSchema } from '../ConfigSchema';
 
 /**
  * Pipe interface for communicating with external programs via stdin/stdout
