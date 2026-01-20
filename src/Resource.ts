@@ -1,16 +1,15 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import * as msgpack from '@msgpack/msgpack';
+import * as msgpack from './msgpack_wrapper';
 import * as bzip2 from 'seek-bzip';
 import { Packet, PacketContext, PacketType } from './Packet';
 import type { Link } from './Link';
 import { LinkState } from './Link';
-import { Identity } from './Identity';
 import { Transport } from './Transport';
-import { TRUNCATED_HASH_BYTES } from './Constants';
+
 import { rnsLog, LogLevel } from './RNS';
 import * as Cryptography from './Cryptography';
-import { HASHLENGTH } from './Cryptography';
+import { HASHLENGTH, TRUNCATED_HASH_BYTES } from './Cryptography';
 
 /**
  * Reticulum License

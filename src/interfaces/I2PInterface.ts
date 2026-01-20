@@ -222,7 +222,6 @@ export class I2PInterfacePeer extends Interface {
   static readonly TUNNEL_STATE_ACTIVE = 0x01;
   static readonly TUNNEL_STATE_STALE = 0x02;
 
-  parentInterface: I2PInterface;
   parentCount: boolean = true;
   name: string;
   initiator: boolean = false;
