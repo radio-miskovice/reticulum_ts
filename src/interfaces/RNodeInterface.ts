@@ -34,7 +34,7 @@
 import { Interface } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import { ConfigObj } from '../vendor/config_object';
-import { validateConfig, RNodeInterfaceSchema, RNodeMultiInterfaceSchema } from '../ConfigSchema';
+import { validateConfig, RNodeInterfaceSchema, RNodeMultiInterfaceSchema, ValidatedConfig } from '../ConfigSchema';
 
 /**
  * KISS protocol constants for RNode
@@ -84,15 +84,14 @@ export class RNodeInterface extends Interface {
 
   /**
    * Creates an RNodeInterface instance
-   * @param configuration Configuration object
+   * @param config Validated configuration object
    */
-  constructor(configuration: ConfigObj) {
+  constructor(config: ValidatedConfig) {
     super();
 
     this.hwMtu = RNodeInterface.HW_MTU;
     this.bitrate = RNodeInterface.BITRATE_GUESS;
 
-    const config = validateConfig(configuration, RNodeInterfaceSchema, 'RNodeInterface');
     this.name = config.name;
     this.port = config.port;
     this.frequency = config.frequency;
@@ -186,15 +185,14 @@ export class RNodeMultiInterface extends Interface {
 
   /**
    * Creates an RNodeMultiInterface instance
-   * @param configuration Configuration object
+   * @param config Validated configuration object
    */
-  constructor(configuration: ConfigObj) {
+  constructor(config: ValidatedConfig) {
     super();
 
     this.hwMtu = RNodeMultiInterface.HW_MTU;
     this.clientsConnected = 0;
 
-    const config = validateConfig(configuration, RNodeMultiInterfaceSchema, 'RNodeMultiInterface');
     this.name = config.name;
     this.port = config.port;
 

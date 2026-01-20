@@ -36,9 +36,10 @@ import { Reticulum } from '../Reticulum';
 import * as Cryptography from '../Cryptography';
 import { ConfigObj } from '../vendor/config_object';
 import { rnsLog, LogLevel } from '../RNS';
+import { IFAC_SALT } from '../Constants';
 import * as dgram from 'dgram';
 import * as os from 'os';
-import { validateConfig, AutoInterfaceSchema } from '../ConfigSchema';
+import { validateConfig, AutoInterfaceSchema, ValidatedConfig } from '../ConfigSchema';
 
 interface PeerInfo {
   ifname: string;
@@ -123,19 +124,18 @@ export class AutoInterface extends Interface {
   announceRatePenalty?: number;
   mode?: number;
   receives: boolean = false;
+  panicOnInterfaceError: boolean;
 
-  constructor(configuration: ConfigObj) {
+  constructor(c: ValidatedConfig, panicOnInterfaceError: boolean = false) {
     super();
     // Initialize spawnedInterfaces from base class
     this.spawnedInterfaces = new Map();
-    
-    // Validate configuration against schema
-    const c = validateConfig(configuration, AutoInterfaceSchema, 'AutoInterface');
 
     this.hwMtu = AutoInterface.HW_MTU;
     this.IN = true;
     this.OUT = false;
     this.name = c.name;
+    this.panicOnInterfaceError = panicOnInterfaceError;
 
     // Increase peering timeout on Android
     if (os.platform() === 'android') {
@@ -634,7 +634,7 @@ export class AutoInterface extends Interface {
           spawnedInterface.ifacKey = Cryptography.hkdf(
             64,
             ifacOriginHash,
-            Reticulum.IFAC_SALT
+            IFAC_SALT
           );
           spawnedInterface.ifacIdentity = Identity.fromBytes(spawnedInterface.ifacKey);
           spawnedInterface.ifacSignature = spawnedInterface.ifacIdentity?.sign(Cryptography.fullHash(spawnedInterface.ifacKey));
@@ -853,7 +853,7 @@ export class AutoInterfacePeer extends Interface {
   teardown(): void {
     if (!this.detached) {
       rnsLog(`The interface ${this} experienced an unrecoverable error and is being torn down.`, LogLevel.ERROR);
-      if (Reticulum.panicOnInterfaceError) {
+      if ((this.parentInterface as AutoInterface)?.panicOnInterfaceError) {
         // Implement panic if needed
       }
     } else {

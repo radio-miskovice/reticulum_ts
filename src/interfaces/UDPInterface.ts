@@ -52,8 +52,7 @@ export class UDPInterface extends Interface {
 
   /**
    * Creates a UDPInterface instance
-   * @param owner The owning Reticulum instance
-   * @param configuration Configuration object
+   * @param configuration Configuration object (not yet validated - TODO: create schema)
    */
   constructor(configuration: any) {
     super();
@@ -70,6 +69,15 @@ export class UDPInterface extends Interface {
     this.forwardAddress = configuration.forward_ip || this.getBroadcastForIf(configuration.interface || 'lo');
     this.forwardPort = parseInt(configuration.forward_port) || this.bindPort;
 
+    // Note: Socket is started in finalInit() to avoid race conditions
+    // where data arrives before the interface is fully registered with Transport
+  }
+
+  /**
+   * Complete initialization by starting the UDP socket
+   * Called after interface is registered with Transport
+   */
+  finalInit(): void {
     this.startSocket();
   }
 

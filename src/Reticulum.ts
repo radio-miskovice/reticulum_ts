@@ -36,16 +36,85 @@ import * as fs from "fs";
 
 // TypeScript implementation of the original Reticulum.py from Reticulum
 
-import { Transport } from "./Transport";
+import { Transport, PathTableIndex } from "./Transport";
 import { Identity } from "./Identity";
 import * as Cryptography from "./Cryptography";
 import { Interface, IFMode } from "./interfaces/Interface";
 import * as RNS from "./RNS";
 import { ConfigObj } from "./vendor/config_object";
 import { LogLevel, rnsLog } from "./RNS";
-import { ValidateSection, LoggingSchema, ReticulumSchema, InterfaceSchemas, CommonInterfaceSchema, validateConfig } from "./ConfigSchema";
+import { ValidateSection, LoggingSchema, ReticulumSchema, InterfaceSchemas, CommonInterfaceSchema, validateConfig, ValidatedConfig } from "./ConfigSchema";
+import { IFAC_SALT, IFAC_MIN_SIZE } from "./Constants";
+import { AutoInterface } from "./interfaces/AutoInterface";
+import { TCPClientInterface, TCPServerInterface } from "./interfaces/TCPInterface";
+import { UDPInterface } from "./interfaces/UDPInterface";
+import { SerialInterface } from "./interfaces/SerialInterface";
+import { I2PInterface } from "./interfaces/I2PInterface";
+import { KISSInterface } from "./interfaces/KISSInterface";
+import { AX25KISSInterface } from "./interfaces/AX25KISSInterface";
+import { RNodeInterface } from "./interfaces/RNodeInterface";
+import { PipeInterface } from "./interfaces/PipeInterface";
+import { LocalServerInterface, LocalClientInterface } from "./interfaces/LocalInterface";
 
 export let loglevel = LogLevel.NOTICE;
+
+/**
+ * Path table entry returned by getPathTable
+ */
+export interface PathTableEntry {
+  hash: Buffer;
+  timestamp: number;
+  via: Buffer;
+  hops: number;
+  expires: number;
+  interface: string;
+}
+
+/**
+ * Rate table entry returned by getRateTable
+ */
+export interface RateTableEntry {
+  hash: Buffer;
+  last: number;
+  rate_violations: number;
+  blocked_until: number;
+  timestamps: number[];
+}
+
+/**
+ * Interface statistics
+ */
+export interface InterfaceStats {
+  name: string;
+  hash: Buffer;
+  type: string;
+  rxb: number;
+  txb: number;
+  status: boolean;
+  mode?: number;
+  clients?: number;
+  parent_interface_name?: string;
+  parent_interface_hash?: Buffer;
+  bitrate?: number;
+  peers?: number;
+  ifac_signature?: Buffer;
+  ifac_size?: number;
+  ifac_netname?: string;
+}
+
+/**
+ * Overall transport statistics
+ */
+export interface TransportStats {
+  interfaces: InterfaceStats[];
+  rxb: number;
+  txb: number;
+  rxs: number;
+  txs: number;
+  transport_id?: Buffer;
+  transport_uptime?: number;
+  probe_responder?: Buffer;
+}
 
 /**
  * This class is used to initialise access to Reticulum within a
@@ -88,11 +157,8 @@ export class Reticulum {
     2 + 1 + (Cryptography.TRUNCATED_HASH_BYTES) * 1;
   static readonly HEADER_MAXSIZE =
     2 + 1 + (Cryptography.TRUNCATED_HASH_BYTES) * 2;
-  static readonly IFAC_MIN_SIZE = 1;
-  static readonly IFAC_SALT = Buffer.from(
-    "adf54d882c9a9b80771eb4995d702d4a3e733391b2a0f53f416d9f907e55cff8",
-    "hex"
-  );
+  static readonly IFAC_MIN_SIZE = IFAC_MIN_SIZE;
+  static readonly IFAC_SALT = IFAC_SALT;
 
   static readonly MDU =
     Reticulum.MTU - Reticulum.HEADER_MAXSIZE - Reticulum.IFAC_MIN_SIZE;
@@ -133,7 +199,7 @@ export class Reticulum {
   private rpcKey?: Buffer;
   private rpcType = "AF_INET";
   useAFUnix = false;
-  private ifacSalt = Reticulum.IFAC_SALT;
+  private ifacSalt = IFAC_SALT;
   private requestedLoglevel?: number;
   private requestedVerbosity?: number;
   private isSharedInstance = false;
@@ -274,6 +340,7 @@ export class Reticulum {
     this.__loadConfig();
     this.__applyConfig();
     this.__startLocalInterface();
+    this.__bringUpInterfaces();
 
     process.on("SIGINT", () => Reticulum.signalHandler("SIGINT"));
     process.on("SIGTERM", () => Reticulum.signalHandler("SIGTERM"));
@@ -354,49 +421,38 @@ loglevel = 4
             loglevel = 7;
           }
           // Update RNS module's loglevel to avoid circular dependency
-          RNS.loglevel = loglevel;
+          RNS.setLoglevel(loglevel);
         }
       } catch (error) {
         rnsLog(`Configuration validation error in [logging]: ${(error as Error).message}`, LogLevel.ERROR);
       }
     }
-
+    // Apply Reticulum section
     const reticulumSection = Reticulum.config?.getSection("reticulum");
     if (reticulumSection) {
       try {
-        const validatedReticulum = ValidateSection(reticulumSection, ReticulumSchema);
+        const vr = ValidateSection(reticulumSection, ReticulumSchema);
 
-        if (validatedReticulum.shareInstance !== undefined) {
-          this.shareInstance = validatedReticulum.shareInstance;
-        }
+        this.shareInstance = vr.shareInstance ?? this.shareInstance;
+        this.localSocketPath = vr.instanceName ?? this.localSocketPath;
 
-        if (validatedReticulum.instanceName !== undefined) {
-          this.localSocketPath = validatedReticulum.instanceName;
-        }
-
-        if (validatedReticulum.sharedInstanceType !== undefined && this.sharedInstanceType === undefined) {
-          const typeValue = validatedReticulum.sharedInstanceType.toLowerCase();
+        if (vr.sharedInstanceType !== undefined && this.sharedInstanceType === undefined) {
+          const typeValue = vr.sharedInstanceType.toLowerCase();
           if (typeValue === "tcp" || typeValue === "unix") {
             this.sharedInstanceType = typeValue;
           }
           else {
-            throw new Error(`Invalid shared instance type: ${validatedReticulum.sharedInstanceType}`);
+            throw new Error(`Invalid shared instance type: ${vr.sharedInstanceType}`);
           }
         }
 
-        if (validatedReticulum.sharedInstancePort !== undefined) {
-          this.localInterfacePort = validatedReticulum.sharedInstancePort;
-          // TODO: validate port range
-        }
+        // TODO: validate port range
+        this.localInterfacePort = vr.sharedInstancePort ?? this.localInterfacePort;
+        this.localControlPort = vr.instanceControlPort ?? this.localControlPort;
 
-        if (validatedReticulum.instanceControlPort !== undefined) {
-          this.localControlPort = validatedReticulum.instanceControlPort;
-          // TODO: validate port range
-        }
-
-        if (validatedReticulum.rpcKey !== undefined) {
+        if (vr.rpcKey !== undefined) {
           try {
-            this.rpcKey = Buffer.from(validatedReticulum.rpcKey, "hex");
+            this.rpcKey = Buffer.from(vr.rpcKey, "hex");
           } catch (e) {
             rnsLog(
               "Invalid shared instance RPC key specified, falling back to default key",
@@ -406,22 +462,14 @@ loglevel = 4
           }
         }
 
-        if (validatedReticulum.enableTransport !== undefined) {
-          Reticulum.__transportEnabled = validatedReticulum.enableTransport;
-        }
+        Reticulum.__transportEnabled = vr.transportEnabled ?? Reticulum.__transportEnabled;
+        Reticulum.__linkMtuDiscovery = vr.linkMtuDiscovery ?? Reticulum.__linkMtuDiscovery;
+        Reticulum.__remoteManagementEnabled = vr.remoteManagementEnabled ?? Reticulum.__remoteManagementEnabled;
 
-        if (validatedReticulum.linkMtuDiscovery !== undefined) {
-          Reticulum.__linkMtuDiscovery = validatedReticulum.linkMtuDiscovery;
-        }
-
-        if (validatedReticulum.enableRemoteManagement !== undefined) {
-          Reticulum.__remoteManagementEnabled = validatedReticulum.enableRemoteManagement;
-        }
-
-        if (validatedReticulum.remoteManagementAllowed !== undefined) {
+        if (vr.remoteManagementAllowed !== undefined) {
           const destLen = (Cryptography.TRUNCATED_HASH_BYTES) * 2;
 
-          for (const hexhash of validatedReticulum.remoteManagementAllowed) {
+          for (const hexhash of vr.remoteManagementAllowed) {
             if (hexhash.length !== destLen) {
               throw new Error(
                 `Identity hash length for remote management ACL ${hexhash} is invalid`
@@ -444,17 +492,9 @@ loglevel = 4
           }
         }
 
-        if (validatedReticulum.respondToProbes !== undefined) {
-          Reticulum.__allowProbes = validatedReticulum.respondToProbes;
-        }
-
-        if (validatedReticulum.panicOnInterfaceError !== undefined) {
-          Reticulum.panicOnInterfaceError = validatedReticulum.panicOnInterfaceError;
-        }
-
-        if (validatedReticulum.useImplicitProof !== undefined) {
-          Reticulum.__useImplicitProof = validatedReticulum.useImplicitProof;
-        }
+        Reticulum.__allowProbes = vr.allowProbes ?? Reticulum.__allowProbes;
+        Reticulum.panicOnInterfaceError = vr.panicOnInterfaceError ?? Reticulum.panicOnInterfaceError;
+        Reticulum.__useImplicitProof = vr.useImplicitProof ?? Reticulum.__useImplicitProof;
       } catch (error) {
         rnsLog(`Configuration validation error in [reticulum]: ${(error as Error).message}`, LogLevel.ERROR);
         throw error;
@@ -471,10 +511,165 @@ loglevel = 4
       this.localSocketPath = "default";
     }
 
-    this.__startLocalInterface(); // TODO: check how configuration affects this
+    // Note: Local interface and system interfaces are started after __applyConfig() completes
+    // in the constructor to ensure all configuration is properly loaded before instantiation
+  }
 
-    // Bring up system interfaces
+  /**
+   * Factory method to create interface instances based on type
+   * @param interfaceType The type of interface to create
+   * @param config The validated configuration object for the interface
+   * @returns The instantiated interface or undefined if creation fails
+   */
+  private __createInterface(interfaceType: string, config: ValidatedConfig): Interface | undefined {
+    try {
+      switch (interfaceType) {
+        case "AutoInterface":
+          return new AutoInterface(config, Reticulum.panicOnInterfaceError);
+        
+        case "TCPClientInterface":
+          return new TCPClientInterface(config);
+        
+        case "TCPServerInterface":
+          return new TCPServerInterface(config);
+        
+        case "UDPInterface":
+          return new UDPInterface(config);
+        
+        case "SerialInterface":
+          return new SerialInterface(config, Reticulum.panicOnInterfaceError);
+        
+        case "KISSInterface":
+          return new KISSInterface(config, Reticulum.panicOnInterfaceError);
+        
+        case "AX25KISSInterface":
+          return new AX25KISSInterface(config);
+        
+        case "RNodeInterface":
+        case "RNodeMultiInterface":
+          return new RNodeInterface(config);
+        
+        case "PipeInterface":
+          return new PipeInterface(config);
+        
+        case "I2PInterface":
+          return new I2PInterface(config, Reticulum.storagepath);
+        
+        case "LocalClientInterface":
+          // Pass only socketPath OR targetPort, not both
+          return new LocalClientInterface(
+            config.name,
+            config.socketPath ? undefined : config.targetPort,  // targetPort
+            undefined,  // connectedSocket
+            config.socketPath  // socketPath
+          );
+        
+        case "LocalServerInterface":
+          // Pass only socketPath OR bindPort, not both
+          return new LocalServerInterface(
+            config.socketPath ? undefined : config.bindPort,  // bindPort
+            config.socketPath  // socketPath
+          );
+        
+        default:
+          rnsLog(`Unknown interface type: ${interfaceType}`, LogLevel.ERROR);
+          return undefined;
+      }
+    } catch (error) {
+      rnsLog(
+        `Failed to instantiate ${interfaceType}: ${(error as Error).message}`,
+        LogLevel.ERROR
+      );
+      return undefined;
+    }
+  }
 
+  private __startLocalInterface(): void {
+    if (this.shareInstance) {
+      try {
+        if (this.useAFUnix) {
+          // Unix socket (abstract socket path)
+          rnsLog(
+            `Starting shared instance on Unix socket: ${this.localSocketPath}`,
+            LogLevel.VERBOSE
+          );
+          this.sharedInstanceInterface = new LocalServerInterface(
+            undefined,  // bindPort
+            this.localSocketPath  // socketPath
+          );
+        } else {
+          // TCP socket
+          rnsLog(
+            `Starting shared instance on TCP port: ${this.localInterfacePort}`,
+            LogLevel.VERBOSE
+          );
+          this.sharedInstanceInterface = new LocalServerInterface(
+            this.localInterfacePort,  // bindPort
+            undefined  // socketPath
+          );
+        }
+        
+        this.isSharedInstance = true;
+        rnsLog(
+          `Local shared instance interface started successfully`,
+          LogLevel.VERBOSE
+        );
+        this.__startJobs();
+      } catch (e) {
+        rnsLog(
+          `Could not start shared instance interface (${(e as Error).message}), attempting to connect to existing instance...`,
+          LogLevel.WARNING
+        );
+        
+        try {
+          if (this.useAFUnix) {
+            // Connect to existing Unix socket
+            this.sharedInstanceInterface = new LocalClientInterface(
+              "Shared Instance",
+              undefined,  // targetPort
+              undefined,  // connectedSocket
+              this.localSocketPath  // socketPath
+            );
+          } else {
+            // Connect to existing TCP socket
+            this.sharedInstanceInterface = new LocalClientInterface(
+              "Shared Instance",
+              this.localInterfacePort,  // targetPort
+              undefined,  // connectedSocket
+              undefined  // socketPath
+            );
+          }
+          
+          this.isConnectedToSharedInstance = true;
+          rnsLog(
+            `Connected to existing shared instance`,
+            LogLevel.VERBOSE
+          );
+        } catch (connectError) {
+          if (this.requireShared) {
+            rnsLog(
+              `Could not connect to shared instance, and shared instance is required. Exiting.`,
+              LogLevel.CRITICAL
+            );
+            RNS.exit(1);
+          } else {
+            rnsLog(
+              `Could not connect to shared instance (${(connectError as Error).message}), running as standalone instance`,
+              LogLevel.WARNING
+            );
+            this.isStandaloneInstance = true;
+            this.__startJobs();
+          }
+        }
+      }
+    } else {
+      this.isStandaloneInstance = true;
+      rnsLog(`Running as standalone instance`, LogLevel.VERBOSE);
+      this.__startJobs();
+    }
+  }
+
+  private __bringUpInterfaces(): void {
     if (this.isSharedInstance || this.isStandaloneInstance) {
       rnsLog("Bringing up system interfaces...", LogLevel.VERBOSE);
       const interfacesSection = Reticulum.config?.getSection("interfaces");
@@ -493,28 +688,53 @@ loglevel = 4
               throw new Error(`Interface '${name}' missing required 'type' field`);
             }
 
-            // 3. Load the appropriate schema for the type from InterfaceSchemas
+            // 3. Check if interface is enabled
+            const enabled = interfaceConfig.get("enabled") ?? false;
+            if (enabled === false) {
+              rnsLog(`Interface ${name} is disabled, skipping`, LogLevel.DEBUG);
+              continue;
+            }
+
+            // 4. Load the appropriate schema for the type from InterfaceSchemas
             const interfaceSpecificSchema = InterfaceSchemas.get(interfaceType);
             if (!interfaceSpecificSchema) {
               throw new Error(`Unknown interface type '${interfaceType}' for interface '${name}'`);
             }
 
-            // 4. Merge CommonInterfaceSchema with interface-specific schema
+            // 5. Merge CommonInterfaceSchema with interface-specific schema
             const mergedSchema = { ...CommonInterfaceSchema, ...interfaceSpecificSchema };
 
-            // 5. Validate using the merged schema
+            // 6. Validate using the merged schema
             const validatedConfig = validateConfig(
               interfaceConfig,
               mergedSchema,
               name,
             );
 
-            // TODO: Instantiate the actual interface based on type
-            // This will require dynamic interface creation based on validatedConfig.type
-            rnsLog(
-              `Validated interface: ${name} (type: ${interfaceType})`,
-              LogLevel.DEBUG,
-            );
+            // 7. Add interface name to config
+            validatedConfig.name = name;
+
+            // 8. Instantiate the interface based on type
+            const interfaceInstance = this.__createInterface(interfaceType, validatedConfig);
+            
+            if (interfaceInstance) {
+              // 9. Add interface to transport and complete initialization
+              this._addInterface(
+                interfaceInstance,
+                validatedConfig.mode,
+                validatedConfig.configured_bitrate,
+                validatedConfig.ifac_size,
+                validatedConfig.ifac_netname,
+                validatedConfig.ifac_netkey,
+                validatedConfig.announce_cap,
+                validatedConfig.announce_rate_target,
+                validatedConfig.announce_rate_grace,
+                validatedConfig.announce_rate_penalty
+              );
+              rnsLog(`Started interface: ${name} (${interfaceType})`, LogLevel.VERBOSE);
+            } else {
+              rnsLog(`Failed to create interface: ${name} (${interfaceType})`, LogLevel.ERROR);
+            }
           } catch (error) {
             rnsLog(
               `Configuration validation error for interface [${name}]: ${(error as Error).message}`,
@@ -526,22 +746,6 @@ loglevel = 4
           }
         }
       }
-    }
-  }
-
-  private __startLocalInterface(): void {
-    if (this.shareInstance) {
-      try {
-        // Start local server interface
-        this.isSharedInstance = true;
-        this.__startJobs();
-      } catch (e) {
-        // Try to connect to existing instance
-        this.isConnectedToSharedInstance = true;
-      }
-    } else {
-      this.isStandaloneInstance = true;
-      this.__startJobs();
     }
   }
 
@@ -578,7 +782,7 @@ loglevel = 4
   // Public Management Methods
 
   _addInterface(
-    iface: any,
+    iface: Interface,
     mode?: number,
     configured_bitrate?: number,
     ifac_size?: number,
@@ -684,7 +888,7 @@ loglevel = 4
     return undefined;
   }
 
-  getInterfaceStats(): any {
+  getInterfaceStats(): TransportStats | undefined {
     if (this.isConnectedToSharedInstance) {
       const rpcConnection = this.getRpcClient();
       if (rpcConnection) {
@@ -693,52 +897,31 @@ loglevel = 4
       }
       return undefined;
     } else {
-      const interfaces: any[] = [];
+      const interfaces: InterfaceStats[] = [];
       for (const iface of this.transportInstance.interfaces) {
-        const ifstats: any = {};
+        const ifstats: InterfaceStats = {
 
-        const clientCount = iface.clientCount();
-        ifstats.clients = clientCount > 0 ? clientCount : undefined;
-
-        if (iface.parentInterface !== undefined) {
-          ifstats.parent_interface_name = String(iface.parentInterface);
-          ifstats.parent_interface_hash = iface.parentInterface.getHash();
-        }
-
-        if (iface.bitrate !== undefined) {
-          ifstats.bitrate = iface.bitrate !== undefined ? iface.bitrate : undefined;
-        } else {
-          ifstats.bitrate = undefined;
-        }
-
-        if (iface.peers !== undefined) {
-          ifstats.peers = iface.peers !== undefined ? iface.peers.size : undefined;
-        } else {
-          ifstats.peers = undefined;
-        }
-
-        if (iface.ifacSignature !== undefined) {
-          ifstats.ifac_signature = iface.ifacSignature;
-          ifstats.ifac_size = iface.ifacSize;
-          ifstats.ifac_netname = iface.ifacNetname;
-        } else {
-          ifstats.ifac_signature = undefined;
-          ifstats.ifac_size = undefined;
-          ifstats.ifac_netname = undefined;
-        }
-
-        ifstats.name = String(iface);
-        ifstats.hash = iface.getHash();
-        ifstats.type = iface.constructor.name;
-        ifstats.rxb = iface.rxb;
-        ifstats.txb = iface.txb;
-        ifstats.status = iface.online;
-        ifstats.mode = iface.mode;
+        name: String(iface),
+        hash: iface.getHash(),
+        type: iface.constructor.name,
+        rxb: iface.rxb,
+        txb: iface.txb,
+        status: iface.online,
+        mode: iface.mode,
+        clients: iface.clientCount() > 0 ? iface.clientCount() : undefined,
+        parent_interface_name: iface.parentInterface !== undefined ? String(iface.parentInterface) : undefined,
+        parent_interface_hash: iface.parentInterface !== undefined ? iface.parentInterface.getHash() : undefined,
+        bitrate: iface.bitrate,
+        peers: iface.peers !== undefined ? iface.peers.size : undefined,
+        ifac_signature: iface.ifacSignature,
+        ifac_size: iface.ifacSize,
+        ifac_netname: iface.ifacNetname,
+        };
 
         interfaces.push(ifstats);
       }
 
-      const stats: any = {
+      const stats: TransportStats = {
         interfaces: interfaces,
         rxb: this.transportInstance.trafficRxb,
         txb: this.transportInstance.trafficTxb,
@@ -761,7 +944,7 @@ loglevel = 4
     }
   }
 
-  getPathTable(maxHops?: number): any[] {
+  getPathTable(maxHops?: number): PathTableEntry[] {
     if (this.isConnectedToSharedInstance) {
       const rpcConnection = this.getRpcClient();
       if (rpcConnection) {
@@ -770,17 +953,17 @@ loglevel = 4
       }
       return [];
     } else {
-      const pathTable: any[] = [];
-      for (const dstHash in this.transportInstance.pathTable) {
-        const pathHops = this.transportInstance.pathTable[dstHash][2];
-        if (maxHops == undefined || pathHops <= maxHops) {
+      const pathTable: PathTableEntry[] = [];
+      for (const [dstHash, pathEntry] of this.transportInstance.pathTable) {
+        const pathHops = pathEntry[PathTableIndex.HOPS];
+        if (maxHops === undefined || pathHops <= maxHops) {
           const entry = {
             hash: dstHash,
-            timestamp: this.transportInstance.pathTable[dstHash][0],
-            via: this.transportInstance.pathTable[dstHash][1],
+            timestamp: pathEntry[PathTableIndex.TIMESTAMP],
+            via: pathEntry[PathTableIndex.NEXT_HOP],
             hops: pathHops,
-            expires: this.transportInstance.pathTable[dstHash][3],
-            interface: String(this.transportInstance.pathTable[dstHash][5]),
+            expires: pathEntry[PathTableIndex.EXPIRES],
+            interface: String(pathEntry[PathTableIndex.RVCD_IF]),
           };
           pathTable.push(entry);
         }
@@ -789,7 +972,7 @@ loglevel = 4
     }
   }
 
-  getRateTable(): any[] {
+  getRateTable(): RateTableEntry[] {
     if (this.isConnectedToSharedInstance) {
       const rpcConnection = this.getRpcClient();
       if (rpcConnection) {
@@ -798,14 +981,14 @@ loglevel = 4
       }
       return [];
     } else {
-      const rateTable: any[] = [];
-      for (const dstHash in this.transportInstance.announceRateTable) {
+      const rateTable: RateTableEntry[] = [];
+      for (const [dstHash, record] of this.transportInstance.announceRateTable.entries()) {
         const entry = {
           hash: dstHash,
-          last: this.transportInstance.announceRateTable[dstHash].last,
-          rate_violations: this.transportInstance.announceRateTable[dstHash].rate_violations,
-          blocked_until: this.transportInstance.announceRateTable[dstHash].blocked_until,
-          timestamps: this.transportInstance.announceRateTable[dstHash].timestamps,
+          last: record.last,
+          rate_violations: record.rate_violations,
+          blocked_until: record.blocked_until,
+          timestamps: record.timestamps,
         };
         rateTable.push(entry);
       }
@@ -839,9 +1022,9 @@ loglevel = 4
       return 0;
     } else {
       let droppedCount = 0;
-      for (const destinationHash in this.transportInstance.pathTable) {
-        if (this.transportInstance.pathTable[destinationHash][1].equals(transportHash)) {
-          this.transportInstance.expirePath(Buffer.from(destinationHash, "hex"));
+      for (const [destinationHash, pathEntry] of this.transportInstance.pathTable) {
+        if (pathEntry[PathTableIndex.NEXT_HOP].equals(transportHash)) {
+          this.transportInstance.expirePath(Buffer.from(destinationHash));
           droppedCount++;
         }
       }
@@ -998,15 +1181,15 @@ loglevel = 4
     }
   }
 
-  haltInterface(iface: any): void {
+  haltInterface(iface: Interface): void {
     // Placeholder - not implemented in Python either
   }
 
-  resumeInterface(iface: any): void {
+  resumeInterface(iface: Interface): void {
     // Placeholder - not implemented in Python either
   }
 
-  reloadInterface(iface: any): void {
+  reloadInterface(iface: Interface): void {
     // Placeholder - not implemented in Python either
   }
 }

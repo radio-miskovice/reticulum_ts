@@ -34,7 +34,7 @@ import { Interface, IFMode, HDLC, KISS } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import * as net from 'net';
 import { ConfigObj } from '../vendor/config_object';
-import { validateConfig, TCPClientInterfaceSchema, TCPServerInterfaceSchema } from '../ConfigSchema';
+import { validateConfig, TCPClientInterfaceSchema, TCPServerInterfaceSchema, ValidatedConfig } from '../ConfigSchema';
 
 /**
  * TCP client interface for network connectivity
@@ -54,11 +54,10 @@ export class TCPClientInterface extends Interface {
 
   /**
    * Creates a TCPClientInterface instance
-   * @param owner The owning Reticulum instance
-   * @param configuration Configuration object
+   * @param config Validated configuration object
    * @param connectedSocket Already connected socket
    */
-  constructor(configuration: ConfigObj, connectedSocket?: net.Socket) {
+  constructor(config: ValidatedConfig, connectedSocket?: net.Socket) {
     super();
 
     this.mode = IFMode.FULL;
@@ -71,15 +70,25 @@ export class TCPClientInterface extends Interface {
       this.targetPort = 0;
       // TODO: Get actual peer address
     } else {
-      const config = validateConfig(configuration, TCPClientInterfaceSchema, 'TCPClientInterface');
       this.name = config.name;
       this.targetHost = config.host;
       this.targetPort = config.port;
       
-      this.connect();
+      // Note: Connection is started in finalInit() to avoid race conditions
+      // where data arrives before the interface is fully registered with Transport
     }
 
     this.online = this.socket ? true : false;
+  }
+
+  /**
+   * Complete initialization by connecting to server
+   * Called after interface is registered with Transport
+   */
+  finalInit(): void {
+    if (!this.socket) {
+      this.connect();
+    }
   }
 
   /**
@@ -258,21 +267,28 @@ export class TCPServerInterface extends Interface {
 
   /**
    * Creates a TCPServerInterface instance
-   * @param owner The owning Reticulum instance
-   * @param configuration Configuration object
+   * @param config Validated configuration object
    */
-  constructor(configuration: ConfigObj) {
+  constructor(config: ValidatedConfig) {
     super();
 
     this.mode = IFMode.FULL;
     this.hwMtu = TCPServerInterface.HW_MTU;
     this.bitrate = TCPServerInterface.BITRATE_GUESS;
 
-    const config = validateConfig(configuration, TCPServerInterfaceSchema, 'TCPServerInterface');
     this.name = config.name;
     this.bindAddress = config.address;
     this.bindPort = config.port;
 
+    // Note: Server is started in finalInit() to avoid race conditions
+    // where data arrives before the interface is fully registered with Transport
+  }
+
+  /**
+   * Complete initialization by starting the server
+   * Called after interface is registered with Transport
+   */
+  finalInit(): void {
     this.startServer();
   }
 

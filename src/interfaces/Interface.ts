@@ -31,10 +31,9 @@
 // TypeScript implementation of the original Interface.py from Reticulum
 
 import { Transport } from '../Transport';
-import { Reticulum } from '../Reticulum';
 import * as Cryptography from '../Cryptography';
 import { rnsLog, LogLevel } from '../RNS';
-import { MTU } from '../Constants';
+import { MTU, ANNOUNCE_CAP, QUEUED_ANNOUNCE_LIFE } from '../Constants';
 
 /**
  * HDLC (High-Level Data Link Control) frame encoding/decoding utilities.
@@ -163,7 +162,7 @@ export class Interface {
   hwMtu: number = MTU ; // use default MTU in base class to prevent `undefined` issues
                         // the actual value will be set in subclasses
 
-  parentInterface?: Interface;
+  parentInterface?: Interface; 
   spawnedInterfaces?: Map<string, Interface>;
   tunnelId?: Buffer;
   ingressControl: boolean = true;
@@ -183,7 +182,7 @@ export class Interface {
   oaFreqDeque: number[] = [];
 
   announceQueue: AnnounceQueueEntry[] = [];
-  announceCap: number = Reticulum.ANNOUNCE_CAP;
+  announceCap: number = ANNOUNCE_CAP;
   announceAllowedAt: number = 0;
 
   // Interface mode
@@ -193,9 +192,9 @@ export class Interface {
   ifacSize?: number;
   ifacNetname?: string;
   ifacNetkey?: string;
-  protected ifacKey?: Buffer;
-  protected ifacIdentity?: any;
-  protected ifacSignature?: Buffer;
+  ifacKey?: Buffer;
+  ifacIdentity?: any;
+  ifacSignature?: Buffer;
 
   // Announce rate control
   announceRateTarget?: number;
@@ -440,7 +439,7 @@ export class Interface {
       const stale: AnnounceQueueEntry[] = [];
       
       for (const a of this.announceQueue) {
-        if (now > a.time + Reticulum.QUEUED_ANNOUNCE_LIFE) {
+        if (now > a.time + QUEUED_ANNOUNCE_LIFE) {
           stale.push(a);
         }
       }

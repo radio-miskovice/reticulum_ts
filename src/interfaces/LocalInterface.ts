@@ -31,11 +31,11 @@
 // TypeScript implementation of LocalInterface.py from Reticulum
 
 import { Interface, IFMode, HDLC } from './Interface';
-import { Reticulum } from '../Reticulum';
 import { rnsLog, LogLevel } from '../RNS';
 import { BackboneInterfaceHelpers } from './BackboneInterface';
 import { ConfigObj } from '../vendor/config_object';
 import { validateConfig, LocalClientInterfaceSchema, LocalServerInterfaceSchema } from '../ConfigSchema';
+import { HEADER_MINSIZE } from '../Constants';
 
 /**
  * Local client interface for connecting to a shared Reticulum instance over TCP/Unix socket
@@ -43,22 +43,6 @@ import { validateConfig, LocalClientInterfaceSchema, LocalServerInterfaceSchema 
 export class LocalClientInterface extends Interface {
   static readonly RECONNECT_WAIT = 8;
   static readonly AUTOCONFIGURE_MTU = true;
-
-  /**
-   * Create a LocalClientInterface from a configuration object
-   * @param {any} owner - The owning Reticulum instance
-   * @param {ConfigObj} configuration - Configuration from config file
-   * @returns {LocalClientInterface} New interface instance
-   */
-  static fromConfig(configuration: ConfigObj): LocalClientInterface {
-    const config = validateConfig(configuration, LocalClientInterfaceSchema, 'LocalClientInterface');
-    return new LocalClientInterface(
-      config.name,
-      config.target_port,
-      undefined,
-      config.socket_path
-    );
-  }
 
   epollBackend: boolean = false;
   hwMtu: number = 262144;
@@ -79,9 +63,9 @@ export class LocalClientInterface extends Interface {
   /**
    * Creates a LocalClientInterface instance
    * @param name Interface name
-   * @param targetPort TCP port to connect to
+   * @param targetPort TCP port to connect to (mutually exclusive with socketPath)
    * @param connectedSocket Already connected socket (for accepted connections)
-   * @param socketPath Unix socket path (if supported)
+   * @param socketPath Unix socket path (mutually exclusive with targetPort)
    */
   constructor(
     name: string,
@@ -91,7 +75,7 @@ export class LocalClientInterface extends Interface {
   ) {
     super();
 
-    if (socketPath && Reticulum.getInstance()?.useAFUnix) {
+    if (socketPath) {
       this.socketPath = `\0rns/${socketPath}`;
     } else {
       this.socketPath = undefined;
@@ -281,7 +265,7 @@ export class LocalClientInterface extends Interface {
           frame = HDLC.unescape(frame);
 
           // Validate minimum header size
-          if (frame.length > (Reticulum.HEADER_MINSIZE || 19)) {
+          if (frame.length > HEADER_MINSIZE) {
             this.processIncoming(frame);
           }
 
@@ -453,19 +437,6 @@ export class LocalClientInterface extends Interface {
 export class LocalServerInterface extends Interface {
   static readonly AUTOCONFIGURE_MTU = true;
 
-  /**
-   * Create a LocalServerInterface from a configuration object
-   * @param {ConfigObj} configuration - Configuration from config file
-   * @returns {LocalServerInterface} New interface instance
-   */
-  static fromConfig(configuration: ConfigObj): LocalServerInterface {
-    const config = validateConfig(configuration, LocalServerInterfaceSchema, 'LocalServerInterface');
-    return new LocalServerInterface(
-      config.bind_port,
-      config.socket_path
-    );
-  }
-
   epollBackend: boolean = false;
   bindIp: string = '127.0.0.1';
   bindPort: number | undefined = undefined;
@@ -484,8 +455,8 @@ export class LocalServerInterface extends Interface {
 
   /**
    * Creates a LocalServerInterface instance
-   * @param bindPort TCP port to bind to
-   * @param socketPath Unix socket path
+   * @param bindPort TCP port to bind to (mutually exclusive with socketPath)
+   * @param socketPath Unix socket path (mutually exclusive with bindPort)
    */
   constructor(bindPort?: number, socketPath?: string) {
     super();
@@ -493,7 +464,7 @@ export class LocalServerInterface extends Interface {
     this.online = false;
     this.clientsConnected = 0;
 
-    if (socketPath && Reticulum.getInstance()?.useAFUnix) {
+    if (socketPath) {
       this.socketPath = `\0rns/${socketPath}`;
     } else {
       this.socketPath = undefined;

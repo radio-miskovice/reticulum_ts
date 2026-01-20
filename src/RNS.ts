@@ -38,7 +38,22 @@ export const __version__ = "0.1.0"; // Import from version file
 
 // Import other modules (these would need to be implemented separately)
 // Loglevel is managed by Reticulum and stored here to avoid circular dependency
-export let loglevel = 4; // Default to LogLevel.INFO
+let _loglevel = 4; // Default to LogLevel.INFO
+
+export function getLoglevel(): number {
+  return _loglevel;
+}
+
+export function setLoglevel(level: number): void {
+  _loglevel = level;
+}
+
+// For backward compatibility
+export const loglevel = {
+  get value(): number { return _loglevel; },
+  set value(level: number) { _loglevel = level; }
+};
+
 // export { Identity } from './Identity';
 // export { Link, RequestReceipt } from './Link';
 // export { MessageBase } from './Channel';
@@ -151,9 +166,9 @@ export function preciseTimestampStr(timeS: number): string {
 }
 
 export function rnsLog(msg: string, level: LogLevel = LogLevel.NOTICE, overrideDestination: boolean = false, pt: boolean = false): void {
-  if (loglevel === LogLevel.NONE) return;
+  if (_loglevel === LogLevel.NONE) return;
   
-  if (loglevel >= level) {
+  if (_loglevel >= level) {
     let logstring: string;
     const timeNow = Date.now() / 1000;
     

@@ -83,13 +83,24 @@ export enum Reachability {
 // ============================================================================
 
 // Path table entry structure: [timestamp, next_hop, hops, expires, randblobs, interface, packet_hash]
-const IDX_PT_TIMESTAMP = 0; // When path was last updated
-const IDX_PT_NEXT_HOP = 1; // Next transport node address (10 bytes)
-const IDX_PT_HOPS = 2; // Number of hops to destination
-const IDX_PT_EXPIRES = 3; // Expiration timestamp
-const IDX_PT_RANDBLOBS = 4; // Array of random blobs for timebase calculation
-const IDX_PT_RVCD_IF = 5; // Interface where announce was received
-const IDX_PT_PACKET = 6; // Original announce packet (for reference)
+export enum PathTableIndex {
+  TIMESTAMP = 0, // When path was last updated
+  NEXT_HOP = 1,  // Next transport node address (10 bytes)
+  HOPS = 2,      // Number of hops to destination
+  EXPIRES = 3,   // Expiration timestamp
+  RANDBLOBS = 4, // Array of random blobs for timebase calculation
+  RVCD_IF = 5,   // Interface where announce was received
+  PACKET = 6,    // Original announce packet (for reference)
+}
+
+// For backward compatibility within Transport.ts
+const IDX_PT_TIMESTAMP = PathTableIndex.TIMESTAMP;
+const IDX_PT_NEXT_HOP = PathTableIndex.NEXT_HOP;
+const IDX_PT_HOPS = PathTableIndex.HOPS;
+const IDX_PT_EXPIRES = PathTableIndex.EXPIRES;
+const IDX_PT_RANDBLOBS = PathTableIndex.RANDBLOBS;
+const IDX_PT_RVCD_IF = PathTableIndex.RVCD_IF;
+const IDX_PT_PACKET = PathTableIndex.PACKET;
 
 // Reverse table entry structure: [received_interface, outbound_interface, timestamp]
 const IDX_RT_RCVD_IF = 0; // Interface packet was received on

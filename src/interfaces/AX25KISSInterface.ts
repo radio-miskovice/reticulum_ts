@@ -105,14 +105,10 @@ export class AX25KISSInterface extends Interface {
 
   /**
    * Create a new AX25KISSInterface for serial TNC devices via KISS protocol
-   * @param {any} owner - The parent Transport instance
-   * @param {ConfigObj} configuration - Interface configuration from config file
+   * @param config Validated configuration object
    */
-  constructor(configuration: ConfigObj) {
+  constructor(config: ValidatedConfig) {
     super();
-
-    // Validate configuration against schema
-    const config = validateConfig(configuration, AX25KISSInterfaceSchema, 'AX25KISSInterface');
 
     const name = config.name;
     const preamble = config.preamble;

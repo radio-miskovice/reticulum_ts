@@ -34,7 +34,7 @@ import { Interface, HDLC } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import { Reticulum } from '../Reticulum';
 import { ConfigObj } from '../vendor/config_object';
-import { validateConfig, SerialInterfaceSchema } from '../ConfigSchema';
+import { validateConfig, SerialInterfaceSchema, ValidatedConfig } from '../ConfigSchema';
 
 /**
  * Generic serial interface using HDLC framing
@@ -51,16 +51,15 @@ export class SerialInterface extends Interface {
   timeout: number = 100;
   serial: any = undefined;
   bitrate: number;
+  panicOnInterfaceError: boolean;
 
   /**
    * Creates a SerialInterface instance
-   * @param owner The owning Reticulum instance
-   * @param configuration Configuration object
+   * @param config Validated configuration object
+   * @param panicOnInterfaceError Whether to panic on interface errors
    */
-  constructor(configuration: ConfigObj) {
+  constructor(config: ValidatedConfig, panicOnInterfaceError: boolean = false) {
     super();
-
-    const config = validateConfig(configuration, SerialInterfaceSchema, 'SerialInterface');
 
     this.hwMtu = 564;
     this.name = config.name;
@@ -71,7 +70,17 @@ export class SerialInterface extends Interface {
     this.stopbits = config.stopbits;
     this.bitrate = this.speed;
     this.online = false;
+    this.panicOnInterfaceError = panicOnInterfaceError;
 
+    // Note: Port is opened in finalInit() to avoid race conditions
+    // where data arrives before the interface is fully registered with Transport
+  }
+
+  /**
+   * Complete initialization by opening the serial port
+   * Called after interface is registered with Transport
+   */
+  finalInit(): void {
     try {
       this.openPort();
     } catch (e) {
@@ -168,7 +177,7 @@ export class SerialInterface extends Interface {
         LogLevel.ERROR
       );
 
-      if (Reticulum.panicOnInterfaceError) {
+      if (this.panicOnInterfaceError) {
         // TODO: RNS.panic()
       }
 

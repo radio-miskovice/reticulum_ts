@@ -68,17 +68,15 @@ export class KISSInterface extends Interface {
   firstTx: number | undefined = undefined;
 
   reconnecting: boolean = false;
+  panicOnInterfaceError: boolean;
 
   /**
    * Creates a KISSInterface instance
-   * @param {any} owner - The owning Reticulum instance
-   * @param {ConfigObj} configuration - Configuration from config file
+   * @param config Validated configuration object
+   * @param panicOnInterfaceError Whether to panic on interface errors
    */
-  constructor(configuration: ConfigObj) {
+  constructor(config: ValidatedConfig, panicOnInterfaceError: boolean = false) {
     super();
-
-    // Validate configuration against schema
-    const config = validateConfig(configuration, KISSInterfaceSchema, 'KISSInterface');
 
     const name = config.name;
     const preamble = config.preamble;
@@ -102,6 +100,7 @@ export class KISSInterface extends Interface {
     this.parity = parity;
     this.stopbits = stopbits;
     this.online = false;
+    this.panicOnInterfaceError = panicOnInterfaceError;
     this.beaconInterval = beaconInterval;
     this.beaconData = Buffer.from(beaconData, 'utf-8');
     this.bitrate = KISSInterface.BITRATE_GUESS;
@@ -394,7 +393,7 @@ export class KISSInterface extends Interface {
         LogLevel.ERROR
       );
 
-      if (Reticulum.panicOnInterfaceError) {
+      if (this.panicOnInterfaceError) {
         // TODO: RNS.panic()
       }
 

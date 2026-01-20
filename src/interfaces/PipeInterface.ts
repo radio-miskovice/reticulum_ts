@@ -51,16 +51,14 @@ export class PipeInterface extends Interface {
 
   /**
    * Creates a PipeInterface instance
-   * @param owner The owning Reticulum instance
-   * @param configuration Configuration object
+   * @param config Validated configuration object
    */
-  constructor(configuration: ConfigObj) {
+  constructor(config: ValidatedConfig) {
     super();
 
     this.hwMtu = 1064;
     this.bitrate = PipeInterface.BITRATE_GUESS;
 
-    const config = validateConfig(configuration, PipeInterfaceSchema, 'PipeInterface');
     this.name = config.name;
     this.command = config.command;
 
