@@ -2,6 +2,8 @@ import { Interface } from './Interface';
 import { Transport } from '../Transport';
 import { Socket } from 'net';
 import * as net from 'net';
+import { ConfigObj } from '../vendor/config_object';
+import { validateConfig, AX25KISSInterfaceSchema } from './InterfaceSchema';
 
 // Reticulum License
 //
@@ -74,19 +76,6 @@ class AX25 {
   static readonly HEADER_SIZE = 16;
 }
 
-interface AX25KISSConfig {
-  name: string;
-  preamble?: number;
-  txtail?: number;
-  persistence?: number;
-  slottime?: number;
-  flow_control?: boolean;
-  host?: string;
-  port?: number;
-  callsign?: string;
-  ssid?: number;
-}
-
 export class AX25KISSInterface extends Interface {
   static readonly MAX_CHUNK = 32768;
   static readonly BITRATE_GUESS = 1200;
@@ -114,23 +103,30 @@ export class AX25KISSInterface extends Interface {
   private persistence: number;
   private slottime: number;
 
-  constructor(owner: any, configuration: AX25KISSConfig) {
+  /**
+   * Create a new AX25KISSInterface for serial TNC devices via KISS protocol
+   * @param {any} owner - The parent Transport instance
+   * @param {ConfigObj} configuration - Interface configuration from config file
+   */
+  constructor(configuration: ConfigObj) {
     super();
 
-    const name = configuration.name;
-    const preamble = configuration.preamble ?? 350;
-    const txtail = configuration.txtail ?? 20;
-    const persistence = configuration.persistence ?? 64;
-    const slottime = configuration.slottime ?? 20;
-    const flowControl = configuration.flow_control ?? false;
-    const host = configuration.host ?? 'localhost';
-    const port = configuration.port ?? 8001;
-    const callsign = configuration.callsign ?? '';
-    const ssid = configuration.ssid ?? -1;
+    // Validate configuration against schema
+    const config = validateConfig(configuration, AX25KISSInterfaceSchema, 'AX25KISSInterface');
+
+    const name = config.name;
+    const preamble = config.preamble;
+    const txtail = config.txtail;
+    const persistence = config.persistence;
+    const slottime = config.slottime;
+    const flowControl = config.flow_control;
+    const host = config.host;
+    const port = config.port;
+    const callsign = config.callsign;
+    const ssid = config.ssid;
 
     this.hwMtu = AX25KISSInterface.HW_MTU;
 
-    this.owner = owner;
     this.name = name;
     this.srcCall = Buffer.from(callsign.toUpperCase(), 'ascii');
     this.srcSsid = ssid;
@@ -158,6 +154,10 @@ export class AX25KISSInterface extends Interface {
     this.openSocket();
   }
 
+  /**
+   * Establish a TCP connection to the KISS interface device
+   * @returns {void}
+   */
   private openSocket(): void {
     console.log(`Opening TCP connection to ${this.host}:${this.port}...`);
     
@@ -176,6 +176,10 @@ export class AX25KISSInterface extends Interface {
     });
   }
 
+  /**
+   * Configure the KISS TNC device with transmit parameters
+   * @returns {Promise<void>}
+   */
   private async configureDevice(): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, 2000));
     
@@ -195,6 +199,11 @@ export class AX25KISSInterface extends Interface {
     console.log('AX.25 KISS interface configured');
   }
 
+  /**
+   * Set the transmit preamble (key-up) time on the TNC
+   * @param {number} preamble - Preamble time in milliseconds
+   * @returns {Promise<void>}
+   */
   private async setPreamble(preamble: number): Promise<void> {
     const preambleMs = preamble;
     let preambleValue = Math.floor(preambleMs / 10);
@@ -204,6 +213,11 @@ export class AX25KISSInterface extends Interface {
     await this.writeSocket(kissCommand);
   }
 
+  /**
+   * Set the transmit tail time on the TNC
+   * @param {number} txtail - Tail time in milliseconds
+   * @returns {Promise<void>}
+   */
   private async setTxTail(txtail: number): Promise<void> {
     const txtailMs = txtail;
     let txtailValue = Math.floor(txtailMs / 10);
@@ -213,12 +227,22 @@ export class AX25KISSInterface extends Interface {
     await this.writeSocket(kissCommand);
   }
 
+  /**
+   * Set the carrier sense persistence parameter on the TNC
+   * @param {number} persistence - Persistence value (0-255)
+   * @returns {Promise<void>}
+   */
   private async setPersistence(persistence: number): Promise<void> {
     const persistenceValue = Math.max(0, Math.min(255, persistence));
     const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_P, persistenceValue, KISS.FEND]);
     await this.writeSocket(kissCommand);
   }
 
+  /**
+   * Set the slot time (inter-frame delay) on the TNC
+   * @param {number} slottime - Slot time in milliseconds
+   * @returns {Promise<void>}
+   */
   private async setSlotTime(slottime: number): Promise<void> {
     const slottimeMs = slottime;
     let slottimeValue = Math.floor(slottimeMs / 10);
@@ -228,11 +252,21 @@ export class AX25KISSInterface extends Interface {
     await this.writeSocket(kissCommand);
   }
 
+  /**
+   * Configure flow control on the TNC
+   * @param {boolean} flowControl - Whether to enable flow control
+   * @returns {Promise<void>}
+   */
   private async setFlowControl(flowControl: boolean): Promise<void> {
     const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_READY, 0x01, KISS.FEND]);
     await this.writeSocket(kissCommand);
   }
 
+  /**
+   * Write data to the TCP socket
+   * @param {Buffer} data - The data to write
+   * @returns {Promise<void>}
+   */
   private writeSocket(data: Buffer): Promise<void> {
     return new Promise((resolve, reject) => {
       if (!this.socket) {
@@ -246,6 +280,11 @@ export class AX25KISSInterface extends Interface {
     });
   }
 
+  /**
+   * Process incoming AX.25 frame data from the TNC
+   * @param {Buffer} data - The received frame data
+   * @returns {void}
+   */
   private processIncoming(data: Buffer): void {
     if (data.length > AX25.HEADER_SIZE) {
       this.rxb += data.length;
@@ -253,6 +292,11 @@ export class AX25KISSInterface extends Interface {
     }
   }
 
+  /**
+   * Transmit data as an AX.25 frame via the KISS interface
+   * @param {Buffer} data - The data to transmit
+   * @returns {void}
+   */
   processOutgoing(data: Buffer): void {
     const datalen = data.length;
     
@@ -306,6 +350,11 @@ export class AX25KISSInterface extends Interface {
     }
   }
 
+  /**
+   * Escape data according to KISS protocol special character rules
+   * @param {Buffer} data - The data to escape
+   * @returns {Buffer} The escaped data
+   */
   private escapeKissData(data: Buffer): Buffer<ArrayBufferLike> {
     let result : Buffer<ArrayBufferLike> = Buffer.from([]) as Buffer<ArrayBufferLike>;
     for (const byte of data) {
@@ -320,10 +369,19 @@ export class AX25KISSInterface extends Interface {
     return result;
   }
 
+  /**
+   * Queue data for transmission when the interface becomes ready
+   * @param {Buffer} data - The data to queue
+   * @returns {void}
+   */
   private queue(data: Buffer): void {
     this.packetQueue.push(data);
   }
 
+  /**
+   * Process the next queued packet or mark interface as ready
+   * @returns {void}
+   */
   private processQueue(): void {
     if (this.packetQueue.length > 0) {
       const data = this.packetQueue.shift()!;
@@ -334,6 +392,10 @@ export class AX25KISSInterface extends Interface {
     }
   }
 
+  /**
+   * Main read loop for receiving and processing KISS frames from the TNC
+   * @returns {void}
+   */
   private readLoop(): void {
     let inFrame = false;
     let escape = false;
@@ -404,6 +466,10 @@ export class AX25KISSInterface extends Interface {
     });
   }
 
+  /**
+   * Attempt to reconnect the TCP socket with exponential backoff
+   * @returns {Promise<void>}
+   */
   private async reconnectSocket(): Promise<void> {
     while (!this.online) {
       await new Promise(resolve => setTimeout(resolve, 5000));
@@ -418,10 +484,18 @@ export class AX25KISSInterface extends Interface {
   }
   
 
+  /**
+   * Determine if incoming data should be subject to rate limiting
+   * @returns {boolean} False, rate limiting not applied to this interface
+   */
   shouldIngressLimit(): boolean {
     return false;
   }
 
+  /**
+   * Get string representation of the AX25KISSInterface
+   * @returns {string} String representation in format 'AX25KISSInterface[name]'
+   */
   toString(): string {
     return `AX25KISSInterface[${this.name}]`;
   }

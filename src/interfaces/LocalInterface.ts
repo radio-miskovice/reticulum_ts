@@ -34,6 +34,8 @@ import { Interface, IFMode, HDLC } from './Interface';
 import { Reticulum } from '../Reticulum';
 import { rnsLog, LogLevel } from '../RNS';
 import { BackboneInterfaceHelpers } from './BackboneInterface';
+import { ConfigObj } from '../vendor/config_object';
+import { validateConfig, LocalClientInterfaceSchema, LocalServerInterfaceSchema } from './InterfaceSchema';
 
 /**
  * Local client interface for connecting to a shared Reticulum instance over TCP/Unix socket
@@ -41,6 +43,22 @@ import { BackboneInterfaceHelpers } from './BackboneInterface';
 export class LocalClientInterface extends Interface {
   static readonly RECONNECT_WAIT = 8;
   static readonly AUTOCONFIGURE_MTU = true;
+
+  /**
+   * Create a LocalClientInterface from a configuration object
+   * @param {any} owner - The owning Reticulum instance
+   * @param {ConfigObj} configuration - Configuration from config file
+   * @returns {LocalClientInterface} New interface instance
+   */
+  static fromConfig(configuration: ConfigObj): LocalClientInterface {
+    const config = validateConfig(configuration, LocalClientInterfaceSchema, 'LocalClientInterface');
+    return new LocalClientInterface(
+      config.name,
+      config.target_port,
+      undefined,
+      config.socket_path
+    );
+  }
 
   epollBackend: boolean = false;
   hwMtu: number = 262144;
@@ -60,14 +78,12 @@ export class LocalClientInterface extends Interface {
 
   /**
    * Creates a LocalClientInterface instance
-   * @param owner The owning Reticulum instance
    * @param name Interface name
-   * @param targetPort Target TCP port (for local connections)
+   * @param targetPort TCP port to connect to
    * @param connectedSocket Already connected socket (for accepted connections)
    * @param socketPath Unix socket path (if supported)
    */
   constructor(
-    owner: any,
     name: string,
     targetPort?: number,
     connectedSocket?: any,
@@ -437,6 +453,19 @@ export class LocalClientInterface extends Interface {
 export class LocalServerInterface extends Interface {
   static readonly AUTOCONFIGURE_MTU = true;
 
+  /**
+   * Create a LocalServerInterface from a configuration object
+   * @param {ConfigObj} configuration - Configuration from config file
+   * @returns {LocalServerInterface} New interface instance
+   */
+  static fromConfig(configuration: ConfigObj): LocalServerInterface {
+    const config = validateConfig(configuration, LocalServerInterfaceSchema, 'LocalServerInterface');
+    return new LocalServerInterface(
+      config.bind_port,
+      config.socket_path
+    );
+  }
+
   epollBackend: boolean = false;
   bindIp: string = '127.0.0.1';
   bindPort: number | undefined = undefined;
@@ -455,11 +484,10 @@ export class LocalServerInterface extends Interface {
 
   /**
    * Creates a LocalServerInterface instance
-   * @param owner The owning Reticulum instance
    * @param bindPort TCP port to bind to
    * @param socketPath Unix socket path
    */
-  constructor(owner: any, bindPort?: number, socketPath?: string) {
+  constructor(bindPort?: number, socketPath?: string) {
     super();
 
     this.online = false;
@@ -476,7 +504,6 @@ export class LocalServerInterface extends Interface {
     this.name = 'Reticulum';
     this.mode = IFMode.FULL;
 
-    this.owner = owner;
     this.isLocalSharedInstance = true;
 
     if (socketPath && this.epollBackend) {
@@ -509,7 +536,6 @@ export class LocalServerInterface extends Interface {
       }
 
       const spawnedInterface = new LocalClientInterface(
-        this.owner,
         interfaceName,
         undefined,
         clientSocket,
@@ -544,7 +570,6 @@ export class LocalServerInterface extends Interface {
       // Non-epoll backend (handler is a request handler with client_address)
       const interfaceName = String(handler.client_address[1]);
       const spawnedInterface = new LocalClientInterface(
-        this.owner,
         interfaceName,
         undefined,
         handler.request,

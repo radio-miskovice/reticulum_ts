@@ -33,6 +33,8 @@
 import { Interface, HDLC } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import * as child_process from 'child_process';
+import { ConfigObj } from '../vendor/config_object';
+import { validateConfig, PipeInterfaceSchema } from './InterfaceSchema';
 
 /**
  * Pipe interface for communicating with external programs via stdin/stdout
@@ -52,20 +54,15 @@ export class PipeInterface extends Interface {
    * @param owner The owning Reticulum instance
    * @param configuration Configuration object
    */
-  constructor(owner: any, configuration: any) {
+  constructor(configuration: ConfigObj) {
     super();
-
 
     this.hwMtu = 1064;
     this.bitrate = PipeInterface.BITRATE_GUESS;
 
-    const config = Interface.getConfigObj(configuration);
-    this.name = config.name || 'Pipe';
-    this.command = config.command || '';
-
-    if (!this.command) {
-      throw new Error('No command specified for pipe interface');
-    }
+    const config = validateConfig(configuration, PipeInterfaceSchema, 'PipeInterface');
+    this.name = config.name;
+    this.command = config.command;
 
     this.openPipe();
   }

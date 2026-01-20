@@ -32,8 +32,8 @@
 // NOTE: I2P tunnel management with async event loop support
 
 import { Interface, IFMode } from './Interface';
-import { Transport } from '../Transport';
 import { rnsLog, LogLevel } from '../RNS';
+import { Reticulum } from '../Reticulum';
 
 /**
  * I2P controller for managing tunnels
@@ -185,7 +185,7 @@ export class I2PInterface extends Interface {
    * @param owner The owning Reticulum instance
    * @param configuration Configuration object
    */
-  constructor(owner: any, configuration: any) {
+  constructor(configuration: any) {
     super();
 
     this.hwMtu = I2PInterface.HW_MTU;
@@ -193,11 +193,12 @@ export class I2PInterface extends Interface {
     this.IN = true;
     this.OUT = true;
 
-    const config = Interface.getConfigObj(configuration);
-    this.name = config.name || 'I2P';
+    // TODO: Create schema for I2PInterface and use validateConfig
+    this.name = configuration.name || 'I2P';
 
     // Initialize I2P controller
-    const rnsStoragePath = owner.storagepath || './rns_storage';
+    // const reticulum = Reticulum.getInstance();
+    const rnsStoragePath = Reticulum.storagepath ?? './rns_storage';
     this.i2pController = new I2PController(rnsStoragePath);
     this.i2pController.start();
 

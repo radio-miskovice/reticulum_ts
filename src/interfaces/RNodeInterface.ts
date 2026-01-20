@@ -33,6 +33,8 @@
 
 import { Interface } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
+import { ConfigObj } from '../vendor/config_object';
+import { validateConfig, RNodeInterfaceSchema, RNodeMultiInterfaceSchema } from './InterfaceSchema';
 
 /**
  * KISS protocol constants for RNode
@@ -82,23 +84,22 @@ export class RNodeInterface extends Interface {
 
   /**
    * Creates an RNodeInterface instance
-   * @param owner The owning Reticulum instance
    * @param configuration Configuration object
    */
-  constructor(owner: any, configuration: any) {
+  constructor(configuration: ConfigObj) {
     super();
 
     this.hwMtu = RNodeInterface.HW_MTU;
     this.bitrate = RNodeInterface.BITRATE_GUESS;
 
-    const config = Interface.getConfigObj(configuration);
-    this.name = config.name || 'RNode';
-    this.port = config.port || '/dev/ttyUSB0';
-    this.frequency = parseInt(config.frequency) || 867_000_000;
-    this.bandwidth = parseInt(config.bandwidth) || 125_000;
-    this.txpower = parseInt(config.txpower) || 14;
-    this.sf = parseInt(config.sf) || 7;
-    this.cr = parseInt(config.cr) || 5;
+    const config = validateConfig(configuration, RNodeInterfaceSchema, 'RNodeInterface');
+    this.name = config.name;
+    this.port = config.port;
+    this.frequency = config.frequency;
+    this.bandwidth = config.bandwidth;
+    this.txpower = config.txpower;
+    this.sf = config.sf;
+    this.cr = config.cr;
 
     this.openPort();
   }
@@ -185,18 +186,17 @@ export class RNodeMultiInterface extends Interface {
 
   /**
    * Creates an RNodeMultiInterface instance
-   * @param owner The owning Reticulum instance
    * @param configuration Configuration object
    */
-  constructor(owner: any, configuration: any) {
+  constructor(configuration: ConfigObj) {
     super();
 
     this.hwMtu = RNodeMultiInterface.HW_MTU;
     this.clientsConnected = 0;
 
-    const config = Interface.getConfigObj(configuration);
-    this.name = config.name || 'RNodeMulti';
-    this.port = config.port || '/dev/ttyUSB0';
+    const config = validateConfig(configuration, RNodeMultiInterfaceSchema, 'RNodeMultiInterface');
+    this.name = config.name;
+    this.port = config.port;
 
     // TODO: Parse configuration for multiple sub-interfaces
     rnsLog(

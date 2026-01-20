@@ -33,7 +33,8 @@
 import { Interface, IFMode, HDLC, KISS } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import * as net from 'net';
-import type { ConfigItem } from '../vendor/config_object';
+import { ConfigObj } from '../vendor/config_object';
+import { validateConfig, TCPClientInterfaceSchema, TCPServerInterfaceSchema } from './InterfaceSchema';
 
 /**
  * TCP client interface for network connectivity
@@ -57,7 +58,7 @@ export class TCPClientInterface extends Interface {
    * @param configuration Configuration object
    * @param connectedSocket Already connected socket
    */
-  constructor(owner: any, configuration: ConfigItem, connectedSocket?: net.Socket) {
+  constructor(configuration: ConfigObj, connectedSocket?: net.Socket) {
     super();
 
     this.mode = IFMode.FULL;
@@ -70,10 +71,10 @@ export class TCPClientInterface extends Interface {
       this.targetPort = 0;
       // TODO: Get actual peer address
     } else {
-      const config = Interface.getConfigObj(configuration);
-      this.name = config.name || 'TCP';
-      this.targetHost = config.host || 'localhost';
-      this.targetPort = parseInt(config.port) || 5000;
+      const config = validateConfig(configuration, TCPClientInterfaceSchema, 'TCPClientInterface');
+      this.name = config.name;
+      this.targetHost = config.host;
+      this.targetPort = config.port;
       
       this.connect();
     }
@@ -260,17 +261,17 @@ export class TCPServerInterface extends Interface {
    * @param owner The owning Reticulum instance
    * @param configuration Configuration object
    */
-  constructor(owner: any, configuration: ConfigItem) {
+  constructor(configuration: ConfigObj) {
     super();
 
     this.mode = IFMode.FULL;
     this.hwMtu = TCPServerInterface.HW_MTU;
     this.bitrate = TCPServerInterface.BITRATE_GUESS;
 
-    const config = Interface.getConfigObj(configuration);
-    this.name = config.name || 'TCPServer';
-    this.bindAddress = config.address || '0.0.0.0';
-    this.bindPort = parseInt(config.port) || 5000;
+    const config = validateConfig(configuration, TCPServerInterfaceSchema, 'TCPServerInterface');
+    this.name = config.name;
+    this.bindAddress = config.address;
+    this.bindPort = config.port;
 
     this.startServer();
   }

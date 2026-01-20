@@ -83,12 +83,10 @@ export class Reticulum {
 
   static readonly DEFAULT_PER_HOP_TIMEOUT = 6;
 
-  static readonly TRUNCATED_HASHLENGTH = 128;
-
   static readonly HEADER_MINSIZE =
-    2 + 1 + (Reticulum.TRUNCATED_HASHLENGTH / 8) * 1;
+    2 + 1 + (Cryptography.TRUNCATED_HASH_BYTES) * 1;
   static readonly HEADER_MAXSIZE =
-    2 + 1 + (Reticulum.TRUNCATED_HASHLENGTH / 8) * 2;
+    2 + 1 + (Cryptography.TRUNCATED_HASH_BYTES) * 2;
   static readonly IFAC_MIN_SIZE = 1;
   static readonly IFAC_SALT = Buffer.from(
     "adf54d882c9a9b80771eb4995d702d4a3e733391b2a0f53f416d9f907e55cff8",
@@ -379,7 +377,7 @@ loglevel = 4
         }
 
         if (option === "instance_control_port") {
-          this.local_control_port = parseInt(value as string);
+          this.localControlPort = parseInt(value as string);
         }
 
         if (option === "rpc_key") {
@@ -413,7 +411,7 @@ loglevel = 4
 
         if (option === "remote_management_allowed") {
           const allowedList = Array.isArray(value) ? value : [value];
-          const destLen = (Reticulum.TRUNCATED_HASHLENGTH / 8) * 2;
+          const destLen = (Cryptography.TRUNCATED_HASH_BYTES) * 2;
 
           for (const hexhash of allowedList) {
             if ((hexhash as string).length !== destLen) {
@@ -462,13 +460,13 @@ loglevel = 4
       this.useAFUnix = true;
     }
 
-    if (this.local_socket_path === undefined && this.useAFUnix) {
-      this.local_socket_path = "default";
+    if (this.localSocketPath === undefined && this.useAFUnix) {
+      this.localSocketPath = "default";
     }
 
     this.__startLocalInterface();
 
-    if (this.isSharedInstance || this.is_standalone_instance) {
+    if (this.isSharedInstance || this.isStandaloneInstance) {
       rnsLog("Bringing up system interfaces...", LogLevel.VERBOSE);
       let interface_names: string[] = [];
       const interfaces = Reticulum.config?.getSection("interfaces");
@@ -495,14 +493,14 @@ loglevel = 4
         this.isConnectedToSharedInstance = true;
       }
     } else {
-      this.is_standalone_instance = true;
+      this.isStandaloneInstance = true;
       this.__startJobs();
     }
   }
 
   private __startJobs(): void {
-    if (this.jobs_thread === undefined) {
-      this.jobs_thread = setInterval(
+    if (this.jobsThread === undefined) {
+      this.jobsThread = setInterval(
         () => this.__jobs(),
         Reticulum.JOB_INTERVAL * 1000
       );
@@ -512,18 +510,18 @@ loglevel = 4
   private __jobs(): void {
     const now = Date.now() / 1000;
 
-    if (now > this.last_cache_clean + Reticulum.CLEAN_INTERVAL) {
+    if (now > this.lastCacheClean + Reticulum.CLEAN_INTERVAL) {
       this.__cleanCaches();
-      this.last_cache_clean = now;
+      this.lastCacheClean = now;
     }
 
-    if (now > this.last_data_persist + Reticulum.PERSIST_INTERVAL) {
+    if (now > this.lastDataPersist + Reticulum.PERSIST_INTERVAL) {
       this.__persistData();
     }
   }
 
   private __persistData(): void {
-    this.last_data_persist = Date.now() / 1000;
+    this.lastDataPersist = Date.now() / 1000;
   }
 
   private __cleanCaches(): void {
@@ -614,7 +612,7 @@ loglevel = 4
   _shouldPersistData(): void {
     if (
       Date.now() / 1000 >
-      this.last_data_persist + Reticulum.GRACIOUS_PERSIST_INTERVAL
+      this.lastDataPersist + Reticulum.GRACIOUS_PERSIST_INTERVAL
     ) {
       this.__persistData();
     }

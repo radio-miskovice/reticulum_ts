@@ -33,6 +33,8 @@
 import { Interface, HDLC } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import { Reticulum } from '../Reticulum';
+import { ConfigObj } from '../vendor/config_object';
+import { validateConfig, SerialInterfaceSchema } from './InterfaceSchema';
 
 /**
  * Generic serial interface using HDLC framing
@@ -55,30 +57,19 @@ export class SerialInterface extends Interface {
    * @param owner The owning Reticulum instance
    * @param configuration Configuration object
    */
-  constructor(owner: any, configuration: any) {
+  constructor(configuration: ConfigObj) {
     super();
 
-    const config = Interface.getConfigObj(configuration);
-    const name = config.name || 'Serial';
-    const port = config.port;
-    const speed = config.speed ? parseInt(config.speed) : 9600;
-    const databits = config.databits ? parseInt(config.databits) : 8;
-    const parity = config.parity || 'N';
-    const stopbits = config.stopbits ? parseInt(config.stopbits) : 1;
-
-    if (!port) {
-      throw new Error('No port specified for serial interface');
-    }
+    const config = validateConfig(configuration, SerialInterfaceSchema, 'SerialInterface');
 
     this.hwMtu = 564;
-    this.owner = owner;
-    this.name = name;
-    this.port = port;
-    this.speed = speed;
-    this.databits = databits;
-    this.parity = parity;
-    this.stopbits = stopbits;
-    this.bitrate = speed;
+    this.name = config.name;
+    this.port = config.port;
+    this.speed = config.speed;
+    this.databits = config.databits;
+    this.parity = config.parity;
+    this.stopbits = config.stopbits;
+    this.bitrate = this.speed;
     this.online = false;
 
     try {

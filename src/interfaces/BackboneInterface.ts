@@ -56,8 +56,8 @@ import { rnsLog, LogLevel } from '../RNS';
  * Node.js already provides efficient async I/O, so explicit epoll handling is unnecessary.
  */
 export class BackboneInterface extends TCPServerInterface {
-  constructor(owner: any, configuration: any) {
-    super(owner, configuration);
+  constructor(configuration: any) {
+    super(configuration);
     rnsLog('BackboneInterface initialized (using Node.js libuv for efficient I/O)', LogLevel.DEBUG);
   }
 }
@@ -67,8 +67,8 @@ export class BackboneInterface extends TCPServerInterface {
  * Node.js already provides efficient async I/O, so explicit epoll handling is unnecessary.
  */
 export class BackboneClientInterface extends TCPClientInterface {
-  constructor(owner: any, configuration: any, connectedSocket?: any) {
-    super(owner, configuration, connectedSocket);
+  constructor(configuration: any, connectedSocket?: any) {
+    super(configuration, connectedSocket);
   }
 }
 

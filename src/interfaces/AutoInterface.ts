@@ -32,31 +32,18 @@
 
 import { Interface } from './Interface';
 import { Identity } from '../Identity';
-import { Transport } from '../Transport';
 import { Reticulum } from '../Reticulum';
 import * as Cryptography from '../Cryptography';
-import { HASHLENGTH } from '../Cryptography';
-
+import { ConfigObj } from '../vendor/config_object';
 import { rnsLog, LogLevel } from '../RNS';
 import * as dgram from 'dgram';
 import * as os from 'os';
+import { validateConfig, AutoInterfaceSchema } from './InterfaceSchema';
 
 interface PeerInfo {
   ifname: string;
   lastHeard: number;
   lastOutbound: number;
-}
-
-interface InterfaceConfig {
-  name: string;
-  group_id?: string;
-  discovery_scope?: string;
-  discovery_port?: number;
-  multicast_address_type?: string;
-  data_port?: number;
-  devices?: string[];
-  ignored_devices?: string[];
-  configured_bitrate?: number;
 }
 
 type AutoInterfacePeerMap = Map<string, AutoInterfacePeer>;
@@ -137,18 +124,18 @@ export class AutoInterface extends Interface {
   mode?: number;
   receives: boolean = false;
 
-  constructor(owner: any, configuration: InterfaceConfig) {
+  constructor(configuration: ConfigObj) {
     super();
     // Initialize spawnedInterfaces from base class
     this.spawnedInterfaces = new Map();
     
-    const c = Interface.getConfigObj(configuration);
+    // Validate configuration against schema
+    const c = validateConfig(configuration, AutoInterfaceSchema, 'AutoInterface');
 
     this.hwMtu = AutoInterface.HW_MTU;
     this.IN = true;
     this.OUT = false;
     this.name = c.name;
-    this.owner = owner;
 
     // Increase peering timeout on Android
     if (os.platform() === 'android') {
@@ -243,16 +230,28 @@ export class AutoInterface extends Interface {
 
   /**
    * Get all addresses for a specific interface
+   * @param {string} ifname - The interface name
+   * @returns {os.NetworkInterfaceInfo[]} Array of network interface addresses
    */
   private listAddresses(ifname: string): os.NetworkInterfaceInfo[] {
     const allInterfaces = os.networkInterfaces();
     return allInterfaces[ifname] || [];
   }
 
+  /**
+   * Convert a number to hexadecimal string representation
+   * @param {number} value - The value to convert
+   * @returns {string} Hexadecimal string padded to 2 characters
+   */
   private toHex(value: number): string {
     return value.toString(16).padStart(2, '0');
   }
 
+  /**
+   * Determine if an interface should be skipped based on platform and configuration
+   * @param {string} ifname - The interface name
+   * @returns {boolean} True if the interface should be skipped, false otherwise
+   */
   private shouldSkipInterface(ifname: string): boolean {
     if (os.platform() === 'darwin' && AutoInterface.DARWIN_IGNORE_IFS.includes(ifname) && !this.allowedInterfaces.includes(ifname)) {
       rnsLog(`${this} skipping Darwin AWDL or tethering interface ${ifname}`, LogLevel.EXTREME);
@@ -282,6 +281,11 @@ export class AutoInterface extends Interface {
     return false;
   }
 
+  /**
+   * Remove scope specifier from link-local IPv6 address
+   * @param {string} linkLocalAddr - The link-local address with scope
+   * @returns {string} The address with scope specifier removed
+   */
   private descopeLinklocal(linkLocalAddr: string): string {
     // Drop scope specifier expressed as %ifname
     linkLocalAddr = linkLocalAddr.split('%')[0];
@@ -290,6 +294,12 @@ export class AutoInterface extends Interface {
     return linkLocalAddr;
   }
 
+  /**
+   * Setup unicast and multicast discovery listener sockets for an interface
+   * @param {string} ifname - The interface name
+   * @param {string} linkLocalAddr - The link-local address for the interface
+   * @returns {void}
+   */
   private setupDiscoveryListeners(ifname: string, linkLocalAddr: string): void {
     // Setup unicast discovery socket
     const unicastSocket = dgram.createSocket({ type: 'udp6', reuseAddr: true });
@@ -312,6 +322,13 @@ export class AutoInterface extends Interface {
     });
   }
 
+  /**
+   * Handle incoming discovery messages and authenticate peers based on group hash
+   * @param {dgram.Socket} socket - The UDP socket receiving messages
+   * @param {string} ifname - The interface name
+   * @param {boolean} announce - Whether this is for announcement
+   * @returns {void}
+   */
   private discoveryHandler(socket: dgram.Socket, ifname: string, announce: boolean): void {
     if (announce) {
       this.announceHandler(ifname);
@@ -319,7 +336,7 @@ export class AutoInterface extends Interface {
 
     socket.on('message', (data, rinfo) => {
       if (this.finalInitDone) {
-        const peeringHash = data.subarray(0, HASHLENGTH / 8);
+        const peeringHash = data.subarray(0, Cryptography.HASH_BYTES);
         const expectedHash = Cryptography.fullHash(Buffer.concat([this.groupId, Buffer.from(rinfo.address, 'utf-8')]));
         
         if (peeringHash.equals(expectedHash)) {
@@ -335,6 +352,11 @@ export class AutoInterface extends Interface {
     });
   }
 
+  /**
+   * Continuously announce presence on an interface at regular intervals
+   * @param {string} ifname - The interface name
+   * @returns {Promise<void>}
+   */
   private async announceHandler(ifname: string): Promise<void> {
     while (true) {
       await this.peerAnnounce(ifname);
@@ -342,6 +364,11 @@ export class AutoInterface extends Interface {
     }
   }
 
+  /**
+   * Send a single peer announcement on the specified interface
+   * @param {string} ifname - The interface name
+   * @returns {Promise<void>}
+   */
   private async peerAnnounce(ifname: string): Promise<void> {
     try {
       const linkLocalAddress = this.adoptedInterfaces.get(ifname);
@@ -366,6 +393,12 @@ export class AutoInterface extends Interface {
     }
   }
 
+  /**
+   * Send a unicast reverse announcement to a specific peer
+   * @param {string} ifname - The interface name
+   * @param {string} peerAddr - The peer's IPv6 address
+   * @returns {Promise<void>}
+   */
   private async reverseAnnounce(ifname: string, peerAddr: string): Promise<void> {
     try {
       const linkLocalAddress = this.adoptedInterfaces.get(ifname);
@@ -387,6 +420,10 @@ export class AutoInterface extends Interface {
     }
   }
 
+  /**
+   * Perform final initialization: set up data sockets and start peer management background task
+   * @returns {Promise<void>}
+   */
   async finalInit(): Promise<void> {
     const peeringWait = this.announceInterval * 1.2;
     rnsLog(`${this} discovering peers for ${peeringWait.toFixed(2)} seconds...`, LogLevel.VERBOSE);
@@ -419,6 +456,10 @@ export class AutoInterface extends Interface {
     this.finalInitDone = true;
   }
 
+  /**
+   * Background task for managing peers: check timeouts, reverse announcements, address changes, and multicast echoes
+   * @returns {Promise<void>}
+   */
   private async peerJobs(): Promise<void> {
     while (true) {
       await this.sleep(this.peerJobInterval * 1000);
@@ -543,6 +584,12 @@ export class AutoInterface extends Interface {
     }
   }
 
+  /**
+   * Add a discovered peer or update multicast echo tracking
+   * @param {string} addr - The peer's IPv6 address
+   * @param {string} ifname - The interface name where peer was discovered
+   * @returns {void}
+   */
   addPeer(addr: string, ifname: string): void {
     if (this.linkLocalAddresses.includes(addr)) {
       const matchedIfname = Array.from(this.adoptedInterfaces.entries())
@@ -616,6 +663,11 @@ export class AutoInterface extends Interface {
     }
   }
 
+  /**
+   * Update the last heard timestamp for a peer
+   * @param {string} addr - The peer's IPv6 address
+   * @returns {void}
+   */
   refreshPeer(addr: string): void {
     try {
       const peer = this.peers.get(addr);
@@ -627,12 +679,23 @@ export class AutoInterface extends Interface {
     }
   }
 
+  /**
+   * Route incoming data to the appropriate peer interface
+   * @param {Buffer} data - The received data
+   * @param {string} addr - The source peer address
+   * @returns {void}
+   */
   processIncoming(data: Buffer, addr?: string): void {
     if (this.online && addr && (this.spawnedInterfaces! as AutoInterfacePeerMap).has(addr)) {
       (this.spawnedInterfaces! as AutoInterfacePeerMap).get(addr)?.processIncoming(data, addr);
     }
   }
 
+  /**
+   * Handle outgoing data (override point for subclasses)
+   * @param {Buffer} _data - The data to transmit
+   * @returns {void}
+   */
   processOutgoing(_data: Buffer): void {
     // Override if needed
   }
@@ -645,6 +708,11 @@ export class AutoInterface extends Interface {
     this.online = false;
   }
 
+  /**
+   * Sleep for a specified number of milliseconds
+   * @param {number} ms - The number of milliseconds to sleep
+   * @returns {Promise<void>}
+   */
   private sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
@@ -670,6 +738,12 @@ export class AutoInterfacePeer extends Interface {
   mode?: number;
   writeLock: Promise<void> = Promise.resolve();
 
+  /**
+   * Create a new AutoInterfacePeer for communicating with a specific peer
+   * @param {AutoInterface} owner - The parent AutoInterface
+   * @param {string} addr - The peer's IPv6 address
+   * @param {string} ifname - The interface name
+   */
   constructor(owner: AutoInterface, addr: string, ifname: string) {
     super();
     this.parentInterface = owner;
@@ -680,10 +754,20 @@ export class AutoInterfacePeer extends Interface {
     this.writeLock = Promise.resolve();
   }
 
+  /**
+   * Get string representation of the AutoInterfacePeer
+   * @returns {string} String representation in format 'AutoInterfacePeer[ifname/addr]'
+   */
   toString(): string {
     return `AutoInterfacePeer[${this.ifname}/${this.addr}]`;
   }
 
+  /**
+   * Process incoming data from the peer, deduplicating across interfaces
+   * @param {Buffer} _data - The received data
+   * @param {string} _addr - The source address (optional)
+   * @returns {void}
+   */
   processIncoming(_data: Buffer, _addr?: string): void {
     if (this.online && (this.parentInterface as AutoInterface).online) {
       const dataHash = Cryptography.fullHash(_data);
@@ -719,6 +803,11 @@ export class AutoInterfacePeer extends Interface {
     }
   }
 
+  /**
+   * Send outgoing data to the peer via UDP
+   * @param {Buffer} data - The data to transmit
+   * @returns {void}
+   */
   processOutgoing(data: Buffer): void {
     if (this.online) {
       this.writeLock = this.writeLock.then(async () => {
@@ -748,11 +837,19 @@ export class AutoInterfacePeer extends Interface {
     }
   }
 
+  /**
+   * Mark the peer interface as offline
+   * @returns {void}
+   */
   detach(): void {
     this.online = false;
     this.detached = true;
   }
 
+  /**
+   * Completely tear down the peer interface and remove it from the system
+   * @returns {void}
+   */
   teardown(): void {
     if (!this.detached) {
       rnsLog(`The interface ${this} experienced an unrecoverable error and is being torn down.`, LogLevel.ERROR);
@@ -775,7 +872,10 @@ export class AutoInterfacePeer extends Interface {
     }
   }
 
-  // Ingress control is handled by the parent AutoInterface, not individual peers
+  /**
+   * Determine if incoming data should be subject to rate limiting (delegated to parent)
+   * @returns {boolean} False, ingress control is handled by parent AutoInterface
+   */
   shouldIngressLimit(): boolean {
     return false;
   }

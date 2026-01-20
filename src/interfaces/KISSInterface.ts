@@ -31,9 +31,10 @@
 // TypeScript implementation of KISSInterface.py from Reticulum
 
 import { Interface, IFMode, KISS } from './Interface';
-import { Transport } from '../Transport';
 import { rnsLog, LogLevel } from '../RNS';
 import { Reticulum } from '../Reticulum';
+import { ConfigObj } from '../vendor/config_object';
+import { validateConfig, KISSInterfaceSchema } from './InterfaceSchema';
 
 /**
  * KISS serial interface for modem/TNC devices
@@ -70,34 +71,30 @@ export class KISSInterface extends Interface {
 
   /**
    * Creates a KISSInterface instance
-   * @param owner The owning Reticulum instance
-   * @param configuration Configuration object or dict
+   * @param {any} owner - The owning Reticulum instance
+   * @param {ConfigObj} configuration - Configuration from config file
    */
-  constructor(owner: any, configuration: any) {
+  constructor(configuration: ConfigObj) {
     super();
 
-    // Get configuration parameters
-    const config = Interface.getConfigObj(configuration);
-    const name = config.name || 'KISS';
-    const preamble = config.preamble ? parseInt(config.preamble) : 350;
-    const txtail = config.txtail ? parseInt(config.txtail) : 20;
-    const persistence = config.persistence ? parseInt(config.persistence) : 64;
-    const slottime = config.slottime ? parseInt(config.slottime) : 20;
-    const flowControl = config.flow_control === true || config.flow_control === 'true';
-    const port = config.port;
-    const speed = config.speed ? parseInt(config.speed) : 9600;
-    const databits = config.databits ? parseInt(config.databits) : 8;
-    const parity = config.parity || 'N';
-    const stopbits = config.stopbits ? parseInt(config.stopbits) : 1;
-    const beaconInterval = config.id_interval ? parseInt(config.id_interval) : undefined;
-    const beaconData = config.id_callsign || '';
+    // Validate configuration against schema
+    const config = validateConfig(configuration, KISSInterfaceSchema, 'KISSInterface');
 
-    if (!port) {
-      throw new Error('No port specified for KISS interface');
-    }
+    const name = config.name;
+    const preamble = config.preamble;
+    const txtail = config.txtail;
+    const persistence = config.persistence;
+    const slottime = config.slottime;
+    const flowControl = config.flow_control;
+    const port = config.port;
+    const speed = config.speed;
+    const databits = config.databits;
+    const parity = config.parity;
+    const stopbits = config.stopbits;
+    const beaconInterval = config.id_interval;
+    const beaconData = config.id_callsign;
 
     this.hwMtu = 564;
-    this.owner = owner;
     this.name = name;
     this.port = port;
     this.speed = speed;

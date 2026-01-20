@@ -55,7 +55,7 @@ export class UDPInterface extends Interface {
    * @param owner The owning Reticulum instance
    * @param configuration Configuration object
    */
-  constructor(owner: any, configuration: any) {
+  constructor(configuration: any) {
     super();
 
     this.hwMtu = UDPInterface.HW_MTU;
@@ -63,12 +63,12 @@ export class UDPInterface extends Interface {
     this.IN = true;
     this.OUT = true;
 
-    const config = Interface.getConfigObj(configuration);
-    this.name = config.name || 'UDP';
-    this.bindAddress = config.address || this.getAddressForIf(config.interface || 'lo');
-    this.bindPort = parseInt(config.port) || 4242;
-    this.forwardAddress = config.forward_ip || this.getBroadcastForIf(config.interface || 'lo');
-    this.forwardPort = parseInt(config.forward_port) || this.bindPort;
+    // TODO: Create schema for UDPInterface and use validateConfig
+    this.name = configuration.name || 'UDP';
+    this.bindAddress = configuration.address || this.getAddressForIf(configuration.interface || 'lo');
+    this.bindPort = parseInt(configuration.port) || 4242;
+    this.forwardAddress = configuration.forward_ip || this.getBroadcastForIf(configuration.interface || 'lo');
+    this.forwardPort = parseInt(configuration.forward_port) || this.bindPort;
 
     this.startSocket();
   }

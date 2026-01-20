@@ -47,8 +47,8 @@ export class HDLC {
 
   /**
    * Escape data according to HDLC framing rules
-   * @param data The data to escape
-   * @returns Escaped data
+   * @param {Buffer} data - The data to escape
+   * @returns {Buffer} Escaped data
    */
   static escape(data: Buffer): Buffer {
     const result: number[] = [];
@@ -67,8 +67,8 @@ export class HDLC {
 
   /**
    * Unescape HDLC frame data
-   * @param data The escaped data
-   * @returns Unescaped data
+   * @param {Buffer} data - The escaped data
+   * @returns {Buffer} Unescaped data
    */
   static unescape(data: Buffer): Buffer {
     const result: number[] = [];
@@ -210,22 +210,26 @@ export class Interface {
   }
 
   /**
-   * Returns the number of connected clients for this interface.
-   * Server interfaces should override this to return actual client count.
-   * Default implementation returns 0.
+   * Get the number of connected clients for this interface
+   * Server interfaces should override this to return actual client count
+   * @returns {number} Number of connected clients (default: 0)
    */
   clientCount(): number {
     return 0;
   }
 
+  /**
+   * Get a cryptographic hash of this interface
+   * @returns {Buffer} The interface hash
+   */
   getHash(): Buffer {
     return Cryptography.fullHash(Buffer.from(this.toString(), 'utf-8'));
   }
 
-  // This is a generic function for determining when an interface
-  // should activate ingress limiting. Since this can vary for
-  // different interface types, this function should be overwritten
-  // in case a particular interface requires a different approach.
+  /**
+   * Determine if incoming announces should be ingress limited based on frequency
+   * @returns {boolean} True if ingress limiting should be applied
+   */
   shouldIngressLimit(): boolean {
     if (this.ingressControl) {
       const freqThreshold = this.age() < this.icNewTime 
@@ -253,6 +257,10 @@ export class Interface {
     }
   }
 
+  /**
+   * Automatically adjust MTU based on interface bitrate
+   * @returns {void}
+   */
   optimiseMtu(): void {
     if (this.AUTOCONFIGURE_MTU) {
       if (this.bitrate >= 1_000_000_000) {
@@ -280,10 +288,19 @@ export class Interface {
     rnsLog(`${this.toString()} hardware MTU set to ${this.hwMtu}`, LogLevel.DEBUG);
   }
 
+  /**
+   * Get the age of this interface in seconds since creation
+   * @returns {number} Age in seconds
+   */
   age(): number {
     return Date.now() / 1000 - this.created;
   }
 
+  /**
+   * Hold an announce packet for later processing under ingress control
+   * @param {AnnouncePacket} announcePacket - The announce packet to hold
+   * @returns {void}
+   */
   holdAnnounce(announcePacket: AnnouncePacket): void {
     if (this.heldAnnounces.has(announcePacket.destinationHash)) {
       this.heldAnnounces.set(announcePacket.destinationHash, announcePacket);
@@ -292,6 +309,10 @@ export class Interface {
     }
   }
 
+  /**
+   * Process held announce packets when ingress limits allow
+   * @returns {void}
+   */
   processHeldAnnounces(): void {
     try {
       if (!this.shouldIngressLimit() && this.heldAnnounces.size > 0 && Date.now() / 1000 > this.icHeldRelease) {
@@ -328,6 +349,11 @@ export class Interface {
     }
   }
 
+  /**
+   * Record that an announce was received for frequency tracking
+   * @param {boolean} fromSpawned - Whether this came from a spawned interface
+   * @returns {void}
+   */
   receivedAnnounce(fromSpawned: boolean = false): void {
     this.iaFreqDeque.push(Date.now() / 1000);
     if (this.iaFreqDeque.length > Interface.IA_FREQ_SAMPLES) {
@@ -339,6 +365,11 @@ export class Interface {
     }
   }
 
+  /**
+   * Record that an announce was sent for frequency tracking
+   * @param {boolean} fromSpawned - Whether this came from a spawned interface
+   * @returns {void}
+   */
   sentAnnounce(fromSpawned: boolean = false): void {
     this.oaFreqDeque.push(Date.now() / 1000);
     if (this.oaFreqDeque.length > Interface.OA_FREQ_SAMPLES) {
@@ -350,6 +381,10 @@ export class Interface {
     }
   }
 
+  /**
+   * Calculate the frequency of incoming announces (announces per second)
+   * @returns {number} Frequency in announces per second
+   */
   incomingAnnounceFrequency(): number {
     if (this.iaFreqDeque.length <= 1) {
       return 0;
@@ -370,6 +405,10 @@ export class Interface {
     }
   }
 
+  /**
+   * Calculate the frequency of outgoing announces (announces per second)
+   * @returns {number} Frequency in announces per second
+   */
   outgoingAnnounceFrequency(): number {
     if (this.oaFreqDeque.length <= 1) {
       return 0;
@@ -390,6 +429,10 @@ export class Interface {
     }
   }
 
+  /**
+   * Process the announce queue and transmit the next announce if allowed
+   * @returns {void}
+   */
   processAnnounceQueue(): void {
     try {
       const now = Date.now() / 1000;
@@ -438,38 +481,44 @@ export class Interface {
     }
   }
 
+  /**
+   * Perform final initialization after all configuration is complete
+   * Override in subclasses as needed
+   * @returns {void}
+   */
   finalInit(): void {
     // Override in subclasses
   }
 
+  /**
+   * Detach the interface (mark offline but don't destroy resources)
+   * Override in subclasses as needed
+   * @returns {void}
+   */
   detach(): void {
     // Override in subclasses
   }
 
+  /**
+   * Transmit data through the interface
+   * Must be implemented by subclasses
+   * @param {Buffer} data - The data to transmit
+   * @returns {void}
+   */
   processOutgoing(data: Buffer): void {
     // Override in subclasses
     throw new Error('processOutgoing must be implemented by subclass');
   }
 
+  /**
+   * Get string representation of the interface
+   * @returns {string} String representation (default: name or 'Interface')
+   */
   toString(): string {
     return this.name || 'Interface';
   }
-
-  static getConfigObj(configIn: any): any {
-    // TypeScript doesn't have a direct equivalent to Python's ConfigObj
-    // This would need to be implemented based on your config parsing needs
-    if (typeof configIn === 'object' && configIn !== undefined) {
-      return configIn;
-    } else {
-      try {
-        return JSON.parse(configIn);
-      } catch (e) {
-        rnsLog(`Could not parse supplied configuration data. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
-        throw new Error('Invalid configuration data supplied');
-      }
-    }
   }
-}
+
 
 /**
  * KISS protocol constants and utilities
@@ -492,8 +541,8 @@ export class KISS {
 
   /**
    * Escape data according to KISS protocol
-   * @param data The data to escape
-   * @returns Escaped data
+   * @param {Buffer} data - The data to escape
+   * @returns {Buffer} Escaped data
    */
   static escape(data: Buffer): Buffer {
     const result: number[] = [];
@@ -512,8 +561,8 @@ export class KISS {
 
   /**
    * Unescape KISS protocol data
-   * @param data The escaped data
-   * @returns Unescaped data
+   * @param {Buffer} data - The escaped data
+   * @returns {Buffer} Unescaped data
    */
   static unescape(data: Buffer): Buffer {
     const result: number[] = [];

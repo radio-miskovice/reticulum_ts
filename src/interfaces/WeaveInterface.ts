@@ -35,7 +35,7 @@ import { Interface } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 
 /**
- * WDCL (Weave Device Communication Link) frame types
+ * WDCL () frame types
  */
 export class WDCL {
   static readonly FEND = 0xC0;
@@ -124,16 +124,16 @@ export class WeaveInterface extends Interface {
    * @param owner The owning Reticulum instance
    * @param configuration Configuration object
    */
-  constructor(owner: any, configuration: any) {
+  constructor(configuration: any) {
     super();
 
     this.hwMtu = WeaveInterface.HW_MTU;
     this.bitrate = WeaveInterface.BITRATE_GUESS;
 
-    const config = Interface.getConfigObj(configuration);
-    this.name = config.name || 'Weave';
-    this.port = config.port || '/dev/ttyUSB0';
-    this.baudrate = parseInt(config.speed) || 115200;
+    // TODO: Create schema for WeaveInterface and use validateConfig
+    this.name = configuration.name || 'Weave';
+    this.port = configuration.port || '/dev/ttyUSB0';
+    this.baudrate = parseInt(configuration.speed) || 115200;
 
     rnsLog(
       `Initializing Weave interface on ${this.port} at ${this.baudrate} baud`,
