@@ -124,6 +124,7 @@ export class Interface {
   OUT: boolean = false;
   FWD: boolean = false;
   RPT: boolean = false;
+  receives: boolean = false;
   name?: string;
 
   // Which interface modes a Transport Node should actively discover paths for.
@@ -192,9 +193,9 @@ export class Interface {
   ifacSize?: number;
   ifacNetname?: string;
   ifacNetkey?: string;
-  ifacKey?: Buffer;
-  ifacIdentity?: any;
-  ifacSignature?: Buffer;
+  protected ifacKey?: Buffer;
+  protected ifacIdentity?: any;
+  protected ifacSignature?: Buffer;
 
   // Announce rate control
   announceRateTarget?: number;
