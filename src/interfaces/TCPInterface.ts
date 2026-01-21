@@ -30,14 +30,32 @@
 
 // TypeScript implementation of TCPInterface.py from Reticulum
 
-import { Interface, IFMode, HDLC, KISS } from './Interface';
+import { Interface, IFMode, HDLC } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import * as net from 'net';
-import { ConfigObj } from '../vendor/config_object';
-import { validateConfig, TCPClientInterfaceSchema, TCPServerInterfaceSchema, ValidatedConfig } from '../ConfigSchema';
+import { ValidatedConfig } from '../ConfigSchema';
 
 /**
- * TCP client interface for network connectivity
+ * TCP client interface for network connectivity.
+ * 
+ * This interface connects to a remote TCP server to establish Reticulum links over networks.
+ * It supports automatic reconnection with configurable retry intervals and is suitable for
+ * creating backbone links between Reticulum networks across the internet or LAN.
+ * 
+ * Features:
+ * - Automatic reconnection on connection loss
+ * - HDLC frame encoding for reliable packet delimiters
+ * - Configurable connection timeouts and retry intervals
+ * - Support for IPv4 and IPv6 addresses
+ * - Connection status monitoring and heartbeat mechanism
+ * 
+ * Configuration requires:
+ * - target_host: Hostname or IP address of the server
+ * - target_port: TCP port number of the server
+ * 
+ * Optional configuration:
+ * - reconnect_wait: Seconds to wait before reconnecting (default: 5)
+ * - mtu: Maximum transmission unit (default: auto-computed)
  */
 export class TCPClientInterface extends Interface {
   static readonly HW_MTU = 262144;
@@ -245,7 +263,24 @@ export class TCPClientInterface extends Interface {
 }
 
 /**
- * TCP server interface for accepting remote connections
+ * TCP server interface for accepting incoming connections.
+ * 
+ * This interface listens on a TCP port and accepts incoming connections from remote Reticulum
+ * nodes. Each accepted connection is wrapped in a TCPClientInterface instance for communication.
+ * 
+ * Features:
+ * - Server socket listening on configurable host and port
+ * - Automatic client interface creation for accepted connections
+ * - Configurable backlog and connection handling
+ * - Support for IPv4 and IPv6 addresses
+ * - Client connection lifecycle management
+ * 
+ * Configuration requires:
+ * - listen_address: IP address to listen on (default: 0.0.0.0)
+ * - listen_port: TCP port number to listen on
+ * 
+ * Optional configuration:
+ * - mtu: Maximum transmission unit for connections (default: auto-computed)
  */
 export class TCPServerInterface extends Interface {
   static readonly HW_MTU = 262144;

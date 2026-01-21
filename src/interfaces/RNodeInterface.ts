@@ -58,7 +58,29 @@ export class KISS {
 }
 
 /**
- * RNode LoRa radio interface
+ * RNode LoRa radio interface for long-range wireless communication.
+ * 
+ * This interface provides communication with RNode devices - standalone LoRa radio modules
+ * that support extended range and low-power wireless connectivity. RNode devices are
+ * configured via KISS commands for frequency, bandwidth, transmit power, and spreading factor.
+ * 
+ * Features:
+ * - LoRa modulation with configurable frequency, bandwidth, and spreading factor
+ * - Power control (1-30 dBm transmit power)
+ * - Coding rate configuration (4/5 to 4/8)
+ * - RSSI and SNR signal quality monitoring
+ * - Multi-frequency support (137 MHz to 3 GHz depending on hardware)
+ * - Automatic firmware version detection
+ * 
+ * Configuration requires:
+ * - port: Serial port device path (e.g., /dev/ttyUSB0)
+ * 
+ * Optional configuration:
+ * - frequency: LoRa frequency in Hz (default: 867 MHz)
+ * - bandwidth: LoRa bandwidth in Hz (default: 125 kHz)
+ * - txpower: Transmit power in dBm (default: 14)
+ * - sf: Spreading factor 7-12 (default: 7, higher = longer range, slower speed)
+ * - cr: Coding rate denominator 5-8 (default: 5)
  */
 export class RNodeInterface extends Interface {
   static readonly HW_MTU = 508;
@@ -164,7 +186,11 @@ export class RNodeInterface extends Interface {
 }
 
 /**
- * RNode Multi-channel interface for multiple frequencies
+ * RNodeMultiInterface for managing multiple RNode channels on a single device.
+ * 
+ * Some RNode devices support multiple independent LoRa channels. This interface
+ * manages multiple logical channels on a single physical RNode device, allowing
+ * simultaneous operation on different frequencies or configurations.
  */
 export class RNodeMultiInterface extends Interface {
   static readonly MAX_SUBINTERFACES = 11;
@@ -229,7 +255,10 @@ export class RNodeMultiInterface extends Interface {
 }
 
 /**
- * Sub-interface for RNode multi-channel operation
+ * RNodeSubInterface for individual channels managed by RNodeMultiInterface.
+ * 
+ * Each sub-interface represents a logical channel when using RNodeMultiInterface
+ * for multi-channel LoRa operations.
  */
 export class RNodeSubInterface extends Interface {
   parent: RNodeMultiInterface;

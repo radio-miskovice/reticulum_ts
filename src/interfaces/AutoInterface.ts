@@ -49,6 +49,28 @@ interface PeerInfo {
 
 type AutoInterfacePeerMap = Map<string, AutoInterfacePeer>;
 
+/**
+ * AutoInterface provides automatic network discovery and peer management.
+ * 
+ * This interface automatically discovers other Reticulum nodes on the local network
+ * using multicast UDP discovery and establishes connections to nearby peers. It
+ * supports both IPv4 and IPv6 networks and handles dynamic peer discovery without
+ * manual configuration.
+ * 
+ * Features:
+ * - Automatic peer discovery via multicast
+ * - Dynamic interface spawning for detected peers
+ * - Link-local and global IPv6 support
+ * - Multicast echo filtering to prevent duplicate connections
+ * - Configurable discovery intervals and timeouts
+ * 
+ * Configuration keys:
+ * - port: Discovery multicast port (default: 29716)
+ * - data_port: Data communication port (default: 42671)
+ * - group_id: Group identifier for discovery (default: "reticulum")
+ * - allowed_interfaces: List of interfaces to monitor (optional)
+ * - ignored_interfaces: List of interfaces to exclude (optional)
+ */
 export class AutoInterface extends Interface {
   static readonly HW_MTU = 1196;
   static readonly FIXED_MTU = true;

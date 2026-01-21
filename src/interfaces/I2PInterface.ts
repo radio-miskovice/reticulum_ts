@@ -40,7 +40,17 @@ import { Identity } from '../Identity';
 import { IFAC_SALT } from '../Constants';
 
 /**
- * I2P controller for managing tunnels
+ * I2P controller for managing anonymous tunnels.
+ * 
+ * This class manages the I2P network layer, including SAM (Simple Anonymous Messaging)
+ * protocol communication, tunnel creation and management, and destination handling for
+ * anonymous network connectivity through the I2P network.
+ * 
+ * Features:
+ * - SAM protocol communication for tunnel management
+ * - I2P destination creation and configuration
+ * - Tunnel status monitoring
+ * - Storage path management for I2P configuration
  */
 export class I2PController {
   rnsStoragePath: string;
@@ -445,7 +455,10 @@ export class I2PController {
 }
 
 /**
- * I2P interface peer connection
+ * I2PInterfacePeer represents a connection to a single peer via I2P.
+ * 
+ * This interface manages the client side of an I2P connection to a remote peer
+ * providing bidirectional communication through the I2P anonymity network.
  */
 export class I2PInterfacePeer extends Interface {
   static readonly RECONNECT_WAIT = 15;
@@ -1230,7 +1243,24 @@ export class I2PInterfacePeer extends Interface {
 }
 
 /**
- * I2P interface for anonymous network connectivity
+ * I2PInterface provides anonymous networking through the I2P network.
+ * 
+ * This interface enables Reticulum to communicate over the Invisible Internet Project (I2P),
+ * providing strong anonymity by default. It creates I2P tunnels for both inbound and outbound
+ * connections, allowing Reticulum instances to communicate anonymously across the internet.
+ * 
+ * Features:
+ * - I2P tunnel creation and management
+ * - Peer discovery and connection establishment via I2P
+ * - Automatic tunnel rebuilding on failures
+ * - Multiple connection modes (client, server, both)
+ * - Strong anonymity properties inherent to I2P
+ * 
+ * Configuration:
+ * - i2p: Enable/disable I2P interface
+ * - i2p_tunnels: Tunnel configuration (if custom needed)
+ * 
+ * Note: Requires working I2P router instance accessible via SAM protocol
  */
 export class I2PInterface extends Interface {
   static readonly HW_MTU = 1064;

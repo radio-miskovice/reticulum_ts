@@ -1,10 +1,3 @@
-import { Interface } from './Interface';
-import { Transport } from '../Transport';
-import { Socket } from 'net';
-import * as net from 'net';
-import { ConfigObj } from '../vendor/config_object';
-import { validateConfig, AX25KISSInterfaceSchema } from '../ConfigSchema';
-
 // Reticulum License
 //
 // Copyright (c) 2016-2025 Mark Qvist
@@ -37,6 +30,14 @@ import { validateConfig, AX25KISSInterfaceSchema } from '../ConfigSchema';
 
 // TypeScript implementation of the original AX25KISSInterface.py from Reticulum
 
+import { Interface } from './Interface';
+import * as net from 'net';
+import { ValidatedConfig } from '../ConfigSchema';
+
+/**
+ * KISS protocol constants for AX25 radio communication.
+ * KISS (Keep It Simple Stupid) is a framing protocol used for serial communication with TNCs.
+ */
 class KISS {
   static readonly FEND = 0xC0;
   static readonly FESC = 0xDB;
@@ -69,6 +70,9 @@ class KISS {
   }
 }
 
+/**
+ * AX.25 frame protocol constants used in amateur radio packet communications.
+ */
 class AX25 {
   static readonly PID_NOLAYER3 = 0xF0;
   static readonly CTRL_UI = 0x03;
@@ -76,6 +80,28 @@ class AX25 {
   static readonly HEADER_SIZE = 16;
 }
 
+/**
+ * AX25KISSInterface provides communication with AX.25 radio TNCs via KISS protocol.
+ * 
+ * This interface connects to amateur radio Terminal Node Controllers (TNCs) that support
+ * the KISS protocol, enabling packet radio communication through AX.25 protocol. It's
+ * commonly used for radio mesh networking with systems like Packet Radio and APRS.
+ * 
+ * Features:
+ * - AX.25 frame formatting and validation
+ * - KISS protocol encoding and decoding
+ * - Source and destination callsign configuration
+ * - CRC error detection
+ * - Serial port communication with configurable timeout
+ * 
+ * Configuration requires:
+ * - port: Serial port device path (e.g., /dev/ttyUSB0)
+ * - speed: Serial port baud rate
+ * - src_call: Source AX.25 callsign
+ * - src_ssid: Source SSID (0-15)
+ * - dst_call: Destination AX.25 callsign
+ * - dst_ssid: Destination SSID (0-15)
+ */
 export class AX25KISSInterface extends Interface {
   static readonly MAX_CHUNK = 32768;
   static readonly BITRATE_GUESS = 1200;
@@ -84,7 +110,7 @@ export class AX25KISSInterface extends Interface {
 
   private host: string;
   private port: number;
-  private socket?: Socket;
+  private socket?: net.Socket;
   name: string;
   private srcCall: Buffer;
   private srcSsid: number;
@@ -146,7 +172,13 @@ export class AX25KISSInterface extends Interface {
     if (this.srcSsid < 0 || this.srcSsid > 15) {
       throw new Error(`Invalid SSID for ${this.toString()}`);
     }
+  }
 
+  /**
+   * Initialize the interface after registration
+   * @returns {void}
+   */
+  finalInit(): void {
     this.openSocket();
   }
 

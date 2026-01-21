@@ -33,8 +33,6 @@
 import { Interface, IFMode, HDLC } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import { BackboneInterfaceHelpers } from './BackboneInterface';
-import { ConfigObj } from '../vendor/config_object';
-import { validateConfig, LocalClientInterfaceSchema, LocalServerInterfaceSchema } from '../ConfigSchema';
 import { HEADER_MINSIZE } from '../Constants';
 
 /**

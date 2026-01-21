@@ -35,7 +35,8 @@ import { Interface } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 
 /**
- * WDCL () frame types
+ * WDCL (Weave Device Communication Link) frame types and constants.
+ * WDCL is a framing protocol for USB serial devices and Weave devices.
  */
 export class WDCL {
   static readonly FEND = 0xC0;
@@ -106,7 +107,22 @@ export class WDCL {
 }
 
 /**
- * Weave interface for USB serial devices with platform-specific drivers
+ * WeaveInterface provides communication with Weave devices via USB serial.
+ * 
+ * This interface connects to Weave-compatible USB serial devices which implement the WDCL
+ * (Weave Device Communication Link) protocol. It's designed for specialized hardware like
+ * specialized LoRa or packet radio devices that use Weave protocol.
+ * 
+ * Features:
+ * - WDCL frame encoding and decoding
+ * - USB serial device communication
+ * - Device discovery and enumeration
+ * - Multiple frame type support (discovery, connect, command, data, etc.)
+ * - Automatic device reconnection on disconnection
+ * 
+ * Configuration may require:
+ * - port: Serial port device path (e.g., /dev/ttyUSB0)
+ * - speed: Serial communication speed if applicable (default: 115200)
  */
 export class WeaveInterface extends Interface {
   static readonly HW_MTU = 1064;

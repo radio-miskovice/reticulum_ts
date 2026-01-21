@@ -951,6 +951,12 @@ export const PipeInterfaceSchema: ConfigSchema = {
     target: "command",
     description: "External command to pipe data to/from",
   },
+  respawn_delay: {
+    type: "number",
+    required: false,
+    target: "respawn_delay",
+    description: "Delay in seconds before attempting to respawn a terminated subprocess",
+  },
 };
 
 /**

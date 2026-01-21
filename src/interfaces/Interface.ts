@@ -34,6 +34,7 @@ import { Transport } from '../Transport';
 import * as Cryptography from '../Cryptography';
 import { rnsLog, LogLevel } from '../RNS';
 import { MTU, ANNOUNCE_CAP, QUEUED_ANNOUNCE_LIFE } from '../Constants';
+import { Identity } from '../Identity';
 
 /**
  * HDLC (High-Level Data Link Control) frame encoding/decoding utilities.
@@ -193,7 +194,7 @@ export class Interface {
   ifacNetname?: string;
   ifacNetkey?: string;
   ifacKey?: Buffer;
-  ifacIdentity?: any;
+  ifacIdentity?: Identity;
   ifacSignature?: Buffer;
 
   // Announce rate control

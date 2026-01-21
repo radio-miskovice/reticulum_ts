@@ -32,12 +32,33 @@
 
 import { Interface, HDLC } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
-import { Reticulum } from '../Reticulum';
-import { ConfigObj } from '../vendor/config_object';
-import { validateConfig, SerialInterfaceSchema, ValidatedConfig } from '../ConfigSchema';
+import { ValidatedConfig } from '../ConfigSchema';
+import { SerialPort } from 'serialport';
 
 /**
- * Generic serial interface using HDLC framing
+ * Generic serial interface using HDLC framing protocol.
+ * 
+ * This interface provides communication over serial ports (COM ports, /dev/ttyXXX) using
+ * HDLC (High-Level Data Link Control) frame encoding. It's a versatile interface suitable
+ * for most serial devices and modems that accept raw data without protocol-specific requirements.
+ * 
+ * Features:
+ * - Serial port communication with configurable speed and parameters
+ * - HDLC frame encoding and byte-stuffing for reliable packet delimiters
+ * - Automatic bitrate calculation from frame timing
+ * - Support for various serial parameters (databits, parity, stopbits)
+ * - Connection monitoring and automatic reconnection
+ * 
+ * Configuration requires:
+ * - port: Serial port device path (e.g., COM1 or /dev/ttyUSB0)
+ * - speed: Serial port baud rate (default: 9600)
+ * 
+ * Optional configuration:
+ * - databits: Number of data bits (default: 8)
+ * - parity: Parity checking ('N'one, 'E'ven, 'O'dd) (default: 'N')
+ * - stopbits: Number of stop bits (default: 1)
+ * - timeout: Serial read timeout in milliseconds (default: 100)
+ * - ifac_size: Interface datagram size in bytes (optional)
  */
 export class SerialInterface extends Interface {
   static readonly MAX_CHUNK = 32768;
@@ -49,7 +70,7 @@ export class SerialInterface extends Interface {
   parity: string = 'N';
   stopbits: number = 1;
   timeout: number = 100;
-  serial: any = undefined;
+  serial?: SerialPort;
   bitrate: number;
   panicOnInterfaceError: boolean;
 
@@ -97,24 +118,48 @@ export class SerialInterface extends Interface {
 
   /**
    * Opens the serial port
+   * @returns {void}
    */
   openPort(): void {
     rnsLog(`Opening serial port ${this.port}...`, LogLevel.VERBOSE);
 
-    // TODO: Implement using npm serialport package
-    // Set parity based on config
-    let parityValue = 'none';
-    if (this.parity.toLowerCase() === 'e' || this.parity.toLowerCase() === 'even') {
+    // Convert parity character to serialport format
+    let parityValue: 'none' | 'even' | 'odd' = 'none';
+    const parityChar = this.parity.toUpperCase();
+    if (parityChar === 'E') {
       parityValue = 'even';
-    } else if (this.parity.toLowerCase() === 'o' || this.parity.toLowerCase() === 'odd') {
+    } else if (parityChar === 'O') {
       parityValue = 'odd';
     }
 
-    // TODO: Open serial port with serialport npm package
+    this.serial = new SerialPort({
+      path: this.port,
+      baudRate: this.speed,
+      dataBits: this.databits as 5 | 6 | 7 | 8,
+      parity: parityValue,
+      stopBits: this.stopbits as 1 | 2,
+      autoOpen: true
+    });
+
+    // Set up error handler
+    this.serial.on('error', (err) => {
+      rnsLog(`Serial port error: ${err.message}`, LogLevel.ERROR);
+      this.online = false;
+    });
+
+    // Set up close handler
+    this.serial.on('close', () => {
+      rnsLog(`Serial port ${this.port} closed`, LogLevel.VERBOSE);
+      this.online = false;
+      this.reconnectPort();
+    });
+
+    rnsLog(`Serial port ${this.port} opened`, LogLevel.VERBOSE);
   }
 
   /**
    * Configures the device
+   * @returns {void}
    */
   configureDevice(): void {
     setTimeout(() => {
@@ -127,7 +172,8 @@ export class SerialInterface extends Interface {
 
   /**
    * Processes incoming data
-   * @param data The received data
+   * @param {Buffer} data - The received data
+   * @returns {void}
    */
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
@@ -136,7 +182,8 @@ export class SerialInterface extends Interface {
 
   /**
    * Processes outgoing data
-   * @param data The data to transmit
+   * @param {Buffer} data - The data to transmit
+   * @returns {void}
    */
   processOutgoing(data: Buffer): void {
     if (!this.online) return;
@@ -147,49 +194,76 @@ export class SerialInterface extends Interface {
       Buffer.from([HDLC.FLAG])
     ]);
 
-    // TODO: Write to serial port
+    if (this.serial?.isOpen) {
+      this.serial.write(frameData, (err) => {
+        if (err) {
+          rnsLog(`Error writing to serial port: ${err.message}`, LogLevel.ERROR);
+          this.online = false;
+        }
+      });
+    }
     this.txb += frameData.length;
   }
 
   /**
    * Main read loop
+   * @returns {void}
    */
   private readLoop(): void {
-    try {
-      let inFrame = false;
-      let escape = false;
-      let dataBuffer = Buffer.alloc(0);
-      let lastReadMs = Date.now();
-
-      const processLoop = () => {
-        // TODO: Implement serial port read loop with event listeners
-      };
-
-      processLoop();
-    } catch (e) {
-      this.online = false;
-      rnsLog(
-        `A serial port error occurred, the contained exception was: ${(e as Error).message}`,
-        LogLevel.ERROR
-      );
-      rnsLog(
-        `The interface ${this} experienced an unrecoverable error and is now offline.`,
-        LogLevel.ERROR
-      );
-
-      if (this.panicOnInterfaceError) {
-        // TODO: RNS.panic()
-      }
-
-      rnsLog('Reticulum will attempt to reconnect the interface periodically.', LogLevel.ERROR);
+    if (!this.serial) {
+      rnsLog('Cannot start read loop: serial port not available', LogLevel.ERROR);
+      return;
     }
 
-    this.online = false;
-    this.reconnectPort();
+    let inFrame = false;
+    let escape = false;
+    let dataBuffer = Buffer.alloc(0);
+
+    this.serial.on('data', (chunk: Buffer) => {
+      try {
+        for (let i = 0; i < chunk.length; i++) {
+          const byte = chunk[i];
+
+          if (inFrame && byte === HDLC.FLAG) {
+            // End of frame
+            inFrame = false;
+            if (dataBuffer.length > 0) {
+              this.processIncoming(dataBuffer);
+              dataBuffer = Buffer.alloc(0);
+            }
+          } else if (byte === HDLC.FLAG) {
+            // Start of frame
+            inFrame = true;
+            dataBuffer = Buffer.alloc(0);
+            escape = false;
+          } else if (inFrame && dataBuffer.length < this.hwMtu) {
+            if (byte === HDLC.ESC) {
+              escape = true;
+            } else {
+              let actualByte = byte;
+              if (escape) {
+                if (byte === (HDLC.FLAG ^ HDLC.ESC_MASK)) {
+                  actualByte = HDLC.FLAG;
+                }
+                if (byte === (HDLC.ESC ^ HDLC.ESC_MASK)) {
+                  actualByte = HDLC.ESC;
+                }
+                escape = false;
+              }
+              dataBuffer = Buffer.concat([dataBuffer, Buffer.from([actualByte])]);
+            }
+          }
+        }
+      } catch (e) {
+        rnsLog(`Error in read loop: ${(e as Error).message}`, LogLevel.ERROR);
+        this.online = false;
+      }
+    });
   }
 
   /**
    * Attempts to reconnect the serial port
+   * @returns {Promise<void>}
    */
   private async reconnectPort(): Promise<void> {
     while (!this.online) {

@@ -32,12 +32,30 @@
 
 import { Interface, IFMode, KISS } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
-import { Reticulum } from '../Reticulum';
-import { ConfigObj } from '../vendor/config_object';
-import { validateConfig, KISSInterfaceSchema } from '../ConfigSchema';
+import { ValidatedConfig } from '../ConfigSchema';
+import { SerialPort } from 'serialport';
 
 /**
- * KISS serial interface for modem/TNC devices
+ * KISS serial interface for modem and TNC (Terminal Node Controller) devices.
+ * 
+ * This interface provides communication with KISS-compatible serial devices like modems,
+ * TNCs, and radio interfaces. KISS (Keep It Simple Stupid) is a simple framing protocol
+ * that sends raw data frames with synchronization markers and byte-stuffing escape sequences.
+ * 
+ * Features:
+ * - Serial port communication with configurable speed and parameters
+ * - KISS frame encoding and decoding
+ * - Automatic bitrate adjustment based on frame timing
+ * - Configurable datagram size (ifac_size)
+ * - Support for various serial parameters (databits, parity, stopbits)
+ * 
+ * Configuration requires:
+ * - port: Serial port device path (e.g., /dev/ttyUSB0)
+ * - speed: Serial port baud rate (default: 9600)
+ * - databits: Number of data bits (default: 8)
+ * - parity: Parity checking ('N'one, 'E'ven, 'O'dd) (default: 'N')
+ * - stopbits: Number of stop bits (default: 1)
+ * - ifac_size: Interface datagram size in bytes (optional)
  */
 export class KISSInterface extends Interface {
   static readonly MAX_CHUNK = 32768;
@@ -50,7 +68,7 @@ export class KISSInterface extends Interface {
   parity: string = 'N';
   stopbits: number = 1;
   timeout: number = 100;
-  serial: any = undefined; // SerialPort instance from npm serialport package
+  serial?: SerialPort;
   
   packetQueue: Buffer[] = [];
   flowControl: boolean = false;
@@ -113,18 +131,21 @@ export class KISSInterface extends Interface {
     this.txtail = txtail;
     this.persistence = persistence;
     this.slottime = slottime;
+  }
 
+  /**
+   * Initialize the interface after registration
+   * @returns {void}
+   */
+  finalInit(): void {
     try {
       this.openPort();
     } catch (e) {
-      rnsLog(
-        `Could not open serial port ${this.port}: ${(e as Error).message}`,
-        LogLevel.ERROR
-      );
+      rnsLog(`Could not open serial port for interface ${this}`, LogLevel.ERROR);
       throw e;
     }
 
-    if (this.serial?.isOpen || this.serial?.open) {
+    if (this.serial?.isOpen) {
       this.configureDevice();
     } else {
       throw new Error('Could not open serial port');
@@ -133,23 +154,41 @@ export class KISSInterface extends Interface {
 
   /**
    * Opens the serial port
+   * @returns {void}
    */
   openPort(): void {
     rnsLog(`Opening serial port ${this.port}...`, LogLevel.VERBOSE);
 
-    // TODO: Implement using npm serialport package
-    // const SerialPort = require('serialport');
-    // this.serial = new SerialPort({
-    //   path: this.port,
-    //   baudRate: this.speed,
-    //   dataBits: this.databits,
-    //   parity: this.parity,
-    //   stopBits: this.stopbits,
-    //   xon: false,
-    //   xoff: false,
-    //   timeout: 0,
-    //   dtrRts: false,
-    // });
+    // Convert parity character to serialport format
+    let parityValue: 'none' | 'even' | 'odd' = 'none';
+    const parityChar = this.parity.toUpperCase();
+    if (parityChar === 'E') {
+      parityValue = 'even';
+    } else if (parityChar === 'O') {
+      parityValue = 'odd';
+    }
+
+    this.serial = new SerialPort({
+      path: this.port,
+      baudRate: this.speed,
+      dataBits: this.databits as 5 | 6 | 7 | 8,
+      parity: parityValue,
+      stopBits: this.stopbits as 1 | 2,
+      autoOpen: true
+    });
+
+    // Set up error handler
+    this.serial.on('error', (err) => {
+      rnsLog(`Serial port error: ${err.message}`, LogLevel.ERROR);
+      this.online = false;
+    });
+
+    // Set up close handler
+    this.serial.on('close', () => {
+      rnsLog(`Serial port ${this.port} closed`, LogLevel.VERBOSE);
+      this.online = false;
+      this.reconnectPort();
+    });
 
     rnsLog(`Serial port ${this.port} opened`, LogLevel.VERBOSE);
   }
@@ -179,7 +218,8 @@ export class KISSInterface extends Interface {
 
   /**
    * Sets the preamble (TX delay) value
-   * @param preamble Preamble time in milliseconds
+   * @param {number} preamble - Preamble time in milliseconds
+   * @returns {void}
    */
   setPreamble(preamble: number): void {
     const preambleMs = preamble;
@@ -195,16 +235,19 @@ export class KISSInterface extends Interface {
       Buffer.from([KISS.FEND])
     ]);
 
-    // TODO: Write to serial port
-    // const written = this.serial.write(kissCommand);
-    // if (written !== kissCommand.length) {
-    //   throw new Error(`Could not configure KISS interface preamble to ${preambleMs}`);
-    // }
+    if (this.serial?.isOpen) {
+      this.serial.write(kissCommand, (err) => {
+        if (err) {
+          rnsLog(`Could not configure KISS interface preamble to ${preambleMs}: ${err.message}`, LogLevel.ERROR);
+        }
+      });
+    }
   }
 
   /**
    * Sets the TX tail value
-   * @param txtail TX tail time in milliseconds
+   * @param {number} txtail - TX tail time in milliseconds
+   * @returns {void}
    */
   setTxTail(txtail: number): void {
     const txtailMs = txtail;
@@ -220,16 +263,19 @@ export class KISSInterface extends Interface {
       Buffer.from([KISS.FEND])
     ]);
 
-    // TODO: Write to serial port
-    // const written = this.serial.write(kissCommand);
-    // if (written !== kissCommand.length) {
-    //   throw new Error(`Could not configure KISS interface TX tail to ${txtailMs}`);
-    // }
+    if (this.serial?.isOpen) {
+      this.serial.write(kissCommand, (err) => {
+        if (err) {
+          rnsLog(`Could not configure KISS interface TX tail to ${txtailMs}: ${err.message}`, LogLevel.ERROR);
+        }
+      });
+    }
   }
 
   /**
    * Sets the persistence value
-   * @param persistence Persistence value (0-255)
+   * @param {number} persistence - Persistence value (0-255)
+   * @returns {void}
    */
   setPersistence(persistence: number): void {
     if (persistence < 0) persistence = 0;
@@ -242,16 +288,19 @@ export class KISSInterface extends Interface {
       Buffer.from([KISS.FEND])
     ]);
 
-    // TODO: Write to serial port
-    // const written = this.serial.write(kissCommand);
-    // if (written !== kissCommand.length) {
-    //   throw new Error(`Could not configure KISS interface persistence to ${persistence}`);
-    // }
+    if (this.serial?.isOpen) {
+      this.serial.write(kissCommand, (err) => {
+        if (err) {
+          rnsLog(`Could not configure KISS interface persistence to ${persistence}: ${err.message}`, LogLevel.ERROR);
+        }
+      });
+    }
   }
 
   /**
    * Sets the slot time value
-   * @param slottime Slot time in milliseconds
+   * @param {number} slottime - Slot time in milliseconds
+   * @returns {void}
    */
   setSlotTime(slottime: number): void {
     const slottimeMs = slottime;
@@ -267,16 +316,19 @@ export class KISSInterface extends Interface {
       Buffer.from([KISS.FEND])
     ]);
 
-    // TODO: Write to serial port
-    // const written = this.serial.write(kissCommand);
-    // if (written !== kissCommand.length) {
-    //   throw new Error(`Could not configure KISS interface slot time to ${slottimeMs}`);
-    // }
+    if (this.serial?.isOpen) {
+      this.serial.write(kissCommand, (err) => {
+        if (err) {
+          rnsLog(`Could not configure KISS interface slot time to ${slottimeMs}: ${err.message}`, LogLevel.ERROR);
+        }
+      });
+    }
   }
 
   /**
    * Sets flow control state
-   * @param flowControl Whether to enable flow control
+   * @param {boolean} flowControl - Whether to enable flow control
+   * @returns {void}
    */
   setFlowControl(flowControl: boolean): void {
     const kissCommand = Buffer.concat([
@@ -286,16 +338,19 @@ export class KISSInterface extends Interface {
       Buffer.from([KISS.FEND])
     ]);
 
-    // TODO: Write to serial port
-    // const written = this.serial.write(kissCommand);
-    // if (written !== kissCommand.length) {
-    //   throw new Error('Could not enable KISS interface flow control');
-    // }
+    if (this.serial?.isOpen) {
+      this.serial.write(kissCommand, (err) => {
+        if (err) {
+          rnsLog(`Could not enable KISS interface flow control: ${err.message}`, LogLevel.ERROR);
+        }
+      });
+    }
   }
 
   /**
    * Processes incoming data
-   * @param data The received data
+   * @param {Buffer} data - The received data
+   * @returns {void}
    */
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
@@ -304,7 +359,8 @@ export class KISSInterface extends Interface {
 
   /**
    * Processes outgoing data for transmission
-   * @param data The data to transmit
+   * @param {Buffer} data - The data to transmit
+   * @returns {void}
    */
   processOutgoing(data: Buffer): void {
     const datalen = data.length;
@@ -325,8 +381,14 @@ export class KISSInterface extends Interface {
         Buffer.from([KISS.FEND])
       ]);
 
-      // TODO: Write to serial port
-      // const written = this.serial.write(frame);
+      if (this.serial?.isOpen) {
+        this.serial.write(frame, (err) => {
+          if (err) {
+            rnsLog(`Error writing to serial port: ${err.message}`, LogLevel.ERROR);
+            this.online = false;
+          }
+        });
+      }
       this.txb += datalen;
 
       if (data.equals(this.beaconData)) {
@@ -343,7 +405,8 @@ export class KISSInterface extends Interface {
 
   /**
    * Queues data for transmission
-   * @param data The data to queue
+   * @param {Buffer} data - The data to queue
+   * @returns {void}
    */
   queue(data: Buffer): void {
     this.packetQueue.push(data);
@@ -351,6 +414,7 @@ export class KISSInterface extends Interface {
 
   /**
    * Processes queued packets
+   * @returns {void}
    */
   processQueue(): void {
     if (this.packetQueue.length > 0) {
@@ -364,52 +428,83 @@ export class KISSInterface extends Interface {
 
   /**
    * Main read loop for receiving data
+   * @returns {void}
    */
   private readLoop(): void {
-    try {
-      let inFrame = false;
-      let escape = false;
-      let command = KISS.CMD_UNKNOWN;
-      let dataBuffer = Buffer.alloc(0);
-      let lastReadMs = Date.now();
-
-      const processIncomingLoop = () => {
-        // TODO: Implement serial port read loop
-        // This would involve setting up event listeners on the serial port
-        // and processing incoming bytes according to KISS protocol
-
-        // Placeholder for read loop implementation
-      };
-
-      processIncomingLoop();
-    } catch (e) {
-      this.online = false;
-      rnsLog(
-        `A serial port error occurred, the contained exception was: ${(e as Error).message}`,
-        LogLevel.ERROR
-      );
-      rnsLog(
-        `The interface ${this} experienced an unrecoverable error and is now offline.`,
-        LogLevel.ERROR
-      );
-
-      if (this.panicOnInterfaceError) {
-        // TODO: RNS.panic()
-      }
-
-      rnsLog(
-        'Reticulum will attempt to reconnect the interface periodically.',
-        LogLevel.ERROR
-      );
+    if (!this.serial) {
+      rnsLog('Cannot start read loop: serial port not available', LogLevel.ERROR);
+      return;
     }
 
-    this.online = false;
-    // TODO: Close serial port
-    this.reconnectPort();
+    let inFrame = false;
+    let escape = false;
+    let command = KISS.CMD_UNKNOWN;
+    let dataBuffer = Buffer.alloc(0);
+    let lastReadMs = Date.now();
+
+    this.serial.on('data', (chunk: Buffer) => {
+      try {
+        lastReadMs = Date.now();
+
+        for (let i = 0; i < chunk.length; i++) {
+          const byte = chunk[i];
+
+          if (inFrame && byte === KISS.FEND) {
+            // End of frame
+            inFrame = false;
+            if (command === KISS.CMD_DATA) {
+              if (dataBuffer.length > 0) {
+                this.processIncoming(dataBuffer);
+                dataBuffer = Buffer.alloc(0);
+              }
+            } else if (command === KISS.CMD_READY) {
+              // Flow control - interface ready
+              this.processQueue();
+            }
+          } else if (byte === KISS.FEND) {
+            // Start of frame
+            inFrame = true;
+            command = KISS.CMD_UNKNOWN;
+            dataBuffer = Buffer.alloc(0);
+          } else if (inFrame && command === KISS.CMD_UNKNOWN) {
+            // First byte after FEND is command
+            command = byte;
+          } else if (inFrame && command === KISS.CMD_DATA) {
+            // Data byte
+            if (byte === KISS.FESC) {
+              escape = true;
+            } else {
+              let actualByte = byte;
+              if (escape) {
+                if (byte === KISS.TFEND) {
+                  actualByte = KISS.FEND;
+                } else if (byte === KISS.TFESC) {
+                  actualByte = KISS.FESC;
+                }
+                escape = false;
+              }
+              dataBuffer = Buffer.concat([dataBuffer, Buffer.from([actualByte])]);
+            }
+          }
+        }
+
+        // Flow control timeout check
+        if (this.flowControl) {
+          const now = Date.now() / 1000;
+          if (now > this.flowControlLocked + this.flowControlTimeout) {
+            this.processQueue();
+          }
+        }
+      } catch (e) {
+        rnsLog(`Error in read loop: ${(e as Error).message}`, LogLevel.ERROR);
+        this.online = false;
+      }
+    });
   }
 
   /**
    * Attempts to reconnect the serial port
+   * @returns {Promise<void>}
    */
   private async reconnectPort(): Promise<void> {
     while (!this.online) {
@@ -421,7 +516,7 @@ export class KISSInterface extends Interface {
 
       try {
         this.openPort();
-        if (this.serial?.isOpen || this.serial?.open) {
+        if (this.serial?.isOpen) {
           this.configureDevice();
         }
       } catch (e) {
@@ -437,7 +532,7 @@ export class KISSInterface extends Interface {
 
   /**
    * Checks if interface should apply ingress limiting
-   * @returns Always false for KISS interfaces
+   * @returns {boolean} Always false for KISS interfaces
    */
   shouldIngressLimit(): boolean {
     return false;
@@ -445,6 +540,7 @@ export class KISSInterface extends Interface {
 
   /**
    * String representation of the interface
+   * @returns {string}
    */
   toString(): string {
     return `KISSInterface[${this.name}]`;

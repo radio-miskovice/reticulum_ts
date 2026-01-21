@@ -37,7 +37,27 @@ import * as dgram from 'dgram';
 import * as os from 'os';
 
 /**
- * UDP interface for broadcast/multicast transport
+ * UDP interface for broadcast and multicast transport.
+ * 
+ * This interface sends and receives UDP datagrams for broadcasting or multicasting within
+ * a local network segment. It's useful for local network discovery and peer-to-peer communication
+ * where reliable delivery is not required but low latency is desired.
+ * 
+ * Features:
+ * - UDP broadcast to all addresses on a subnet
+ * - Optional multicast group support
+ * - Configurable bind address and forward address
+ * - Local network peer discovery
+ * - Stateless datagram communication
+ * 
+ * Configuration requires:
+ * - forward_ip: Broadcast or multicast address (e.g., 255.255.255.255)
+ * - listen_port: UDP port to listen on
+ * 
+ * Optional configuration:
+ * - bind_ip: IP address to bind to (default: 0.0.0.0)
+ * - bind_port: Local port to bind to (default: same as listen_port)
+ * - mtu: Maximum transmission unit (default: 1064)
  */
 export class UDPInterface extends Interface {
   static readonly BITRATE_GUESS = 10 * 1000 * 1000; // 10 Mbps
