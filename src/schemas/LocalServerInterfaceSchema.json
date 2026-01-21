@@ -1,0 +1,14 @@
+{
+  "bind_port": {
+    "type": "integer",
+    "required": false,
+    "target": "bindPort",
+    "description": "TCP port to bind to for accepting client connections"
+  },
+  "socket_path": {
+    "type": "string",
+    "required": false,
+    "target": "socketPath",
+    "description": "Unix socket path to bind to (if AF_UNIX is supported)"
+  }
+}

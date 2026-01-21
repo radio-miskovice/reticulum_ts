@@ -1,0 +1,44 @@
+{
+  "port": {
+    "type": "string",
+    "required": false,
+    "default": "/dev/ttyUSB0",
+    "target": "port",
+    "description": "Serial port device path"
+  },
+  "frequency": {
+    "type": "integer",
+    "required": false,
+    "default": 867000000,
+    "target": "frequency",
+    "description": "Operating frequency in Hz (137 MHz - 3 GHz)"
+  },
+  "bandwidth": {
+    "type": "integer",
+    "required": false,
+    "default": 125000,
+    "target": "bandwidth",
+    "description": "Bandwidth in Hz"
+  },
+  "txpower": {
+    "type": "integer",
+    "required": false,
+    "default": 14,
+    "target": "txpower",
+    "description": "TX power in dBm"
+  },
+  "sf": {
+    "type": "integer",
+    "required": false,
+    "default": 7,
+    "target": "sf",
+    "description": "Spreading factor (7-12)"
+  },
+  "cr": {
+    "type": "integer",
+    "required": false,
+    "default": 5,
+    "target": "cr",
+    "description": "Coding rate (5-8)"
+  }
+}

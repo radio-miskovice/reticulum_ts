@@ -1,0 +1,65 @@
+{
+  "preamble": {
+    "type": "integer",
+    "required": false,
+    "default": 350,
+    "target": "preamble",
+    "description": "Transmit preamble (key-up) time in milliseconds"
+  },
+  "txtail": {
+    "type": "integer",
+    "required": false,
+    "default": 20,
+    "target": "txtail",
+    "description": "Transmit tail time in milliseconds"
+  },
+  "persistence": {
+    "type": "integer",
+    "required": false,
+    "default": 64,
+    "target": "persistence",
+    "description": "Carrier sense persistence parameter (0-255)"
+  },
+  "slottime": {
+    "type": "integer",
+    "required": false,
+    "default": 20,
+    "target": "slottime",
+    "description": "Slot time (inter-frame delay) in milliseconds"
+  },
+  "flow_control": {
+    "type": "boolean",
+    "required": false,
+    "default": false,
+    "target": "flowControl",
+    "description": "Enable flow control for TNC communication"
+  },
+  "host": {
+    "type": "string",
+    "required": false,
+    "default": "localhost",
+    "target": "host",
+    "description": "TCP hostname or IP address for KISS TNC connection"
+  },
+  "port": {
+    "type": "integer",
+    "required": false,
+    "default": 8001,
+    "target": "port",
+    "description": "TCP port for KISS TNC connection"
+  },
+  "callsign": {
+    "type": "string",
+    "required": false,
+    "default": "",
+    "target": "callsign",
+    "description": "Amateur radio callsign for AX.25 source address (3-6 characters)"
+  },
+  "ssid": {
+    "type": "integer",
+    "required": false,
+    "default": -1,
+    "target": "ssid",
+    "description": "AX.25 SSID (Secondary Station Identifier, 0-15)"
+  }
+}

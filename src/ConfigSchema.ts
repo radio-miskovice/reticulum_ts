@@ -45,6 +45,7 @@ export interface SchemaProperty {
   description?: string;
   arrayItemType?: PropertyType;
   target?: string;
+  enum?: string[];  // Allowed values for string type
 }
 
 /**
@@ -132,6 +133,17 @@ function convertType(value: any, prop: SchemaProperty, key: string): any {
 
   switch (prop.type) {
     case "string":
+      // Validate against enum if provided (case insensitive)
+      if (prop.enum && prop.enum.length > 0) {
+        const lowerValue = strValue.toLowerCase();
+        const matchedEnum = prop.enum.find(e => e.toLowerCase() === lowerValue);
+        if (!matchedEnum) {
+          throw new Error(
+            `Invalid value '${strValue}' for '${key}'. Must be one of: ${prop.enum.join(', ')}`
+          );
+        }
+        return matchedEnum;  // Return the canonical enum value
+      }
       return strValue;
 
     case "integer":
@@ -680,18 +692,36 @@ export const AX25KISSInterfaceSchema: ConfigSchema = {
  * KISSInterface configuration schema
  */
 export const KISSInterfaceSchema: ConfigSchema = {
+  carrier: {
+    type: "string",
+    required: false,
+    enum: ["serial", "tcp"],
+    target: "carrier",
+    description: "Physical carrier type (serial or tcp). Auto-detected if not specified.",
+  },
+  serialport: {
+    type: "string",
+    required: false,
+    target: "serialport",
+    description: "Serial port device path (e.g., /dev/ttyUSB0, COM3). Implies carrier=serial.",
+  },
+  host: {
+    type: "string",
+    required: false,
+    target: "host",
+    description: "TCP host address for TCP carrier. Implies carrier=tcp.",
+  },
   port: {
     type: "string",
-    required: true,
+    required: false,
     target: "port",
-    description: "Serial port device path (e.g., /dev/ttyUSB0, COM3)",
+    description: "Port number (TCP) or serial device path. Can be numeric (TCP) or device path (serial).",
   },
   speed: {
     type: "integer",
     required: false,
-    default: 9600,
     target: "speed",
-    description: "Serial port baud rate in bits per second",
+    description: "Connection speed. For serial: baud rate (implies carrier=serial). For TCP: not used.",
   },
   databits: {
     type: "integer",
@@ -960,6 +990,42 @@ export const PipeInterfaceSchema: ConfigSchema = {
 };
 
 /**
+ * UDPInterface configuration schema
+ */
+export const UDPInterfaceSchema: ConfigSchema = {
+  address: {
+    type: "string",
+    required: false,
+    target: "bindAddress",
+    description: "IP address to bind to (overrides interface parameter)",
+  },
+  interface: {
+    type: "string",
+    required: false,
+    target: "interface",
+    description: "Network interface name to use (e.g., 'eth0', 'wlan0')",
+  },
+  port: {
+    type: "integer",
+    required: true,
+    target: "bindPort",
+    description: "UDP port to listen on",
+  },
+  forward_ip: {
+    type: "string",
+    required: true,
+    target: "forwardAddress",
+    description: "Broadcast or multicast IP address to send to",
+  },
+  forward_port: {
+    type: "integer",
+    required: false,
+    target: "forwardPort",
+    description: "UDP port to forward to (defaults to listen port)",
+  },
+};
+
+/**
  * I2PInterface configuration schema
  */
 export const I2PInterfaceSchema: ConfigSchema = {
@@ -1015,10 +1081,13 @@ export const InterfaceSchemas = new Map<string, ConfigSchema>([
   ["LocalServerInterface", LocalServerInterfaceSchema],
   ["TCPClientInterface", TCPClientInterfaceSchema],
   ["TCPServerInterface", TCPServerInterfaceSchema],
+  ["BackboneInterface", TCPServerInterfaceSchema],
+  ["BackboneClientInterface", TCPClientInterfaceSchema],
   ["SerialInterface", SerialInterfaceSchema],
   ["RNodeInterface", RNodeInterfaceSchema],
   ["RNodeMultiInterface", RNodeMultiInterfaceSchema],
   ["PipeInterface", PipeInterfaceSchema],
+  ["UDPInterface", UDPInterfaceSchema],
   ["I2PInterface", I2PInterfaceSchema],
 ]);
 
@@ -1031,91 +1100,4 @@ export function getInterfaceSchema(
   interfaceType: string,
 ): ConfigSchema | undefined {
   return InterfaceSchemas.get(interfaceType);
-}
-
-/**
- * Validation result for interface configurations
- */
-export interface InterfaceValidationResult {
-  valid: boolean;
-  errors: string[];
-  validatedInterfaces: Map<string, ValidatedConfig>;
-}
-
-/**
- * Validate all interface configurations in a ConfigObj
- * Browses through all subsections in the 'interfaces' section and validates each
- * against its corresponding schema based on the 'type' field.
- * @param {ConfigObj} config - The root configuration object
- * @returns {InterfaceValidationResult} Validation result with errors and validated configs
- */
-export function validateInterfaceConfigurations(
-  config: ConfigObj,
-): InterfaceValidationResult {
-  const errors: string[] = [];
-  const validatedInterfaces = new Map<string, ValidatedConfig>();
-
-  // Get the interfaces section
-  const interfacesSection = config.getSection("interfaces");
-  if (!interfacesSection) {
-    rnsLog("No interfaces section found in configuration", LogLevel.DEBUG);
-    return { valid: true, errors: [], validatedInterfaces };
-  }
-
-  // Iterate through each subsection (interface definition)
-  for (const [interfaceName, value] of interfacesSection.entries()) {
-    // Skip if not a ConfigObj subsection
-    if (!(value instanceof ConfigObj)) {
-      errors.push(`Interface '${interfaceName}' is not a valid subsection`);
-      continue;
-    }
-
-    const interfaceConfig = value;
-
-    // Get the interface type
-    const interfaceType = interfaceConfig.get("type");
-    if (!interfaceType || typeof interfaceType !== "string") {
-      errors.push(`Interface '${interfaceName}' missing required 'type' field`);
-      continue;
-    }
-
-    // Get the schema for this interface type
-    const schema = getInterfaceSchema(interfaceType);
-    if (!schema) {
-      errors.push(
-        `Interface '${interfaceName}' has unknown type '${interfaceType}'`,
-      );
-      continue;
-    }
-
-    // Validate the interface configuration against its schema
-    try {
-      const validated = validateConfig(
-        interfaceConfig,
-        schema,
-        `${interfaceName} (${interfaceType})`,
-      );
-      validatedInterfaces.set(interfaceName, validated);
-      rnsLog(
-        `Successfully validated interface '${interfaceName}' of type '${interfaceType}'`,
-        LogLevel.DEBUG,
-      );
-    } catch (error) {
-      errors.push(`Interface '${interfaceName}': ${(error as Error).message}`);
-    }
-  }
-
-  const valid = errors.length === 0;
-  if (valid) {
-    rnsLog(
-      `Successfully validated ${validatedInterfaces.size} interface configuration(s)`,
-      LogLevel.INFO,
-    );
-  } else {
-    rnsLog(
-      `Interface validation failed with ${errors.length} error(s)`,
-      LogLevel.ERROR,
-    );
-  }
-  return { valid, errors, validatedInterfaces };
 }

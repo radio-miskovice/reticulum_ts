@@ -30,45 +30,56 @@
 
 // TypeScript implementation of KISSInterface.py from Reticulum
 
-import { Interface, IFMode, KISS } from './Interface';
-import { rnsLog, LogLevel } from '../RNS';
+import { Interface, KISS } from './Interface';
+import { rnsLog, LogLevel, sleep } from '../RNS';
 import { ValidatedConfig } from '../ConfigSchema';
-import { SerialPort } from 'serialport';
+import { SerialConnection, SerialConfig, TCPConnection, TCPConfig, PhysicalConnection } from './PhysicalConnection';
 
 /**
- * KISS serial interface for modem and TNC (Terminal Node Controller) devices.
+ * KISS interface for modem and TNC (Terminal Node Controller) devices.
  * 
- * This interface provides communication with KISS-compatible serial devices like modems,
- * TNCs, and radio interfaces. KISS (Keep It Simple Stupid) is a simple framing protocol
- * that sends raw data frames with synchronization markers and byte-stuffing escape sequences.
+ * This interface provides communication with KISS-compatible devices over serial or TCP.
+ * KISS (Keep It Simple Stupid) is a simple framing protocol that sends raw data frames
+ * with synchronization markers and byte-stuffing escape sequences.
+ * 
+ * Supports two carrier types:
+ * - Serial: Direct serial port connection (USB, UART)
+ * - TCP: Network connection to KISS device or software TNC
  * 
  * Features:
- * - Serial port communication with configurable speed and parameters
+ * - Serial or TCP communication with configurable parameters
  * - KISS frame encoding and decoding
  * - Automatic bitrate adjustment based on frame timing
  * - Configurable datagram size (ifac_size)
  * - Support for various serial parameters (databits, parity, stopbits)
  * 
- * Configuration requires:
- * - port: Serial port device path (e.g., /dev/ttyUSB0)
- * - speed: Serial port baud rate (default: 9600)
- * - databits: Number of data bits (default: 8)
- * - parity: Parity checking ('N'one, 'E'ven, 'O'dd) (default: 'N')
- * - stopbits: Number of stop bits (default: 1)
+ * Configuration:
+ * - carrier: "serial" or "tcp" (auto-detected if not specified)
+ * - For serial: serialport (or port), speed, databits, parity, stopbits
+ * - For TCP: host, port (default: 8001)
  * - ifac_size: Interface datagram size in bytes (optional)
  */
 export class KISSInterface extends Interface {
   static readonly MAX_CHUNK = 32768;
   static readonly BITRATE_GUESS = 1200;
   static readonly DEFAULT_IFAC_SIZE = 8;
+  static readonly DEFAULT_TCP_PORT = 8001;
 
-  port: string;
+  carrier: string;  // "serial" or "tcp"
+  
+  // Serial-specific properties
+  serialport?: string;
   speed: number = 9600;
   databits: number = 8;
   parity: string = 'N';
   stopbits: number = 1;
+  
+  // TCP-specific properties
+  host?: string;
+  port?: string | number;
+  
   timeout: number = 100;
-  serial?: SerialPort;
+  connection?: PhysicalConnection;
   
   packetQueue: Buffer[] = [];
   flowControl: boolean = false;
@@ -87,6 +98,10 @@ export class KISSInterface extends Interface {
 
   reconnecting: boolean = false;
   panicOnInterfaceError: boolean;
+  frameTimeoutHandle?: NodeJS.Timeout;
+  flowControlTimeoutHandle?: NodeJS.Timeout;
+  beaconTimeoutHandle?: NodeJS.Timeout;
+  reconnectTimeoutHandle?: NodeJS.Timeout;
 
   /**
    * Creates a KISSInterface instance
@@ -96,68 +111,157 @@ export class KISSInterface extends Interface {
   constructor(config: ValidatedConfig, panicOnInterfaceError: boolean = false) {
     super();
 
-    const name = config.name;
-    const preamble = config.preamble;
-    const txtail = config.txtail;
-    const persistence = config.persistence;
-    const slottime = config.slottime;
-    const flowControl = config.flow_control;
-    const port = config.port;
-    const speed = config.speed;
-    const databits = config.databits;
-    const parity = config.parity;
-    const stopbits = config.stopbits;
-    const beaconInterval = config.id_interval;
-    const beaconData = config.id_callsign;
-
     this.hwMtu = 564;
-    this.name = name;
-    this.port = port;
-    this.speed = speed;
-    this.databits = databits;
-    this.parity = parity;
-    this.stopbits = stopbits;
+    this.name = config.name;
+    
+    // Detect carrier type
+    this.carrier = this.detectCarrierType(config);
+    
+    // Store carrier-specific configuration
+    if (this.carrier === 'serial') {
+      this.serialport = config.serialport || config.port;
+      this.speed = config.speed ?? 9600;
+      this.databits = config.databits ?? 8;
+      this.parity = config.parity ?? 'N';
+      this.stopbits = config.stopbits ?? 1;
+      
+      if (!this.serialport) {
+        throw new Error('Serial carrier requires serialport or port configuration');
+      }
+    } else { // tcp
+      this.host = config.host || 'localhost';
+      this.port = config.port ?? KISSInterface.DEFAULT_TCP_PORT;
+      
+      // Convert string port to number if needed
+      if (typeof this.port === 'string') {
+        const portNum = parseInt(this.port, 10);
+        if (!isNaN(portNum)) {
+          this.port = portNum;
+        }
+      }
+      
+      if (typeof this.port !== 'number') {
+        throw new Error('TCP carrier requires numeric port configuration');
+      }
+    }
+    
     this.online = false;
     this.panicOnInterfaceError = panicOnInterfaceError;
-    this.beaconInterval = beaconInterval;
-    this.beaconData = Buffer.from(beaconData, 'utf-8');
+    this.beaconInterval = config.idInterval;
+    this.beaconData = Buffer.from(config.idCallsign ?? '', 'utf-8');
     this.bitrate = KISSInterface.BITRATE_GUESS;
 
-    this.flowControl = flowControl;
+    this.flowControl = config.flowControl ?? false;
     this.interfaceReady = false;
     this.flowControlLocked = Date.now() / 1000;
 
-    this.preamble = preamble;
-    this.txtail = txtail;
-    this.persistence = persistence;
-    this.slottime = slottime;
+    this.preamble = config.preamble ?? 350;
+    this.txtail = config.txtail ?? 20;
+    this.persistence = config.persistence ?? 64;
+    this.slottime = config.slottime ?? 20;
+
+    // Interface configuration
+    this.IN = true;
+    this.OUT = true;
+    this.ifacSize = config.ifacSize ?? KISSInterface.DEFAULT_IFAC_SIZE;
+  }
+  
+  /**
+   * Detects carrier type from configuration
+   * @param config Configuration object
+   * @returns "serial" or "tcp"
+   * @throws {Error} If configuration is ambiguous
+   */
+  private detectCarrierType(config: ValidatedConfig): string {
+    // Explicit carrier specification
+    if (config.carrier) {
+      return config.carrier;
+    }
+    
+    // Check for serial indicators
+    const hasSerialIndicators = !!(config.serialport || config.speed || 
+                                   config.databits || config.parity || config.stopbits);
+    
+    // Check for TCP indicators
+    const hasTCPIndicators = !!config.host;
+    
+    // Check if port is numeric (TCP) or device path (serial)
+    let portIsNumeric = false;
+    let portIsDevicePath = false;
+    if (config.port) {
+      const portNum = parseInt(config.port, 10);
+      portIsNumeric = !isNaN(portNum);
+      portIsDevicePath = config.port.includes('/') || config.port.includes('COM');
+    }
+    
+    // Detect ambiguous configurations
+    if (hasSerialIndicators && hasTCPIndicators) {
+      throw new Error(
+        `Ambiguous configuration for interface ${config.name}: ` +
+        `both serial options (serialport/speed/databits/parity/stopbits) and TCP options (host) are specified. ` +
+        `Please specify 'carrier' explicitly as "serial" or "tcp".`
+      );
+    }
+    
+    if (portIsDevicePath && config.host) {
+      throw new Error(
+        `Ambiguous configuration for interface ${config.name}: ` +
+        `port appears to be a device path but host is also specified. ` +
+        `Please specify 'carrier' explicitly as "serial" or "tcp".`
+      );
+    }
+    
+    // Auto-detect from configuration
+    if (hasSerialIndicators) {
+      return 'serial';
+    }
+    
+    if (hasTCPIndicators || portIsNumeric) {
+      return 'tcp';
+    }
+    
+    if (portIsDevicePath) {
+      return 'serial';
+    }
+    
+    // No clear indicators - require explicit carrier specification
+    throw new Error(
+      `Cannot auto-detect carrier type for interface ${config.name}. ` +
+      `Please specify 'carrier' as "serial" or "tcp" in configuration.`
+    );
   }
 
   /**
    * Initialize the interface after registration
-   * @returns {void}
+   * @returns {Promise<void>}
    */
-  finalInit(): void {
+  async finalInit(): Promise<void> {
     try {
-      this.openPort();
+      await this.openPort();
     } catch (e) {
-      rnsLog(`Could not open serial port for interface ${this}`, LogLevel.ERROR);
+      rnsLog(`Could not initialize ${this.carrier} connection for interface ${this}: ${(e as Error).message}`, LogLevel.ERROR);
       throw e;
-    }
-
-    if (this.serial?.isOpen) {
-      this.configureDevice();
-    } else {
-      throw new Error('Could not open serial port');
     }
   }
 
   /**
-   * Opens the serial port
-   * @returns {void}
+   * Opens the physical connection (serial or TCP) and sets up event handlers
+   * @returns {Promise<void>}
    */
-  openPort(): void {
-    rnsLog(`Opening serial port ${this.port}...`, LogLevel.VERBOSE);
+  async openPort(): Promise<void> {
+    if (this.carrier === 'serial') {
+      await this.openSerialConnection();
+    } else {
+      await this.openTCPConnection();
+    }
+  }
+  
+  /**
+   * Opens a serial connection
+   * @returns {Promise<void>}
+   */
+  private async openSerialConnection(): Promise<void> {
+    rnsLog(`Opening serial port ${this.serialport}...`, LogLevel.VERBOSE);
 
     // Convert parity character to serialport format
     let parityValue: 'none' | 'even' | 'odd' = 'none';
@@ -168,44 +272,197 @@ export class KISSInterface extends Interface {
       parityValue = 'odd';
     }
 
-    this.serial = new SerialPort({
-      path: this.port,
-      baudRate: this.speed,
-      dataBits: this.databits as 5 | 6 | 7 | 8,
-      parity: parityValue,
-      stopBits: this.stopbits as 1 | 2,
-      autoOpen: true
+    // Create SerialConnection if it doesn't exist
+    if (!this.connection) {
+      const serialConfig: SerialConfig = {
+        path: this.serialport!,
+        baudRate: this.speed,
+        dataBits: this.databits as 5 | 6 | 7 | 8,
+        parity: parityValue,
+        stopBits: this.stopbits as 1 | 2
+      };
+      
+      this.connection = new SerialConnection(serialConfig);
+      this.setupConnectionHandlers();
+    }
+
+    try {
+      // Open the connection
+      await this.connection.open();
+      
+      rnsLog(`Serial port ${this.serialport} opened`, LogLevel.VERBOSE);
+      this.reconnecting = false;
+      
+      // Configure the device
+      await this.configureDevice();
+    } catch (e) {
+      rnsLog(`Error opening/configuring serial port: ${(e as Error).message}`, LogLevel.ERROR);
+      this.online = false;
+      throw e;
+    }
+  }
+  
+  /**
+   * Opens a TCP connection
+   * @returns {Promise<void>}
+   */
+  private async openTCPConnection(): Promise<void> {
+    rnsLog(`Opening TCP connection to ${this.host}:${this.port}...`, LogLevel.VERBOSE);
+
+    // Create TCPConnection if it doesn't exist
+    if (!this.connection) {
+      const tcpConfig: TCPConfig = {
+        host: this.host!,
+        port: this.port as number,
+        timeout: 5000,
+        keepAlive: true
+      };
+      
+      this.connection = new TCPConnection(tcpConfig);
+      this.setupConnectionHandlers();
+    }
+
+    try {
+      // Open the connection
+      await this.connection.open();
+      
+      rnsLog(`TCP connection to ${this.host}:${this.port} established`, LogLevel.VERBOSE);
+      this.reconnecting = false;
+      
+      // Configure the device
+      await this.configureDevice();
+    } catch (e) {
+      rnsLog(`Error opening/configuring TCP connection: ${(e as Error).message}`, LogLevel.ERROR);
+      this.online = false;
+      throw e;
+    }
+  }
+
+  /**
+   * Sets up event handlers for the PhysicalConnection
+   * @returns {void}
+   */
+  private setupConnectionHandlers(): void {
+    if (!this.connection) return;
+
+    // Handle connection events
+    this.connection.on('connect', () => {
+      const desc = this.carrier === 'serial' ? this.serialport : `${this.host}:${this.port}`;
+      rnsLog(`${this.carrier} connection ${desc} established`, LogLevel.VERBOSE);
     });
 
-    // Set up error handler
-    this.serial.on('error', (err) => {
-      rnsLog(`Serial port error: ${err.message}`, LogLevel.ERROR);
+    this.connection.on('disconnect', () => {
+      const desc = this.carrier === 'serial' ? this.serialport : `${this.host}:${this.port}`;
+      rnsLog(`${this.carrier} connection ${desc} disconnected`, LogLevel.VERBOSE);
+      this.online = false;
+      if (!this.detached && !this.reconnecting) {
+        this.reconnecting = true;
+        this.reconnectPort();
+      }
+    });
+
+    this.connection.on('error', (err) => {
+      rnsLog(`${this.carrier} connection error: ${err.message}`, LogLevel.ERROR);
       this.online = false;
     });
 
-    // Set up close handler
-    this.serial.on('close', () => {
-      rnsLog(`Serial port ${this.port} closed`, LogLevel.VERBOSE);
-      this.online = false;
-      this.reconnectPort();
-    });
+    // Handle incoming data with KISS frame parsing
+    let inFrame = false;
+    let escape = false;
+    let command = KISS.CMD_UNKNOWN;
+    let dataBuffer = Buffer.alloc(0);
 
-    rnsLog(`Serial port ${this.port} opened`, LogLevel.VERBOSE);
+    const clearFrameTimeout = () => {
+      if (this.frameTimeoutHandle) {
+        clearTimeout(this.frameTimeoutHandle);
+        this.frameTimeoutHandle = undefined;
+      }
+    };
+
+    const startFrameTimeout = () => {
+      clearFrameTimeout();
+      this.frameTimeoutHandle = setTimeout(() => {
+        if (dataBuffer.length > 0) {
+          rnsLog('Clearing stale incomplete KISS frame', LogLevel.DEBUG);
+          dataBuffer = Buffer.alloc(0);
+          inFrame = false;
+          command = KISS.CMD_UNKNOWN;
+          escape = false;
+        }
+      }, this.timeout);
+    };
+
+    this.connection.on('data', (chunk: Buffer) => {
+      try {
+        // Start/reset timeout for incomplete frames
+        if (dataBuffer.length > 0) {
+          startFrameTimeout();
+        }
+
+        for (let i = 0; i < chunk.length; i++) {
+          const byte = chunk[i];
+
+          if (inFrame && byte === KISS.FEND) {
+            // End of frame
+            clearFrameTimeout();
+            inFrame = false;
+            if (command === KISS.CMD_DATA) {
+              if (dataBuffer.length > 0) {
+                this.processIncoming(dataBuffer);
+                dataBuffer = Buffer.alloc(0);
+              }
+            } else if (command === KISS.CMD_READY) {
+              // Flow control - interface ready
+              this.processQueue();
+            }
+          } else if (byte === KISS.FEND) {
+            // Start of frame
+            clearFrameTimeout();
+            inFrame = true;
+            command = KISS.CMD_UNKNOWN;
+            dataBuffer = Buffer.alloc(0);
+          } else if (inFrame && command === KISS.CMD_UNKNOWN) {
+            // First byte after FEND is command
+            command = byte;
+            startFrameTimeout();
+          } else if (inFrame && command === KISS.CMD_DATA) {
+            // Data byte
+            if (byte === KISS.FESC) {
+              escape = true;
+            } else {
+              let actualByte = byte;
+              if (escape) {
+                if (byte === KISS.TFEND) {
+                  actualByte = KISS.FEND;
+                } else if (byte === KISS.TFESC) {
+                  actualByte = KISS.FESC;
+                }
+                escape = false;
+              }
+              dataBuffer = Buffer.concat([dataBuffer, Buffer.from([actualByte])]);
+            }
+          }
+        }
+      } catch (e) {
+        rnsLog(`Error in data handler: ${(e as Error).message}`, LogLevel.ERROR);
+        this.online = false;
+      }
+    });
   }
 
   /**
    * Configures the KISS device
+   * @returns {Promise<void>}
    */
-  configureDevice(): void {
-    // Allow time for interface to initialize
-    setTimeout(() => {
-      this.readLoop();
-    }, 2000);
+  async configureDevice(): Promise<void> {
+    // Allow time for interface to initialize before configuration
+    await sleep(2);
 
     this.online = true;
     rnsLog(`Serial port ${this.port} is now open`, LogLevel.INFO);
     rnsLog('Configuring KISS interface parameters...', LogLevel.DEBUG);
 
+    // Send KISS configuration commands
     this.setPreamble(this.preamble);
     this.setTxTail(this.txtail);
     this.setPersistence(this.persistence);
@@ -228,18 +485,11 @@ export class KISSInterface extends Interface {
     if (preambleValue < 0) preambleValue = 0;
     if (preambleValue > 255) preambleValue = 255;
 
-    const kissCommand = Buffer.concat([
-      Buffer.from([KISS.FEND]),
-      Buffer.from([KISS.CMD_TXDELAY]),
-      Buffer.from([preambleValue]),
-      Buffer.from([KISS.FEND])
-    ]);
+    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_TXDELAY, preambleValue, KISS.FEND]);
 
-    if (this.serial?.isOpen) {
-      this.serial.write(kissCommand, (err) => {
-        if (err) {
-          rnsLog(`Could not configure KISS interface preamble to ${preambleMs}: ${err.message}`, LogLevel.ERROR);
-        }
+    if (this.connection?.isConnected()) {
+      this.connection.write(kissCommand).catch(err => {
+        rnsLog(`Could not configure KISS interface preamble to ${preambleMs}: ${err.message}`, LogLevel.ERROR);
       });
     }
   }
@@ -256,18 +506,11 @@ export class KISSInterface extends Interface {
     if (txtailValue < 0) txtailValue = 0;
     if (txtailValue > 255) txtailValue = 255;
 
-    const kissCommand = Buffer.concat([
-      Buffer.from([KISS.FEND]),
-      Buffer.from([KISS.CMD_TXTAIL]),
-      Buffer.from([txtailValue]),
-      Buffer.from([KISS.FEND])
-    ]);
+    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_TXTAIL, txtailValue, KISS.FEND]);
 
-    if (this.serial?.isOpen) {
-      this.serial.write(kissCommand, (err) => {
-        if (err) {
-          rnsLog(`Could not configure KISS interface TX tail to ${txtailMs}: ${err.message}`, LogLevel.ERROR);
-        }
+    if (this.connection?.isConnected()) {
+      this.connection.write(kissCommand).catch(err => {
+        rnsLog(`Could not configure KISS interface TX tail to ${txtailMs}: ${err.message}`, LogLevel.ERROR);
       });
     }
   }
@@ -281,18 +524,11 @@ export class KISSInterface extends Interface {
     if (persistence < 0) persistence = 0;
     if (persistence > 255) persistence = 255;
 
-    const kissCommand = Buffer.concat([
-      Buffer.from([KISS.FEND]),
-      Buffer.from([KISS.CMD_P]),
-      Buffer.from([persistence]),
-      Buffer.from([KISS.FEND])
-    ]);
+    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_P, persistence, KISS.FEND]);
 
-    if (this.serial?.isOpen) {
-      this.serial.write(kissCommand, (err) => {
-        if (err) {
-          rnsLog(`Could not configure KISS interface persistence to ${persistence}: ${err.message}`, LogLevel.ERROR);
-        }
+    if (this.connection?.isConnected()) {
+      this.connection.write(kissCommand).catch(err => {
+        rnsLog(`Could not configure KISS interface persistence to ${persistence}: ${err.message}`, LogLevel.ERROR);
       });
     }
   }
@@ -309,18 +545,11 @@ export class KISSInterface extends Interface {
     if (slottimeValue < 0) slottimeValue = 0;
     if (slottimeValue > 255) slottimeValue = 255;
 
-    const kissCommand = Buffer.concat([
-      Buffer.from([KISS.FEND]),
-      Buffer.from([KISS.CMD_SLOTTIME]),
-      Buffer.from([slottimeValue]),
-      Buffer.from([KISS.FEND])
-    ]);
+    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_SLOTTIME, slottimeValue, KISS.FEND]);
 
-    if (this.serial?.isOpen) {
-      this.serial.write(kissCommand, (err) => {
-        if (err) {
-          rnsLog(`Could not configure KISS interface slot time to ${slottimeMs}: ${err.message}`, LogLevel.ERROR);
-        }
+    if (this.connection?.isConnected()) {
+      this.connection.write(kissCommand).catch(err => {
+        rnsLog(`Could not configure KISS interface slot time to ${slottimeMs}: ${err.message}`, LogLevel.ERROR);
       });
     }
   }
@@ -331,18 +560,11 @@ export class KISSInterface extends Interface {
    * @returns {void}
    */
   setFlowControl(flowControl: boolean): void {
-    const kissCommand = Buffer.concat([
-      Buffer.from([KISS.FEND]),
-      Buffer.from([KISS.CMD_READY]),
-      Buffer.from([0x01]),
-      Buffer.from([KISS.FEND])
-    ]);
+    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_READY, 0x01, KISS.FEND]);
 
-    if (this.serial?.isOpen) {
-      this.serial.write(kissCommand, (err) => {
-        if (err) {
-          rnsLog(`Could not enable KISS interface flow control: ${err.message}`, LogLevel.ERROR);
-        }
+    if (this.connection?.isConnected()) {
+      this.connection.write(kissCommand).catch(err => {
+        rnsLog(`Could not enable KISS interface flow control: ${err.message}`, LogLevel.ERROR);
       });
     }
   }
@@ -354,7 +576,7 @@ export class KISSInterface extends Interface {
    */
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
-    this.owner.inbound(data, this);
+    this.transport.inbound(data, this);
   }
 
   /**
@@ -371,31 +593,44 @@ export class KISSInterface extends Interface {
       if (this.flowControl) {
         this.interfaceReady = false;
         this.flowControlLocked = Date.now() / 1000;
+        
+        // Set up flow control timeout
+        if (this.flowControlTimeoutHandle) {
+          clearTimeout(this.flowControlTimeoutHandle);
+        }
+        this.flowControlTimeoutHandle = setTimeout(() => {
+          rnsLog(
+            `Interface ${this} is unlocking flow control due to time-out. This should not happen. ` +
+            `Your hardware might have missed a flow-control READY command, or maybe it does not support flow-control.`,
+            LogLevel.WARNING
+          );
+          this.processQueue();
+        }, this.flowControlTimeout * 1000);
       }
 
       let frameData = KISS.escape(data);
       const frame = Buffer.concat([
-        Buffer.from([KISS.FEND]),
-        Buffer.from([0x00]),
+        Buffer.from([KISS.FEND, 0x00]),
         frameData,
         Buffer.from([KISS.FEND])
       ]);
 
-      if (this.serial?.isOpen) {
-        this.serial.write(frame, (err) => {
-          if (err) {
-            rnsLog(`Error writing to serial port: ${err.message}`, LogLevel.ERROR);
-            this.online = false;
-          }
+      if (this.connection?.isConnected()) {
+        this.connection.write(frame).catch(err => {
+          rnsLog(`Error writing to serial port: ${err.message}`, LogLevel.ERROR);
+          this.online = false;
         });
       }
       this.txb += datalen;
 
       if (data.equals(this.beaconData)) {
+        // This was a beacon transmission, don't update firstTx
         this.firstTx = undefined;
       } else {
         if (this.firstTx === undefined) {
           this.firstTx = Date.now() / 1000;
+          // Schedule first beacon after data transmission
+          this.scheduleBeacon();
         }
       }
     } else {
@@ -417,6 +652,12 @@ export class KISSInterface extends Interface {
    * @returns {void}
    */
   processQueue(): void {
+    // Clear flow control timeout since we're processing the queue
+    if (this.flowControlTimeoutHandle) {
+      clearTimeout(this.flowControlTimeoutHandle);
+      this.flowControlTimeoutHandle = undefined;
+    }
+
     if (this.packetQueue.length > 0) {
       const data = this.packetQueue.shift()!;
       this.interfaceReady = true;
@@ -427,107 +668,68 @@ export class KISSInterface extends Interface {
   }
 
   /**
-   * Main read loop for receiving data
+   * Schedules the next beacon transmission
    * @returns {void}
    */
-  private readLoop(): void {
-    if (!this.serial) {
-      rnsLog('Cannot start read loop: serial port not available', LogLevel.ERROR);
-      return;
+  private scheduleBeacon(): void {
+    if (this.beaconTimeoutHandle) {
+      clearTimeout(this.beaconTimeoutHandle);
+      this.beaconTimeoutHandle = undefined;
     }
 
-    let inFrame = false;
-    let escape = false;
-    let command = KISS.CMD_UNKNOWN;
-    let dataBuffer = Buffer.alloc(0);
-    let lastReadMs = Date.now();
+    if (this.beaconInterval !== undefined && this.beaconData.length > 0) {
+      this.beaconTimeoutHandle = setTimeout(() => {
+        if (this.online) {
+          rnsLog(
+            `Interface ${this} is transmitting beacon data: ${this.beaconData.toString('utf-8')}`,
+            LogLevel.DEBUG
+          );
 
-    this.serial.on('data', (chunk: Buffer) => {
-      try {
-        lastReadMs = Date.now();
+          // Pad to minimum length
+          const frame = Buffer.alloc(Math.max(this.beaconData.length, 15));
+          this.beaconData.copy(frame);
+          this.processOutgoing(frame);
 
-        for (let i = 0; i < chunk.length; i++) {
-          const byte = chunk[i];
-
-          if (inFrame && byte === KISS.FEND) {
-            // End of frame
-            inFrame = false;
-            if (command === KISS.CMD_DATA) {
-              if (dataBuffer.length > 0) {
-                this.processIncoming(dataBuffer);
-                dataBuffer = Buffer.alloc(0);
-              }
-            } else if (command === KISS.CMD_READY) {
-              // Flow control - interface ready
-              this.processQueue();
-            }
-          } else if (byte === KISS.FEND) {
-            // Start of frame
-            inFrame = true;
-            command = KISS.CMD_UNKNOWN;
-            dataBuffer = Buffer.alloc(0);
-          } else if (inFrame && command === KISS.CMD_UNKNOWN) {
-            // First byte after FEND is command
-            command = byte;
-          } else if (inFrame && command === KISS.CMD_DATA) {
-            // Data byte
-            if (byte === KISS.FESC) {
-              escape = true;
-            } else {
-              let actualByte = byte;
-              if (escape) {
-                if (byte === KISS.TFEND) {
-                  actualByte = KISS.FEND;
-                } else if (byte === KISS.TFESC) {
-                  actualByte = KISS.FESC;
-                }
-                escape = false;
-              }
-              dataBuffer = Buffer.concat([dataBuffer, Buffer.from([actualByte])]);
-            }
-          }
+          // Schedule next beacon
+          this.scheduleBeacon();
         }
-
-        // Flow control timeout check
-        if (this.flowControl) {
-          const now = Date.now() / 1000;
-          if (now > this.flowControlLocked + this.flowControlTimeout) {
-            this.processQueue();
-          }
-        }
-      } catch (e) {
-        rnsLog(`Error in read loop: ${(e as Error).message}`, LogLevel.ERROR);
-        this.online = false;
-      }
-    });
+      }, this.beaconInterval * 1000);
+    }
   }
 
   /**
    * Attempts to reconnect the serial port
-   * @returns {Promise<void>}
+   * @returns {void}
    */
-  private async reconnectPort(): Promise<void> {
-    while (!this.online) {
-      await new Promise(resolve => setTimeout(resolve, 5000));
+  private reconnectPort(): void {
+    // Clear any existing reconnect timeout
+    if (this.reconnectTimeoutHandle) {
+      clearTimeout(this.reconnectTimeoutHandle);
+      this.reconnectTimeoutHandle = undefined;
+    }
+
+    // Schedule reconnection attempt
+    this.reconnectTimeoutHandle = setTimeout(() => {
+      if (this.online || this.detached) {
+        // Successfully reconnected or interface was detached
+        return;
+      }
+
+      const desc = this.carrier === 'serial' ? this.serialport : `${this.host}:${this.port}`;
       rnsLog(
-        `Attempting to reconnect serial port ${this.port} for ${this}...`,
+        `Attempting to reconnect ${this.carrier} connection ${desc} for ${this}...`,
         LogLevel.VERBOSE
       );
 
-      try {
-        this.openPort();
-        if (this.serial?.isOpen) {
-          this.configureDevice();
-        }
-      } catch (e) {
+      this.openPort().catch(e => {
         rnsLog(
-          `Error while reconnecting port, the contained exception was: ${(e as Error).message}`,
+          `Error while reconnecting port: ${(e as Error).message}`,
           LogLevel.ERROR
         );
-      }
-    }
-
-    rnsLog(`Reconnected serial port for ${this}`, LogLevel.INFO);
+        // Try again after delay
+        this.reconnectPort();
+      });
+    }, 5000);
   }
 
   /**
@@ -536,6 +738,41 @@ export class KISSInterface extends Interface {
    */
   shouldIngressLimit(): boolean {
     return false;
+  }
+
+  /**
+   * Detaches the interface and closes the serial port
+   * @returns {void}
+   */
+  detach(): void {
+    this.detached = true;
+    this.online = false;
+    this.reconnecting = false;
+    
+    // Clear all timeout handles
+    if (this.frameTimeoutHandle) {
+      clearTimeout(this.frameTimeoutHandle);
+      this.frameTimeoutHandle = undefined;
+    }
+    if (this.flowControlTimeoutHandle) {
+      clearTimeout(this.flowControlTimeoutHandle);
+      this.flowControlTimeoutHandle = undefined;
+    }
+    if (this.beaconTimeoutHandle) {
+      clearTimeout(this.beaconTimeoutHandle);
+      this.beaconTimeoutHandle = undefined;
+    }
+    if (this.reconnectTimeoutHandle) {
+      clearTimeout(this.reconnectTimeoutHandle);
+      this.reconnectTimeoutHandle = undefined;
+    }
+    
+    if (this.connection) {
+      this.connection.close().catch(e => {
+        rnsLog(`Error closing ${this.carrier} connection during detach: ${(e as Error).message}`, LogLevel.ERROR);
+      });
+      this.connection = undefined;
+    }
   }
 
   /**

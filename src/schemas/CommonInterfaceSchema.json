@@ -1,0 +1,118 @@
+{
+  "name": {
+    "type": "string",
+    "required": false,
+    "target": "name",
+    "description": "Interface name"
+  },
+  "type": {
+    "type": "string",
+    "required": true,
+    "target": "type",
+    "description": "Interface type"
+  },
+  "enabled": {
+    "type": "boolean",
+    "required": false,
+    "default": true,
+    "target": "enabled",
+    "description": "Whether the interface is enabled"
+  },
+  "mode": {
+    "type": "string",
+    "required": false,
+    "target": "mode",
+    "description": "Interface mode (FULL, POINT_TO_POINT, ACCESS_POINT, etc.)"
+  },
+  "outgoing": {
+    "type": "boolean",
+    "required": false,
+    "target": "outgoing",
+    "description": "Whether the interface handles outgoing traffic"
+  },
+  "ifac_size": {
+    "type": "integer",
+    "required": false,
+    "target": "ifacSize",
+    "description": "Size of Interface Access Control authentication data"
+  },
+  "network_name": {
+    "type": "string",
+    "required": false,
+    "target": "ifacNetname",
+    "description": "Network name for Interface Access Control (IFAC)"
+  },
+  "passphrase": {
+    "type": "string",
+    "required": false,
+    "target": "ifacNetkey",
+    "description": "Passphrase for Interface Access Control (IFAC)"
+  },
+  "pass_phrase": {
+    "type": "string",
+    "required": false,
+    "target": "ifacNetkey",
+    "description": "Passphrase for Interface Access Control (IFAC)"
+  },
+  "bitrate": {
+    "type": "integer",
+    "required": false,
+    "target": "configuredBitrate",
+    "description": "Configured interface bitrate in bits per second"
+  },
+  "announce_cap": {
+    "type": "integer",
+    "required": false,
+    "target": "announceCap",
+    "description": "Maximum number of announces to hold in the announce queue"
+  },
+  "ingress_control": {
+    "type": "boolean",
+    "required": false,
+    "default": true,
+    "target": "ingressControl",
+    "description": "Whether to enable ingress traffic control"
+  },
+  "ic_max_held_announces": {
+    "type": "integer",
+    "required": false,
+    "target": "icMaxHeldAnnounces",
+    "description": "Maximum number of held announces"
+  },
+  "ic_burst_hold": {
+    "type": "integer",
+    "required": false,
+    "target": "icBurstHold",
+    "description": "Time to hold announces during burst detection (seconds)"
+  },
+  "ic_burst_freq_new": {
+    "type": "integer",
+    "required": false,
+    "target": "icBurstFreqNew",
+    "description": "Frequency threshold for new announce bursts"
+  },
+  "ic_burst_freq": {
+    "type": "integer",
+    "required": false,
+    "target": "icBurstFreq",
+    "description": "Frequency threshold for announce bursts"
+  },
+  "ic_new_time": {
+    "type": "integer",
+    "required": false,
+    "target": "icNewTime",
+    "description": "Time window for considering an announce as \"new\" (seconds)"
+  },
+  "ic_burst_penalty": {
+    "type": "integer",
+    "required": false,
+    "target": "icBurstPenalty",
+    "description": "Penalty time applied when burst is detected (seconds)"
+  },
+  "ic_held_release_interval": {
+    "type": "integer",
+    "required": false,
+    "target": "icHeldReleaseInterval",
+    "description": "Interval at which held announces are released (seconds)"
+  }
+}

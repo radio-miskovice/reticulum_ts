@@ -1,0 +1,36 @@
+{
+  "port": {
+    "type": "string",
+    "required": true,
+    "target": "port",
+    "description": "Serial port device path (e.g., /dev/ttyUSB0, COM1)"
+  },
+  "speed": {
+    "type": "integer",
+    "required": false,
+    "default": 9600,
+    "target": "speed",
+    "description": "Baud rate"
+  },
+  "databits": {
+    "type": "integer",
+    "required": false,
+    "default": 8,
+    "target": "databits",
+    "description": "Number of data bits"
+  },
+  "parity": {
+    "type": "string",
+    "required": false,
+    "default": "N",
+    "target": "parity",
+    "description": "Parity (N=none, E=even, O=odd)"
+  },
+  "stopbits": {
+    "type": "integer",
+    "required": false,
+    "default": 1,
+    "target": "stopbits",
+    "description": "Number of stop bits"
+  }
+}

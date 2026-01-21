@@ -1,0 +1,97 @@
+{
+  "share_instance": {
+    "type": "boolean",
+    "required": false,
+    "default": true,
+    "target": "shareInstance",
+    "description": "Whether this instance should be available as a shared instance for other local processes"
+  },
+  "instance_name": {
+    "type": "string",
+    "required": false,
+    "default": "default",
+    "target": "localSocketPath",
+    "description": "Name identifier for the instance socket path (Unix-like systems only)"
+  },
+  "shared_instance_type": {
+    "type": "string",
+    "required": false,
+    "target": "sharedInstanceType",
+    "description": "Transport mechanism for shared instance communication (tcp or unix)"
+  },
+  "shared_instance_port": {
+    "type": "integer",
+    "required": false,
+    "default": 37428,
+    "target": "localInterfacePort",
+    "description": "TCP port number for shared instance data interface"
+  },
+  "instance_control_port": {
+    "type": "integer",
+    "required": false,
+    "default": 37429,
+    "target": "localControlPort",
+    "description": "TCP port number for RPC control interface"
+  },
+  "rpc_key": {
+    "type": "string",
+    "required": false,
+    "target": "rpcKey",
+    "description": "Authentication key for RPC connections (hexadecimal string)"
+  },
+  "enable_transport": {
+    "type": "boolean",
+    "required": false,
+    "default": false,
+    "target": "transportEnabled",
+    "description": "Enable Transport mode to route traffic for other peers"
+  },
+  "link_mtu_discovery": {
+    "type": "boolean",
+    "required": false,
+    "default": true,
+    "target": "linkMtuDiscovery",
+    "description": "Enable automatic MTU discovery for links"
+  },
+  "enable_remote_management": {
+    "type": "boolean",
+    "required": false,
+    "default": false,
+    "target": "remoteManagementEnabled",
+    "description": "Allow remote management of this Reticulum instance"
+  },
+  "remote_management_allowed": {
+    "type": "array",
+    "required": false,
+    "arrayItemType": "string",
+    "target": "remoteManagementAllowed",
+    "description": "Access Control List of identity hashes allowed to remotely manage this instance"
+  },
+  "respond_to_probes": {
+    "type": "boolean",
+    "required": false,
+    "default": false,
+    "target": "allowProbes",
+    "description": "Whether to respond to network probe requests"
+  },
+  "force_shared_instance_bitrate": {
+    "type": "integer",
+    "required": false,
+    "target": "forceSharedInstanceBitrate",
+    "description": "Override the bitrate reported by shared instance interface (testing/debugging)"
+  },
+  "panic_on_interface_error": {
+    "type": "boolean",
+    "required": false,
+    "default": false,
+    "target": "panicOnInterfaceError",
+    "description": "Whether to terminate the entire Reticulum instance if any interface fails"
+  },
+  "use_implicit_proof": {
+    "type": "boolean",
+    "required": false,
+    "default": true,
+    "target": "useImplicitProof",
+    "description": "Whether to use implicit proofs for packet delivery confirmation"
+  }
+}

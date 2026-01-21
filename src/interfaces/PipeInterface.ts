@@ -36,98 +36,165 @@ import { rnsLog, LogLevel } from '../RNS';
 import { ValidatedConfig } from '../ConfigSchema';
 
 /**
- * Pipe interface for communicating with external programs via stdin/stdout.
+ * Pipe interface for communicating with external programs via stdin/stdout pipes.
  * 
- * This interface spawns and communicates with external programs by piping Reticulum frames
- * through their standard input and output streams. It's useful for integrating with legacy
- * systems or executing custom network protocols implemented as separate programs.
+ * This interface spawns external processes and communicates with them by piping Reticulum
+ * frames through their standard input and output streams. All data is framed using HDLC
+ * protocol for reliable packet delimiting.
+ * 
+ * Common use cases:
+ * - Integrating with legacy radio control software
+ * - Wrapping command-line network tools
+ * - Executing custom protocol handlers as separate programs
+ * - Testing with simulated network endpoints
  * 
  * Features:
- * - Process spawning with automatic respawning on exit
- * - HDLC frame encoding for reliable packet boundaries
- * - Configurable command execution and timeout
- * - Bidirectional pipe communication
- * - Graceful error handling and process cleanup
+ * - Automatic process spawning and management
+ * - Auto-respawning on process exit/crash
+ * - HDLC frame encoding for data integrity
+ * - Bidirectional pipe communication (stdin/stdout)
+ * - Configurable respawn delay
+ * - Graceful error handling and cleanup
+ * 
+ * Process lifecycle:
+ * 1. Spawn subprocess with command
+ * 2. Set up stdin/stdout pipe handlers
+ * 3. Frame outgoing data with HDLC, write to stdin
+ * 4. Read from stdout, parse HDLC frames, forward to Transport
+ * 5. On exit: wait respawn_delay, then respawn automatically
  * 
  * Configuration requires:
  * - command: Full command line to execute (including arguments)
  * 
  * Optional configuration:
- * - timeout: Milliseconds to wait before respawning (default: 100)
- * - mtu: Maximum transmission unit (default: 32KB)
- * - respawn_delay: Milliseconds to wait before respawning on error (default: 5000)
+ * - respawn_delay: Seconds to wait before respawning on error (default: 5)
+ * 
+ * @example
+ * // Execute a radio control program
+ * const iface = new PipeInterface({
+ *   name: 'radio_pipe',
+ *   command: '/usr/local/bin/radio_control --mode packet'
+ * });
  */
 export class PipeInterface extends Interface {
+  /** Maximum chunk size for data transmission (32KB) */
   static readonly MAX_CHUNK = 0x8000;
-  static readonly BITRATE_GUESS = 1 * 1000 * 1000; // 1 Mbps
+  
+  /** Estimated bitrate for pipe communication (1 Mbps) */
+  static readonly BITRATE_GUESS = 1 * 1000 * 1000;
+  
+  /** Default interface datagram size in bytes */
   static readonly DEFAULT_IFAC_SIZE = 8;
 
+  /** Full command line to execute (executable + arguments) */
   command: string;
+  
+  /** Buffer for accumulating incomplete HDLC frames during reception (currently unused - parsing is stateful) */
   framebuffer: Buffer = Buffer.alloc(0);
+  
+  /** Timeout in milliseconds for pipe operations (currently unused) */
   timeout: number = 100;
+  
+  /** Flag indicating if the subprocess pipe is currently open and operational */
   pipeIsOpen: boolean = false;
+  
+  /** Delay in milliseconds to wait before attempting to respawn crashed subprocess */
   respawnDelay: number = 5000;
+  
+  /** Node.js ChildProcess object for the spawned subprocess */
   process?: child_process.ChildProcess;
+  
+  /** Flag to control automatic reconnection (false when interface is being detached) */
   shouldReconnect: boolean = true;
 
   /**
-   * Creates a PipeInterface instance
+   * Creates a PipeInterface instance.
+   * 
+   * Initializes the interface with configuration and validates required parameters.
+   * The subprocess is not spawned until finalInit() is called by Transport.
+   * 
    * @param {ValidatedConfig} config - Validated configuration object
+   * @param {string} config.name - Unique identifier for this interface
+   * @param {string} config.command - Full command line to execute (required)
+   * @param {number} [config.respawn_delay=5] - Seconds to wait before respawning on error
+   * @throws {Error} If no command is specified
    */
   constructor(config: ValidatedConfig) {
     super();
 
+    // Set hardware MTU slightly larger than typical Reticulum packet
     this.hwMtu = 1064;
+    
+    // Estimate bitrate for pipe communication
     this.bitrate = PipeInterface.BITRATE_GUESS;
 
     this.name = config.name;
     this.command = config.command;
     
+    // Convert respawn delay from seconds to milliseconds
     if (config.respawn_delay !== undefined) {
-      this.respawnDelay = config.respawn_delay * 1000; // Convert to milliseconds
+      this.respawnDelay = config.respawn_delay * 1000;
     }
 
+    // Command is required - subprocess cannot be spawned without it
     if (!this.command) {
       throw new Error('No command specified for PipeInterface');
     }
   }
 
   /**
-   * Opens the pipe to the external program
+   * Spawns the external subprocess and sets up pipe event handlers.
+   * 
+   * Creates a child process with stdin/stdout/stderr pipes and registers
+   * event handlers for error, exit, and close events. On close, automatically
+   * triggers reconnection unless shouldReconnect is false.
+   * 
+   * Note: Command splitting is simplistic (space-delimited). For complex commands
+   * with quoted arguments, consider using shell wrapper or improving parser.
+   * 
    * @returns {void}
+   * @throws {Error} If subprocess spawning fails
+   * @private
    */
   private openPipe(): void {
     rnsLog(`Connecting subprocess pipe for ${this}...`, LogLevel.VERBOSE);
 
     try {
-      // Split command string into executable and args (simple space split)
+      // Parse command into executable and arguments
+      // For commands with complex quoting, consider using shell: true option
+      // or a proper shell argument parser like 'shell-quote' package
       const parts = this.command.split(' ');
       const executable = parts[0];
       const args = parts.slice(1);
 
+      // Spawn subprocess with piped stdio streams
       this.process = child_process.spawn(executable, args, {
-        stdio: ['pipe', 'pipe', 'pipe']
+        stdio: ['pipe', 'pipe', 'pipe'], // stdin, stdout, stderr
+        shell: false // Set to true if command contains shell syntax (pipes, redirects, etc.)
       });
 
       this.pipeIsOpen = true;
 
-      // Set up error handler
+      // Handle spawn errors (e.g., executable not found)
       this.process.on('error', (err) => {
         rnsLog(`Pipe process error: ${err.message}`, LogLevel.ERROR);
         this.online = false;
         this.pipeIsOpen = false;
       });
 
-      // Set up exit handler
+      // Handle subprocess exit (emitted immediately when process terminates)
       this.process.on('exit', (code, signal) => {
         rnsLog(`Subprocess exited on ${this} with code ${code} signal ${signal}`, LogLevel.VERBOSE);
       });
 
-      // Set up close handler - emitted after exit when all stdio streams are closed
+      // Handle subprocess close (emitted after all stdio streams are closed)
+      // This is the definitive end of subprocess - trigger reconnection here
       this.process.on('close', (code, signal) => {
         rnsLog(`Subprocess closed on ${this} with code ${code} signal ${signal}`, LogLevel.VERBOSE);
         this.online = false;
         this.pipeIsOpen = false;
+        
+        // Automatically respawn unless interface is being detached
         if (this.shouldReconnect) {
           this.reconnectPipe();
         }
@@ -140,11 +207,16 @@ export class PipeInterface extends Interface {
   }
 
   /**
-   * Configures the pipe and starts the read loop
+   * Configures the pipe and starts the read loop after brief initialization delay.
+   * 
+   * Waits 10ms to allow subprocess to initialize its stdio streams, then starts
+   * the HDLC frame parser on stdout and marks interface online.
+   * 
    * @returns {void}
+   * @private
    */
   private configurePipe(): void {
-    // Give the process a moment to initialize
+    // Give the process a brief moment to initialize its stdio streams
     setTimeout(() => {
       this.readLoop();
       this.online = true;
@@ -153,23 +225,33 @@ export class PipeInterface extends Interface {
   }
 
   /**
-   * Processes incoming data
-   * @param {Buffer} data - The received data
+   * Processes incoming data packet from subprocess.
+   * 
+   * Updates receive byte counter and forwards the packet to Transport layer
+   * for routing. Data has already been HDLC-decoded by readLoop.
+   * 
+   * @param {Buffer} data - The received packet data (already HDLC-decoded)
    * @returns {void}
    */
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
-    this.owner.inbound(data, this);
+    this.transport.inbound(data, this);
   }
 
   /**
-   * Processes outgoing data
-   * @param {Buffer} data - The data to transmit
+   * Processes outgoing data packet for transmission to subprocess.
+   * 
+   * Frames the data using HDLC protocol (FLAG + escaped_data + FLAG) and
+   * writes to subprocess stdin. Updates transmit byte counter.
+   * 
+   * @param {Buffer} data - The packet data to transmit
    * @returns {void}
    */
   processOutgoing(data: Buffer): void {
+    // Don't send if interface offline or stdin not available
     if (!this.online || !this.process?.stdin) return;
 
+    // Frame data using HDLC: FLAG + escaped_data + FLAG
     const frameData = Buffer.concat([
       Buffer.from([HDLC.FLAG]),
       HDLC.escape(data),
@@ -177,7 +259,16 @@ export class PipeInterface extends Interface {
     ]);
 
     try {
-      this.process.stdin.write(frameData);
+      // Write framed data to subprocess stdin
+      // Node.js write() returns boolean: true if data flushed immediately, false if buffered
+      // When false, 'drain' event will fire when buffer is ready for more data
+      const written = this.process.stdin.write(frameData);
+      
+      if (!written) {
+        // Data was buffered - back pressure is being applied
+        rnsLog(`Pipe interface write buffered for ${this}`, LogLevel.DEBUG);
+      }
+      
       this.txb += frameData.length;
     } catch (e) {
       rnsLog(`Error writing to pipe: ${(e as Error).message}`, LogLevel.ERROR);
@@ -186,8 +277,25 @@ export class PipeInterface extends Interface {
   }
 
   /**
-   * Main read loop for processing stdout data
+   * Main read loop for parsing HDLC frames from subprocess stdout.
+   * 
+   * Sets up event-driven data handler that processes stdout chunks byte-by-byte,
+   * extracting HDLC frames using state machine:
+   * 
+   * HDLC Frame Format: FLAG (0x7E) + escaped_data + FLAG (0x7E)
+   * 
+   * State machine:
+   * 1. Wait for FLAG byte (frame start)
+   * 2. Accumulate data bytes, handling escape sequences
+   * 3. On next FLAG (frame end), process complete frame
+   * 4. MTU enforcement: discard frames exceeding hwMtu
+   * 
+   * Escape sequences:
+   * - ESC + (FLAG ^ ESC_MASK) → FLAG
+   * - ESC + (ESC ^ ESC_MASK) → ESC
+   * 
    * @returns {void}
+   * @private
    */
   private readLoop(): void {
     if (!this.process?.stdout) {
@@ -195,33 +303,39 @@ export class PipeInterface extends Interface {
       return;
     }
 
-    let inFrame = false;
-    let escape = false;
-    let dataBuffer = Buffer.alloc(0);
+    // State machine variables (persisted across chunks via closure)
+    let inFrame = false;       // True when inside a frame (between FLAGs)
+    let escape = false;        // True when next byte should be unescaped
+    let dataBuffer = Buffer.alloc(0);  // Accumulated frame data
 
+    // Process data chunks from subprocess stdout
     this.process.stdout.on('data', (chunk: Buffer) => {
       try {
+        // Parse chunk byte-by-byte using HDLC state machine
         for (let i = 0; i < chunk.length; i++) {
           const byte = chunk[i];
 
           if (inFrame && byte === HDLC.FLAG) {
-            // End of frame
+            // End of frame (second FLAG encountered)
             inFrame = false;
             if (dataBuffer.length > 0) {
               this.processIncoming(dataBuffer);
               dataBuffer = Buffer.alloc(0);
             }
           } else if (byte === HDLC.FLAG) {
-            // Start of frame
+            // Start of frame (first FLAG encountered)
             inFrame = true;
             dataBuffer = Buffer.alloc(0);
             escape = false;
           } else if (inFrame && dataBuffer.length < this.hwMtu) {
+            // Process data byte within frame (with MTU enforcement)
             if (byte === HDLC.ESC) {
+              // Escape sequence start - next byte will be unescaped
               escape = true;
             } else {
               let actualByte = byte;
               if (escape) {
+                // Unescape byte using XOR with ESC_MASK
                 if (byte === (HDLC.FLAG ^ HDLC.ESC_MASK)) {
                   actualByte = HDLC.FLAG;
                 }
@@ -233,6 +347,7 @@ export class PipeInterface extends Interface {
               dataBuffer = Buffer.concat([dataBuffer, Buffer.from([actualByte])]);
             }
           }
+          // Note: Bytes beyond hwMtu are silently discarded
         }
       } catch (e) {
         rnsLog(`Error in read loop: ${(e as Error).message}`, LogLevel.ERROR);
@@ -240,12 +355,14 @@ export class PipeInterface extends Interface {
       }
     });
 
+    // Handle stdout end (EOF) - subprocess has closed stdout
     this.process.stdout.on('end', () => {
       rnsLog(`Subprocess stdout ended on ${this}`, LogLevel.VERBOSE);
       this.online = false;
       this.pipeIsOpen = false;
     });
 
+    // Handle stdout errors
     this.process.stdout.on('error', (err) => {
       rnsLog(`Pipe stdout error: ${err.message}`, LogLevel.ERROR);
       this.online = false;
@@ -254,28 +371,47 @@ export class PipeInterface extends Interface {
   }
 
   /**
-   * Attempts to reconnect the pipe
-   * @returns {Promise<void>}
+   * Attempts to reconnect the pipe by respawning subprocess after delay.
+   * 
+   * Continuously retries spawning until successful:
+   * 1. Wait respawnDelay milliseconds
+   * 2. Attempt to spawn subprocess via openPipe()
+   * 3. If successful, configure pipe and start read loop
+   * 4. If failed, log error and retry
+   * 
+   * @returns {Promise<void>} Resolves when subprocess successfully respawned
+   * @private
    */
   private async reconnectPipe(): Promise<void> {
+    // Keep trying until subprocess is back online
     while (!this.online) {
       try {
+        // Wait before respawn attempt to avoid rapid spawn/crash loops
         await new Promise(resolve => setTimeout(resolve, this.respawnDelay));
+        
         rnsLog(`Attempting to respawn subprocess for ${this}...`, LogLevel.VERBOSE);
         this.openPipe();
+        
+        // Configure and start reading if spawn succeeded
         if (this.pipeIsOpen) {
           this.configurePipe();
         }
       } catch (e) {
         rnsLog(`Error while spawning subprocess: ${(e as Error).message}`, LogLevel.ERROR);
+        // Loop will retry after next delay
       }
     }
     rnsLog(`Reconnected pipe for ${this}`, LogLevel.INFO);
   }
 
   /**
-   * Initialize the pipe after interface registration
+   * Initializes the pipe interface after Transport registration.
+   * 
+   * Called by Transport after interface is registered. Spawns the subprocess
+   * and starts the pipe communication.
+   * 
    * @returns {void}
+   * @throws {Error} If subprocess spawning or pipe connection fails
    */
   finalInit(): void {
     try {
@@ -293,17 +429,27 @@ export class PipeInterface extends Interface {
   }
 
   /**
-   * Detach the interface and clean up subprocess
+   * Detaches the interface and terminates the subprocess.
+   * 
+   * Cleanup process:
+   * 1. Disable automatic reconnection
+   * 2. Mark interface offline
+   * 3. Terminate subprocess with SIGTERM
+   * 
+   * Errors during subprocess termination are logged but ignored.
+   * 
    * @returns {void}
    */
   detach(): void {
+    // Prevent automatic respawning after kill
     this.shouldReconnect = false;
     this.online = false;
     this.pipeIsOpen = false;
 
+    // Terminate subprocess
     if (this.process) {
       try {
-        this.process.kill();
+        this.process.kill(); // Sends SIGTERM
       } catch (e) {
         rnsLog(`Error killing subprocess: ${(e as Error).message}`, LogLevel.ERROR);
       }
@@ -311,8 +457,11 @@ export class PipeInterface extends Interface {
   }
 
   /**
-   * String representation
-   * @returns {string}
+   * Returns a string representation of the interface for logging.
+   * 
+   * Format: "PipeInterface[name]"
+   * 
+   * @returns {string} Human-readable interface identifier
    */
   toString(): string {
     return `PipeInterface[${this.name}]`;

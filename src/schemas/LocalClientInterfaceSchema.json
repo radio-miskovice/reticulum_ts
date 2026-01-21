@@ -1,0 +1,14 @@
+{
+  "target_port": {
+    "type": "integer",
+    "required": false,
+    "target": "targetPort",
+    "description": "TCP port to connect to (for local connections)"
+  },
+  "socket_path": {
+    "type": "string",
+    "required": false,
+    "target": "socketPath",
+    "description": "Unix socket path (if AF_UNIX is supported)"
+  }
+}

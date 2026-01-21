@@ -50,15 +50,23 @@
 
 import { TCPServerInterface, TCPClientInterface } from './TCPInterface';
 import { rnsLog, LogLevel } from '../RNS';
+import { ValidatedConfig } from '../ConfigSchema';
 
 /**
  * BackboneInterface is an alias for TCPServerInterface in the TypeScript implementation.
  * Node.js already provides efficient async I/O, so explicit epoll handling is unnecessary.
  */
 export class BackboneInterface extends TCPServerInterface {
-  constructor(configuration: any) {
+  constructor(configuration: ValidatedConfig) {
     super(configuration);
     rnsLog('BackboneInterface initialized (using Node.js libuv for efficient I/O)', LogLevel.DEBUG);
+  }
+
+  /**
+   * String representation
+   */
+  toString(): string {
+    return `BackboneInterface[${this.name}]`;
   }
 }
 
@@ -67,8 +75,15 @@ export class BackboneInterface extends TCPServerInterface {
  * Node.js already provides efficient async I/O, so explicit epoll handling is unnecessary.
  */
 export class BackboneClientInterface extends TCPClientInterface {
-  constructor(configuration: any, connectedSocket?: any) {
+  constructor(configuration: ValidatedConfig, connectedSocket?: any) {
     super(configuration, connectedSocket);
+  }
+
+  /**
+   * String representation
+   */
+  toString(): string {
+    return `BackboneClientInterface[${this.name}:${this.targetHost}:${this.targetPort}]`;
   }
 }
 

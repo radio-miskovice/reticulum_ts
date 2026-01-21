@@ -155,6 +155,15 @@ export function isAndroid(): boolean {
   return process.platform === 'android';
 }
 
+/**
+ * Async sleep utility function.
+ * @param {number} seconds Number of seconds to sleep
+ * @returns {Promise<void>} Promise that resolves after the specified time
+ */
+export function sleep(seconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+}
+
 export function timestampStr(timeS: number): string {
   const date = new Date(timeS * 1000);
   return date.toLocaleString();

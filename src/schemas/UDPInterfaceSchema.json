@@ -1,0 +1,32 @@
+{
+  "address": {
+    "type": "string",
+    "required": false,
+    "target": "address",
+    "description": "IP address to bind to (overrides interface parameter)"
+  },
+  "interface": {
+    "type": "string",
+    "required": false,
+    "target": "interface",
+    "description": "Network interface name to use (e.g., 'eth0', 'wlan0')"
+  },
+  "port": {
+    "type": "integer",
+    "required": true,
+    "target": "port",
+    "description": "UDP port to listen on"
+  },
+  "forward_ip": {
+    "type": "string",
+    "required": true,
+    "target": "forward_ip",
+    "description": "Broadcast or multicast IP address to send to"
+  },
+  "forward_port": {
+    "type": "integer",
+    "required": false,
+    "target": "forward_port",
+    "description": "UDP port to forward to (defaults to listen port)"
+  }
+}

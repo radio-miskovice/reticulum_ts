@@ -316,7 +316,7 @@ export class AX25KISSInterface extends Interface {
   private processIncoming(data: Buffer): void {
     if (data.length > AX25.HEADER_SIZE) {
       this.rxb += data.length;
-      this.owner.inbound(data.subarray(AX25.HEADER_SIZE), this);
+      this.transport.inbound(data.subarray(AX25.HEADER_SIZE), this);
     }
   }
 

@@ -1,0 +1,9 @@
+{
+  "port": {
+    "type": "string",
+    "required": false,
+    "default": "/dev/ttyUSB0",
+    "target": "port",
+    "description": "Serial port device path"
+  }
+}

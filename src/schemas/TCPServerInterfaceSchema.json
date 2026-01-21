@@ -1,0 +1,16 @@
+{
+  "address": {
+    "type": "string",
+    "required": false,
+    "default": "0.0.0.0",
+    "target": "address",
+    "description": "Bind address"
+  },
+  "port": {
+    "type": "integer",
+    "required": false,
+    "default": 5000,
+    "target": "port",
+    "description": "Bind port"
+  }
+}

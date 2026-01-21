@@ -37,8 +37,21 @@ import { MTU, ANNOUNCE_CAP, QUEUED_ANNOUNCE_LIFE } from '../Constants';
 import { Identity } from '../Identity';
 
 /**
- * HDLC (High-Level Data Link Control) frame encoding/decoding utilities.
- * Used for framing data on interfaces that require byte-stuffing protocol.
+ * HDLC (High-Level Data Link Control) frame encoding/decoding utilities
+ * 
+ * Provides byte-stuffing protocol for framing data on serial and character-oriented
+ * interfaces. HDLC uses special flag and escape sequences to delimit and protect
+ * frame boundaries from data that might contain the same byte values.
+ * 
+ * Protocol specification:
+ * - Frame delimiter (FLAG): 0x7E
+ * - Escape character (ESC): 0x7D
+ * - Escape mask: 0x20 (XOR with escaped byte)
+ * 
+ * When FLAG or ESC appears in data, it is replaced with ESC followed by
+ * the original byte XORed with ESC_MASK.
+ * 
+ * @class
  */
 export class HDLC {
   static readonly FLAG = 0x7E;
@@ -95,30 +108,90 @@ export class HDLC {
   }
 }
 
+/**
+ * Represents a queued announce packet waiting to be transmitted
+ * @internal
+ */
 interface AnnounceQueueEntry {
+  /** Destination hash for the announce */
   destination: Buffer;
-  time: number; // timestamp in seconds
+  /** Timestamp when queued (seconds since epoch) */
+  time: number;
+  /** Number of hops the announce has traversed */
   hops: number;
-  emitted: number; // timestamp in seconds
+  /** Timestamp when emitted (seconds since epoch) */
+  emitted: number;
+  /** Raw packet data */
   raw: Buffer;
 }
 
+/**
+ * Represents an announce packet received from the network
+ * Used for ingress control and announce processing
+ * @internal
+ */
 interface AnnouncePacket {
+  /** Hash of the destination announcing */
   destinationHash: Buffer;
+  /** Number of hops the announce has traversed */
   hops: number;
+  /** Raw packet data */
   raw: Buffer;
+  /** Interface that received this announce */
   receivingInterface: Interface;
 }
 
+/**
+ * Interface operation modes
+ * Defines how an interface behaves in the network topology
+ */
 export enum IFMode {
+  /** Full mesh interface - can route and relay packets */
   FULL = 0x01,
+  /** Point-to-point connection between two nodes */
   POINT_TO_POINT = 0x02,
+  /** Access point - provides network access to clients */
   ACCESS_POINT = 0x03,
+  /** Roaming interface - mobile client that switches between access points */
   ROAMING = 0x04,
+  /** Boundary interface - marks network boundaries */
   BOUNDARY = 0x05,
+  /** Gateway interface - connects different networks */
   GATEWAY = 0x06
 }
 
+/**
+ * Base class for all Reticulum network interfaces
+ * 
+ * An Interface represents a communication channel for sending and receiving packets.
+ * All concrete interface implementations (TCP, UDP, Serial, etc.) inherit from this class
+ * and implement the required abstract methods.
+ * 
+ * Features:
+ * - Ingress control to prevent network flooding
+ * - Announce rate limiting and queuing
+ * - Automatic MTU optimization based on bitrate
+ * - Interface authentication (IFAC)
+ * - Multi-interface deduplication support
+ * 
+ * @class
+ */
+/**
+ * Base class for all Reticulum network interfaces
+ * 
+ * An Interface represents a communication channel for sending and receiving packets.
+ * All concrete interface implementations (TCP, UDP, Serial, etc.) inherit from this class
+ * and implement the required abstract methods.
+ * 
+ * Features:
+ * - Ingress control to prevent network flooding
+ * - Announce rate limiting and queuing
+ * - Automatic MTU optimization based on bitrate
+ * - Interface authentication (IFAC)
+ * - Multi-interface deduplication support
+ * 
+ * @class
+ */
 export class Interface {
   IN: boolean = false;
   OUT: boolean = false;
@@ -158,7 +231,7 @@ export class Interface {
   created: number;
   detached: boolean = false;
   online: boolean = false;
-  owner: Transport;
+  transport: Transport;
   bitrate: number = 62500;
   hwMtu: number = MTU ; // use default MTU in base class to prevent `undefined` issues
                         // the actual value will be set in subclasses
@@ -205,9 +278,13 @@ export class Interface {
   // Interface-specific properties (used by some interface types)
   peers?: Map<string, any>; // TODO: determine specific value types!
 
+  /**
+   * Creates a new Interface instance
+   * Automatically registers with the Transport layer
+   */
   constructor() {
     this.created = Date.now() / 1000;
-    this.owner = Transport.getInstance();
+    this.transport = Transport.getInstance();
   }
 
   /**
@@ -339,7 +416,7 @@ export class Interface {
             this.heldAnnounces.delete(selectedAnnouncePacket.destinationHash);
             
             setImmediate(() => {
-              this.owner.inbound(selectedAnnouncePacket!.raw, selectedAnnouncePacket!.receivingInterface);
+              this.transport.inbound(selectedAnnouncePacket!.raw, selectedAnnouncePacket!.receivingInterface);
             });
           }
         }
@@ -522,7 +599,19 @@ export class Interface {
 
 
 /**
- * KISS protocol constants and utilities
+ * KISS (Keep It Simple, Stupid) protocol implementation
+ * 
+ * KISS is a protocol for communicating with TNCs (Terminal Node Controllers)
+ * and other packet radio equipment. It provides a simple framing mechanism
+ * for encapsulating data with special byte-stuffing for frame delimiters.
+ * 
+ * Protocol specification:
+ * - Frame delimiter: 0xC0 (FEND)
+ * - Escape character: 0xDB (FESC)
+ * - Escaped FEND: 0xDC (TFEND)
+ * - Escaped FESC: 0xDD (TFESC)
+ * 
+ * @class
  */
 export class KISS {
   static readonly FEND = 0xC0;

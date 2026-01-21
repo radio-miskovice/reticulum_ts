@@ -1,0 +1,9 @@
+{
+  "loglevel": {
+    "type": "integer",
+    "required": false,
+    "default": 4,
+    "target": "loglevel",
+    "description": "Log level (0=Critical, 1=Error, 2=Warning, 3=Notice, 4=Info, 5=Verbose, 6=Debug, 7=Extreme)"
+  }
+}

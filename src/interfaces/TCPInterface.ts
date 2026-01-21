@@ -215,7 +215,7 @@ export class TCPClientInterface extends Interface {
       // Python has peculiaritys with class and instance methods:
       // you may call static (class) methods on instances as well
       // TODO: need to figure out what was the intention here
-      this.owner.inbound(data, this);
+      this.transport.inbound(data, this);
     }
   }
 

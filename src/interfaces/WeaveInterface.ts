@@ -33,6 +33,39 @@
 
 import { Interface } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
+import { Identity } from '../Identity';
+import { SerialPort } from 'serialport';
+import { ValidatedConfig } from '../ConfigSchema';
+
+interface PeerInfo {
+  endpointId: Buffer;
+  lastHeard: number;
+  via: Buffer | null;
+}
+
+// Placeholder interfaces for classes to be implemented
+interface WeaveDevice {
+  cpu_load: number;
+  memory_used_pct: number;
+  switch_id: Buffer | null;
+  endpoint_id: Buffer | null;
+}
+
+interface WDCLConnection {
+  wdcl_connected: boolean;
+  switch_id: Buffer;
+  process_outgoing(data: Buffer): void;
+}
+
+enum FrameType {
+  DISCOVER = 0x00,
+  CONNECT = 0x01,
+  CMD = 0x02,
+  LOG = 0x03,
+  DISP = 0x04,
+  ENDPOINT_PKT = 0x05,
+  ENCAP_PROTO = 0x06,
+}
 
 /**
  * WDCL (Weave Device Communication Link) frame types and constants.
@@ -41,15 +74,6 @@ import { rnsLog, LogLevel } from '../RNS';
 export class WDCL {
   static readonly FEND = 0xC0;
   static readonly ESC = 0x7D;
-
-  // Frame types
-  static readonly WDCL_T_DISCOVER = 0x00;
-  static readonly WDCL_T_CONNECT = 0x01;
-  static readonly WDCL_T_CMD = 0x02;
-  static readonly WDCL_T_LOG = 0x03;
-  static readonly WDCL_T_DISP = 0x04;
-  static readonly WDCL_T_ENDPOINT_PKT = 0x05;
-  static readonly WDCL_T_ENCAP_PROTO = 0x06;
 
   static readonly WDCL_BROADCAST = Buffer.from([0xFF, 0xFF, 0xFF, 0xFF]);
   static readonly WDCL_HANDSHAKE_TIMEOUT = 2;
@@ -128,28 +152,77 @@ export class WeaveInterface extends Interface {
   static readonly HW_MTU = 1064;
   static readonly BITRATE_GUESS = 1_000_000; // 1 Mbps
   static readonly DEFAULT_IFAC_SIZE = 8;
+  static readonly PEERING_TIMEOUT = 20.0;
+  static readonly MULTI_IF_DEQUE_LEN = 48;
+  static readonly MULTI_IF_DEQUE_TTL = 0.75;
 
   port: string;
   baudrate: number = 115200;
-  serial: any = undefined;
+  serial: SerialPort | undefined = undefined;
   framebuffer: Buffer = Buffer.alloc(0);
   timeout: number = 100;
 
+  device?: WeaveDevice;
+  connection?: WDCLConnection;
+  switchIdentity?: Identity;
+  peers: Map<string, PeerInfo> = new Map();
+  timedOutInterfaces: Map<string, boolean> = new Map();
+  writeLock: Promise<void> = Promise.resolve();
+  mifDeque: Buffer[] = [];
+  mifDequeTimes: Array<[Buffer, number]> = [];
+  
+  announceRateTarget?: number;
+  peerJobInterval: number = WeaveInterface.PEERING_TIMEOUT * 1.1;
+  peeringTimeout: number = WeaveInterface.PEERING_TIMEOUT;
+  finalInitDone: boolean = false;
+
+  /**
+   * Gets the CPU load from the connected device
+   */
+  get cpuLoad(): number | null {
+    return this.device?.cpu_load ?? null;
+  }
+
+  /**
+   * Gets the memory load from the connected device
+   */
+  get memLoad(): number | null {
+    return this.device?.memory_used_pct ?? null;
+  }
+
+  /**
+   * Gets the switch ID from the connected device
+   */
+  get switchId(): Buffer | null {
+    return this.device?.switch_id ?? null;
+  }
+
+  /**
+   * Gets the endpoint ID from the connected device
+   */
+  get endpointId(): Buffer | null {
+    return this.device?.endpoint_id ?? null;
+  }
+
   /**
    * Creates a WeaveInterface instance
-   * @param owner The owning Reticulum instance
-   * @param configuration Configuration object
+   * @param configuration Validated configuration object
    */
-  constructor(configuration: any) {
+  constructor(configuration: ValidatedConfig) {
     super();
 
     this.hwMtu = WeaveInterface.HW_MTU;
     this.bitrate = WeaveInterface.BITRATE_GUESS;
+    this.IN = true;
+    this.OUT = false;
 
-    // TODO: Create schema for WeaveInterface and use validateConfig
-    this.name = configuration.name || 'Weave';
-    this.port = configuration.port || '/dev/ttyUSB0';
-    this.baudrate = parseInt(configuration.speed) || 115200;
+    this.name = configuration.name;
+    this.port = (configuration.port as string) || '/dev/ttyUSB0';
+    this.baudrate = parseInt(configuration.speed as string) || 115200;
+
+    if (configuration.configured_bitrate) {
+      this.bitrate = configuration.configured_bitrate as number;
+    }
 
     rnsLog(
       `Initializing Weave interface on ${this.port} at ${this.baudrate} baud`,
@@ -157,6 +230,83 @@ export class WeaveInterface extends Interface {
     );
 
     this.openPort();
+  }
+
+  /**
+   * Final initialization after device setup
+   */
+  finalInit(): void {
+    // TODO: Initialize WeaveDevice and WDCL connection
+    // this.device = new WeaveDevice(true, this);
+    // this.connection = new WDCL(this, this.device, this.port, true);
+    
+    // Start peer jobs
+    this.startPeerJobs();
+    this.finalInitDone = true;
+  }
+
+  /**
+   * Starts the peer management job
+   */
+  private startPeerJobs(): void {
+    setInterval(() => this.peerJobs(), this.peerJobInterval * 1000);
+  }
+
+  /**
+   * Periodic peer management tasks
+   */
+  private peerJobs(): void {
+    const now = Date.now() / 1000;
+    
+    // Check for timed out peers
+    for (const [peerId, peer] of this.peers.entries()) {
+      if (now - peer.lastHeard > this.peeringTimeout) {
+        rnsLog(`Peer ${peerId} timed out`, LogLevel.DEBUG);
+        this.peers.delete(peerId);
+        this.timedOutInterfaces.set(peerId, true);
+      }
+    }
+
+    // Clean old entries from mif_deque
+    this.mifDequeTimes = this.mifDequeTimes.filter(([_, time]) => 
+      now - time < WeaveInterface.MULTI_IF_DEQUE_TTL
+    );
+  }
+
+  /**
+   * Adds a peer to the interface
+   * @param endpointId The endpoint ID of the peer
+   */
+  addPeer(endpointId: Buffer): void {
+    const peerId = endpointId.toString('hex');
+    
+    if (!this.peers.has(peerId)) {
+      rnsLog(`Adding peer ${peerId} to ${this}`, LogLevel.DEBUG);
+      this.peers.set(peerId, {
+        endpointId,
+        lastHeard: Date.now() / 1000,
+        via: null
+      });
+    } else {
+      this.peers.get(peerId)!.lastHeard = Date.now() / 1000;
+    }
+  }
+
+  /**
+   * Updates peer routing information
+   * @param endpointId The endpoint ID
+   * @param viaSwitchId The switch ID this endpoint is reachable via
+   */
+  endpointVia(endpointId: Buffer, viaSwitchId: Buffer): void {
+    const peerId = endpointId.toString('hex');
+    
+    if (this.peers.has(peerId)) {
+      this.peers.get(peerId)!.via = viaSwitchId;
+      rnsLog(
+        `Peer ${peerId} is reachable via ${viaSwitchId.toString('hex')}`,
+        LogLevel.DEBUG
+      );
+    }
   }
 
   /**
@@ -195,9 +345,32 @@ export class WeaveInterface extends Interface {
    * Processes incoming data
    * @param data The received data
    */
-  processIncoming(data: Buffer): void {
+  processIncoming(data: Buffer, source?: Buffer): void {
     this.rxb += data.length;
-    this.owner.inbound(data, this);
+    
+    // Check for duplicate in multi-interface deque
+    const now = Date.now() / 1000;
+    let isDuplicate = false;
+    
+    for (const [dequedData, _] of this.mifDequeTimes) {
+      if (dequedData.equals(data)) {
+        isDuplicate = true;
+        break;
+      }
+    }
+    
+    if (!isDuplicate) {
+      this.mifDeque.push(data);
+      this.mifDequeTimes.push([data, now]);
+      
+      // Limit deque size
+      if (this.mifDeque.length > WeaveInterface.MULTI_IF_DEQUE_LEN) {
+        this.mifDeque.shift();
+        this.mifDequeTimes.shift();
+      }
+      
+      this.transport.inbound(data, this);
+    }
   }
 
   /**
@@ -209,7 +382,7 @@ export class WeaveInterface extends Interface {
 
     try {
       // Frame data with WDCL protocol
-      const frameType = WDCL.WDCL_T_ENDPOINT_PKT;
+      const frameType = FrameType.ENDPOINT_PKT;
       let frame = Buffer.concat([
         Buffer.from([frameType]),
         WDCL.escape(data)

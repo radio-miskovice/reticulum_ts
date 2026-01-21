@@ -1,0 +1,84 @@
+{
+  "port": {
+    "type": "string",
+    "required": true,
+    "target": "port",
+    "description": "Serial port device path (e.g., /dev/ttyUSB0, COM3)"
+  },
+  "speed": {
+    "type": "integer",
+    "required": false,
+    "default": 9600,
+    "target": "speed",
+    "description": "Serial port baud rate in bits per second"
+  },
+  "databits": {
+    "type": "integer",
+    "required": false,
+    "default": 8,
+    "target": "databits",
+    "description": "Number of data bits (5, 6, 7, or 8)"
+  },
+  "parity": {
+    "type": "string",
+    "required": false,
+    "default": "N",
+    "target": "parity",
+    "description": "Parity checking (N=none, E=even, O=odd)"
+  },
+  "stopbits": {
+    "type": "integer",
+    "required": false,
+    "default": 1,
+    "target": "stopbits",
+    "description": "Number of stop bits (1 or 2)"
+  },
+  "preamble": {
+    "type": "integer",
+    "required": false,
+    "default": 350,
+    "target": "preamble",
+    "description": "Transmit preamble (key-up) time in milliseconds"
+  },
+  "txtail": {
+    "type": "integer",
+    "required": false,
+    "default": 20,
+    "target": "txtail",
+    "description": "Transmit tail time in milliseconds"
+  },
+  "persistence": {
+    "type": "integer",
+    "required": false,
+    "default": 64,
+    "target": "persistence",
+    "description": "Carrier sense persistence parameter (0-255)"
+  },
+  "slottime": {
+    "type": "integer",
+    "required": false,
+    "default": 20,
+    "target": "slottime",
+    "description": "Slot time (inter-frame delay) in milliseconds"
+  },
+  "flow_control": {
+    "type": "boolean",
+    "required": false,
+    "default": false,
+    "target": "flowControl",
+    "description": "Enable flow control for TNC communication"
+  },
+  "id_interval": {
+    "type": "integer",
+    "required": false,
+    "target": "idInterval",
+    "description": "Beacon interval in seconds for station identification"
+  },
+  "id_callsign": {
+    "type": "string",
+    "required": false,
+    "default": "",
+    "target": "idCallsign",
+    "description": "Callsign or identification data for periodic beacon"
+  }
+}

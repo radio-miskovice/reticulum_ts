@@ -1,0 +1,41 @@
+{
+  "storagepath": {
+    "type": "string",
+    "required": false,
+    "target": "storagepath",
+    "description": "Path to RNS storage directory"
+  },
+  "peers": {
+    "type": "array",
+    "required": false,
+    "arrayItemType": "string",
+    "target": "peers",
+    "description": "List of I2P destination addresses to connect to"
+  },
+  "connectable": {
+    "type": "boolean",
+    "required": false,
+    "default": false,
+    "target": "connectable",
+    "description": "Whether to accept incoming I2P connections"
+  },
+  "ifac_size": {
+    "type": "integer",
+    "required": false,
+    "default": 16,
+    "target": "ifacSize",
+    "description": "Interface Access Control size"
+  },
+  "ifac_netname": {
+    "type": "string",
+    "required": false,
+    "target": "ifacNetname",
+    "description": "Interface Access Control network name"
+  },
+  "ifac_netkey": {
+    "type": "string",
+    "required": false,
+    "target": "ifacNetkey",
+    "description": "Interface Access Control network key"
+  }
+}

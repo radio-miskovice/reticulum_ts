@@ -177,7 +177,7 @@ export class SerialInterface extends Interface {
    */
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
-    this.owner.inbound(data, this);
+    this.transport.inbound(data, this);
   }
 
   /**

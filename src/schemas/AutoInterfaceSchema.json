@@ -1,0 +1,55 @@
+{
+  "group_id": {
+    "type": "string",
+    "required": false,
+    "default": "reticulum",
+    "target": "groupId",
+    "description": "Multicast group ID for peer discovery"
+  },
+  "discovery_scope": {
+    "type": "string",
+    "required": false,
+    "default": "link",
+    "target": "discoveryScope",
+    "description": "IPv6 multicast scope (link, admin, site, organisation, global)"
+  },
+  "discovery_port": {
+    "type": "integer",
+    "required": false,
+    "target": "discoveryPort",
+    "description": "UDP port for multicast peer discovery"
+  },
+  "multicast_address_type": {
+    "type": "string",
+    "required": false,
+    "default": "temporary",
+    "target": "multicastAddressType",
+    "description": "Multicast address type (permanent, temporary)"
+  },
+  "data_port": {
+    "type": "integer",
+    "required": false,
+    "target": "dataPort",
+    "description": "UDP port for data transmission"
+  },
+  "devices": {
+    "type": "array",
+    "required": false,
+    "arrayItemType": "string",
+    "target": "devices",
+    "description": "List of allowed network interfaces"
+  },
+  "ignored_devices": {
+    "type": "array",
+    "required": false,
+    "arrayItemType": "string",
+    "target": "ignoredDevices",
+    "description": "List of network interfaces to ignore"
+  },
+  "configured_bitrate": {
+    "type": "integer",
+    "required": false,
+    "target": "configuredBitrate",
+    "description": "Configured interface bitrate in bits per second"
+  }
+}

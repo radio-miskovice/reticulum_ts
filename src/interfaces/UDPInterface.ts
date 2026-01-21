@@ -72,7 +72,7 @@ export class UDPInterface extends Interface {
 
   /**
    * Creates a UDPInterface instance
-   * @param configuration Configuration object (not yet validated - TODO: create schema)
+   * @param configuration Configuration object
    */
   constructor(configuration: any) {
     super();
@@ -193,7 +193,7 @@ export class UDPInterface extends Interface {
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
     try {
-      this.owner.inbound(data, this);
+      this.transport.inbound(data, this);
     } catch (e) {
       rnsLog(
         `Error processing incoming UDP data: ${(e as Error).message}`,

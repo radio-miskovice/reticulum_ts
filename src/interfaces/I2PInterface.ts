@@ -32,12 +32,22 @@
 // NOTE: I2P tunnel management with async event loop support
 
 import * as net from 'net';
+import * as fs from 'fs';
 import { Interface, IFMode, HDLC, KISS } from './Interface';
-import { rnsLog, LogLevel } from '../RNS';
-import { Reticulum } from '../Reticulum';
+import { rnsLog, LogLevel, sleep } from '../RNS';
 import * as Cryptography from '../Cryptography';
 import { Identity } from '../Identity';
 import { IFAC_SALT } from '../Constants';
+import { ValidatedConfig } from '../ConfigSchema';
+import path = require('path');
+
+/**
+ * I2P tunnel object structure
+ */
+interface I2PTunnel {
+  socket?: net.Socket;
+  server?: net.Server;
+}
 
 /**
  * I2P controller for managing anonymous tunnels.
@@ -60,7 +70,7 @@ export class I2PController {
 
   private clientTunnels: Map<string, boolean> = new Map();
   private serverTunnels: Map<string, boolean> = new Map();
-  private i2plibTunnels: Map<string, any> = new Map();
+  private i2plibTunnels: Map<string, I2PTunnel> = new Map();
   private samAddress: string = '127.0.0.1';
   private samPort: number = 7656;
   private samSocket?: net.Socket;
@@ -69,17 +79,25 @@ export class I2PController {
 
   /**
    * Creates an I2PController instance
-   * @param rnsStoragePath Path to RNS storage directory
+   * @param {string} rnsStoragePath Path to RNS storage directory
    */
   constructor(rnsStoragePath: string) {
     this.rnsStoragePath = rnsStoragePath;
-    this.storagePath = `${rnsStoragePath}/i2p`;
+    this.storagePath = path.join(rnsStoragePath, 'i2p');
+    
+    // Create storage directory if it doesn't exist
+    if (!fs.existsSync(this.storagePath)) {
+      fs.mkdirSync(this.storagePath, { recursive: true });
+      rnsLog(`Created I2P storage directory: ${this.storagePath}`, LogLevel.DEBUG);
+    }
+    
     rnsLog('I2PController initialized', LogLevel.DEBUG);
   }
 
   /**
    * Starts the I2P controller and initializes SAM connection
    * CHECKED
+   * @returns {Promise<void>}
    */
   async start(): Promise<void> {
     try {
@@ -108,6 +126,7 @@ export class I2PController {
   /**
    * Stops the I2P controller and closes all tunnels
    * CHECKED
+   * @returns {Promise<void>}
    */
   async stop(): Promise<void> {
     try {
@@ -132,22 +151,26 @@ export class I2PController {
   }
 
   /**
-   * Gets a free local port
+   * Gets a free local port by binding to port 0 and letting the OS assign one
    * CHECKED
-   * @returns An available port number
+   * @returns {number} An available port number
    */
   getFreePort(): number {
-    // TODO: Implement actual port allocation using system utilities
-    // For now return a port in the ephemeral range
-    return Math.floor(Math.random() * (65535 - 49152) + 49152);
+    const server = net.createServer();
+    server.listen(0); // Port 0 means OS will assign a free port
+    const address = server.address() as net.AddressInfo;
+    const port = address.port;
+    server.close();
+    return port;
   }
 
   /**
    * Stops a specific tunnel
    * CHECKED
-   * @param i2pTunnel The tunnel instance to stop
+   * @param {I2PTunnel} i2pTunnel The tunnel instance to stop
+   * @returns {Promise<void>}
    */
-  private async stopTunnel(i2pTunnel: any): Promise<void> {
+  private async stopTunnel(i2pTunnel: I2PTunnel): Promise<void> {
     try {
       if (i2pTunnel) {
         // Close the tunnel socket
@@ -168,11 +191,13 @@ export class I2PController {
   /**
    * Creates and manages a client tunnel to an I2P destination
    * CHECKED
-   * @param owner The owning interface
-   * @param i2pDestination Target I2P destination
-   * @returns Promise that resolves when tunnel is ready
+   * @param {I2PInterfacePeer} owner The owning interface peer
+   * @param {string} i2pDestination Target I2P destination
+   * @returns {Promise<boolean>} Promise that resolves when tunnel is ready
    */
-  async clientTunnel(owner: any, i2pDestination: string): Promise<boolean> {
+  async clientTunnel(owner: I2PInterfacePeer, i2pDestination: string): Promise<boolean> {
+    let server: net.Server | undefined;
+    
     try {
       if (!this.ready || !this.samSessionId) {
         rnsLog('I2PController is not ready for client tunnel', LogLevel.ERROR);
@@ -217,16 +242,54 @@ export class I2PController {
         throw new Error(`SAM STREAM CONNECT returned: ${resultMatch[1]}`);
       }
 
-      // Now forward the local port to this tunnel socket
-      const server = net.createServer((clientSocket) => {
-        // Pipe data between client socket and I2P tunnel
-        clientSocket.pipe(tunnelSocket);
-        tunnelSocket.pipe(clientSocket);
+      // Create local server that accepts ONE connection and pipes to the I2P tunnel
+      let clientSocket: net.Socket | undefined;
+      
+      server = net.createServer((socket) => {
+        // Only accept one connection - close server after first connection
+        if (clientSocket) {
+          rnsLog('I2P tunnel already has an active connection, rejecting new connection', LogLevel.WARNING);
+          socket.destroy();
+          return;
+        }
 
-        clientSocket.on('error', () => clientSocket.destroy());
-        tunnelSocket.on('error', () => {
-          clientSocket.destroy();
+        clientSocket = socket;
+        rnsLog(`Client connected to I2P tunnel for ${owner}`, LogLevel.VERBOSE);
+
+        // Pipe data bidirectionally between client and I2P tunnel
+        socket.pipe(tunnelSocket, { end: false });
+        tunnelSocket.pipe(socket, { end: false });
+
+        // Handle client socket errors and cleanup
+        socket.on('error', (err) => {
+          rnsLog(`Client socket error: ${err.message}`, LogLevel.DEBUG);
+          socket.destroy();
+        });
+
+        socket.on('close', () => {
+          rnsLog(`Client disconnected from I2P tunnel for ${owner}`, LogLevel.VERBOSE);
+          clientSocket = undefined;
+          // Unpipe to prevent further data flow
+          socket.unpipe(tunnelSocket);
+          tunnelSocket.unpipe(socket);
+        });
+
+        // Handle tunnel socket errors
+        tunnelSocket.on('error', (err) => {
+          rnsLog(`I2P tunnel socket error: ${err.message}`, LogLevel.ERROR);
+          if (clientSocket) {
+            clientSocket.destroy();
+            clientSocket = undefined;
+          }
           tunnelSocket.destroy();
+        });
+
+        tunnelSocket.on('close', () => {
+          rnsLog(`I2P tunnel socket closed for ${owner}`, LogLevel.DEBUG);
+          if (clientSocket) {
+            clientSocket.destroy();
+            clientSocket = undefined;
+          }
         });
       });
 
@@ -244,6 +307,12 @@ export class I2PController {
         `Error setting up client tunnel to ${i2pDestination}: ${(error as Error).message}`,
         LogLevel.ERROR
       );
+      
+      // Cleanup on error
+      if (server) {
+        server.close();
+      }
+      
       this.clientTunnels.set(i2pDestination, false);
       return false;
     }
@@ -252,10 +321,10 @@ export class I2PController {
   /**
    * Creates and manages a server tunnel for accepting connections
    * CHECKED
-   * @param owner The owning interface
-   * @returns Promise that resolves when tunnel is ready
+   * @param {I2PInterface} owner The owning interface
+   * @returns {Promise<boolean>} Promise that resolves when tunnel is ready
    */
-  async serverTunnel(owner: any): Promise<boolean> {
+  async serverTunnel(owner: I2PInterface): Promise<boolean> {
     try {
       if (!this.ready || !this.samSessionId) {
         rnsLog('I2PController is not ready for server tunnel', LogLevel.ERROR);
@@ -264,61 +333,15 @@ export class I2PController {
 
       rnsLog(`${owner} Bringing up I2P endpoint, this may take a while...`, LogLevel.INFO);
 
-      // Create a new SAM socket for accepting connections
-      const tunnelSocket = net.createConnection({
-        host: this.samAddress,
-        port: this.samPort
-      });
-
-      await new Promise<void>((resolve, reject) => {
-        tunnelSocket.once('connect', resolve);
-        tunnelSocket.once('error', reject);
-      });
-
-      // Send STREAM ACCEPT command
-      const command = `STREAM ACCEPT ID=${this.samSessionId} SILENT=false\n`;
-      tunnelSocket.write(command);
-
-      // Wait for first connection (or status)
-      tunnelSocket.on('data', (data) => {
-        const response = data.toString().trim();
-        
-        if (response.startsWith('STREAM STATUS')) {
-          const resultMatch = response.match(/RESULT=(\w+)/);
-          if (resultMatch && resultMatch[1] === 'OK') {
-            // New connection established, forward to local server
-            tunnelSocket.removeAllListeners('data');
-            
-            const clientSocket = net.createConnection({
-              host: owner.bindIp,
-              port: owner.bindPort
-            });
-
-            clientSocket.on('connect', () => {
-              // Pipe data bidirectionally
-              tunnelSocket.pipe(clientSocket);
-              clientSocket.pipe(tunnelSocket);
-            });
-
-            clientSocket.on('error', () => {
-              clientSocket.destroy();
-              tunnelSocket.destroy();
-            });
-
-            tunnelSocket.on('error', () => {
-              clientSocket.destroy();
-              tunnelSocket.destroy();
-            });
-          }
-        }
-      });
-
       owner.b32 = this.samDestination;
       owner.online = true;
       
-      this.i2plibTunnels.set('server', { socket: tunnelSocket });
-      
       rnsLog(`${owner} endpoint setup complete. Destination: ${this.samDestination}`, LogLevel.VERBOSE);
+
+      // Start continuous accept loop in background
+      this.acceptLoop(owner).catch((error) => {
+        rnsLog(`Accept loop error: ${(error as Error).message}`, LogLevel.ERROR);
+      });
 
       return true;
     } catch (error) {
@@ -328,9 +351,128 @@ export class I2PController {
   }
 
   /**
+   * Continuously accepts incoming I2P connections and forwards them to local server
+   * CHECKED
+   * @param {I2PInterface} owner The owning interface
+   * @returns {Promise<void>}
+   */
+  private async acceptLoop(owner: I2PInterface): Promise<void> {
+    while (this.running) {
+      let tunnelSocket: net.Socket | undefined;
+      let localSocket: net.Socket | undefined;
+
+      try {
+        // Create a new SAM socket for this accept
+        tunnelSocket = net.createConnection({
+          host: this.samAddress,
+          port: this.samPort
+        });
+
+        await new Promise<void>((resolve, reject) => {
+          tunnelSocket!.once('connect', resolve);
+          tunnelSocket!.once('error', reject);
+        });
+
+        // Send STREAM ACCEPT command
+        const command = `STREAM ACCEPT ID=${this.samSessionId} SILENT=false\n`;
+        tunnelSocket.write(command);
+
+        // Wait for connection status
+        const response = await new Promise<string>((resolve) => {
+          tunnelSocket!.once('data', (data) => {
+            resolve(data.toString().trim());
+          });
+        });
+
+        if (!response.startsWith('STREAM STATUS')) {
+          throw new Error(`SAM STREAM ACCEPT failed: ${response}`);
+        }
+
+        const resultMatch = response.match(/RESULT=(\w+)/);
+        if (resultMatch && resultMatch[1] !== 'OK') {
+          throw new Error(`SAM STREAM ACCEPT returned: ${resultMatch[1]}`);
+        }
+
+        rnsLog(`New I2P connection accepted for ${owner}`, LogLevel.VERBOSE);
+
+        // Connection established, forward to local server
+        localSocket = net.createConnection({
+          host: owner.bindIp,
+          port: owner.bindPort
+        });
+
+        await new Promise<void>((resolve, reject) => {
+          localSocket!.once('connect', resolve);
+          localSocket!.once('error', reject);
+        });
+
+        // Pipe data bidirectionally
+        tunnelSocket.pipe(localSocket, { end: false });
+        localSocket.pipe(tunnelSocket, { end: false });
+
+        // Handle cleanup when either socket closes
+        const cleanup = () => {
+          if (tunnelSocket) {
+            tunnelSocket.unpipe();
+            tunnelSocket.destroy();
+          }
+          if (localSocket) {
+            localSocket.unpipe();
+            localSocket.destroy();
+          }
+        };
+
+        tunnelSocket.on('error', (err) => {
+          rnsLog(`I2P tunnel socket error: ${err.message}`, LogLevel.DEBUG);
+          cleanup();
+        });
+
+        localSocket.on('error', (err) => {
+          rnsLog(`Local socket error: ${err.message}`, LogLevel.DEBUG);
+          cleanup();
+        });
+
+        tunnelSocket.on('close', () => {
+          rnsLog(`I2P tunnel socket closed`, LogLevel.DEBUG);
+          cleanup();
+        });
+
+        localSocket.on('close', () => {
+          rnsLog(`Local socket closed`, LogLevel.DEBUG);
+          cleanup();
+        });
+
+        // Store this connection
+        const connectionId = `server-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+        this.i2plibTunnels.set(connectionId, { socket: tunnelSocket, server: undefined });
+
+        // Continue loop to accept next connection
+      } catch (error) {
+        rnsLog(
+          `Error in accept loop: ${(error as Error).message}`,
+          LogLevel.ERROR
+        );
+        
+        // Cleanup on error
+        if (tunnelSocket) {
+          tunnelSocket.destroy();
+        }
+        if (localSocket) {
+          localSocket.destroy();
+        }
+
+        // Wait before retrying
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+      }
+    }
+
+    rnsLog(`Accept loop terminated for ${owner}`, LogLevel.DEBUG);
+  }
+
+  /**
    * Gets the event loop (compatibility method)
    * In Node.js, we use Promise-based async/await instead
-   * @returns undefined (event loop managed by Node.js)
+   * @returns {undefined} undefined (event loop managed by Node.js)
    */
   getLoop(): undefined {
     return undefined;
@@ -339,6 +481,7 @@ export class I2PController {
   /**
    * Connects to the I2P SAM bridge
    * CHECKED
+   * @returns {Promise<void>}
    */
   private async connectToSAM(): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -347,13 +490,32 @@ export class I2PController {
         port: this.samPort
       });
 
+      const cleanup = () => {
+        if (this.samSocket) {
+          this.samSocket.removeAllListeners();
+        }
+      };
+
       this.samSocket.once('connect', () => {
+        cleanup();
         rnsLog(`Connected to I2P SAM at ${this.samAddress}:${this.samPort}`, LogLevel.DEBUG);
         resolve();
       });
 
       this.samSocket.once('error', (error) => {
+        cleanup();
+        if (this.samSocket) {
+          this.samSocket.destroy();
+        }
         reject(new Error(`Failed to connect to I2P SAM: ${error.message}`));
+      });
+
+      this.samSocket.once('timeout', () => {
+        cleanup();
+        if (this.samSocket) {
+          this.samSocket.destroy();
+        }
+        reject(new Error('Connection to I2P SAM timed out after 10 seconds'));
       });
 
       this.samSocket.setTimeout(10000);
@@ -363,6 +525,7 @@ export class I2PController {
   /**
    * Sends SAM HELLO command and verifies response
    * CHECKED
+   * @returns {Promise<void>}
    */
   private async samHello(): Promise<void> {
     const minVersion = '3.0';
@@ -376,16 +539,24 @@ export class I2PController {
     }
     
     const resultMatch = response.match(/RESULT=(\w+)/);
-    if (resultMatch && resultMatch[1] !== 'OK') {
-      throw new Error(`SAM HELLO returned: ${resultMatch[1]}`);
+    if (!resultMatch || resultMatch[1] !== 'OK') {
+      throw new Error(`SAM HELLO returned: ${resultMatch ? resultMatch[1] : 'no RESULT field'}`);
     }
     
-    rnsLog('SAM HELLO handshake successful', LogLevel.DEBUG);
+    // Extract and validate negotiated version
+    const versionMatch = response.match(/VERSION=([\d.]+)/);
+    if (!versionMatch) {
+      throw new Error('SAM HELLO reply missing VERSION field');
+    }
+    
+    const negotiatedVersion = versionMatch[1];
+    rnsLog(`SAM HELLO handshake successful, negotiated version ${negotiatedVersion}`, LogLevel.DEBUG);
   }
 
   /**
    * Creates a SAM session with a transient destination
    * CHECKED
+   * @returns {Promise<void>}
    */
   private async samSessionCreate(): Promise<void> {
     this.samSessionId = `reticulum-${Date.now()}-${Math.random().toString(36).substring(7)}`;
@@ -400,21 +571,25 @@ export class I2PController {
     }
     
     const resultMatch = response.match(/RESULT=(\w+)/);
-    if (resultMatch && resultMatch[1] !== 'OK') {
-      throw new Error(`SAM SESSION CREATE returned: ${resultMatch[1]}`);
+    if (!resultMatch || resultMatch[1] !== 'OK') {
+      throw new Error(`SAM SESSION CREATE returned: ${resultMatch ? resultMatch[1] : 'no RESULT field'}`);
     }
     
-    // Extract the destination
+    // Extract and validate the destination
     const destMatch = response.match(/DESTINATION=([^\s]+)/);
-    if (destMatch) {
-      this.samDestination = destMatch[1];
-      rnsLog('SAM session created with destination', LogLevel.DEBUG);
+    if (!destMatch) {
+      throw new Error('SAM SESSION CREATE reply missing DESTINATION field');
     }
+    
+    this.samDestination = destMatch[1];
+    rnsLog(`SAM session created with destination: ${this.samDestination.substring(0, 60)}...`, LogLevel.DEBUG);
   }
 
   /**
    * Sends a command to SAM and waits for response
    * CHECKED
+   * @param {string} command The SAM command to send
+   * @returns {Promise<string>} The response from SAM
    */
   private async samCommand(command: string): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -423,34 +598,89 @@ export class I2PController {
         return;
       }
 
-      const timeout = setTimeout(() => {
-        reject(new Error('SAM command timeout'));
-      }, 10000);
+      let timeoutHandle: NodeJS.Timeout | undefined;
+      
+      const cleanup = () => {
+        if (timeoutHandle) {
+          clearTimeout(timeoutHandle);
+          timeoutHandle = undefined;
+        }
+        if (this.samSocket) {
+          this.samSocket.removeListener('data', onData);
+          this.samSocket.removeListener('error', onError);
+          this.samSocket.removeListener('close', onClose);
+        }
+      };
 
       const onData = (data: Buffer) => {
-        clearTimeout(timeout);
-        this.samSocket?.removeListener('data', onData);
+        cleanup();
         resolve(data.toString().trim());
       };
 
+      const onError = (error: Error) => {
+        cleanup();
+        reject(new Error(`SAM socket error: ${error.message}`));
+      };
+
+      const onClose = () => {
+        cleanup();
+        reject(new Error('SAM socket closed while waiting for command response'));
+      };
+
+      const onTimeout = () => {
+        cleanup();
+        reject(new Error('SAM command timeout after 10 seconds'));
+      };
+
       this.samSocket.once('data', onData);
-      this.samSocket.write(command);
+      this.samSocket.once('error', onError);
+      this.samSocket.once('close', onClose);
+      
+      timeoutHandle = setTimeout(onTimeout, 10000);
+
+      // Write command and handle write errors
+      try {
+        this.samSocket.write(command, (err) => {
+          if (err) {
+            cleanup();
+            reject(new Error(`Failed to write SAM command: ${err.message}`));
+          }
+        });
+      } catch (error) {
+        cleanup();
+        reject(new Error(`Exception writing SAM command: ${(error as Error).message}`));
+      }
     });
   }
 
   /**
    * Closes the SAM connection
    * CHECKED
+   * @returns {void}
    */
   private closeSAM(): void {
     if (this.samSocket) {
       try {
+        // Remove all event listeners to prevent memory leaks
+        this.samSocket.removeAllListeners();
+        
+        // Check if socket is still writable before attempting graceful shutdown
+        if (!this.samSocket.destroyed) {
+          // Attempt graceful shutdown first
+          this.samSocket.end();
+        }
+        
+        // Then destroy to ensure closure
         this.samSocket.destroy();
         this.samSocket = undefined;
       } catch (error) {
         rnsLog(`Error closing SAM socket: ${(error as Error).message}`, LogLevel.ERROR);
       }
     }
+    
+    // Clear session state
+    this.samSessionId = undefined;
+    this.samDestination = undefined;
   }
 }
 
@@ -508,11 +738,11 @@ export class I2PInterfacePeer extends Interface {
 
   /**
    * Creates an I2PInterfacePeer instance
-   * @param parentInterface The parent I2P interface
-   * @param name Peer name
-   * @param targetI2pDest Target I2P destination
-   * @param connectedSocket Existing socket
-   * @param maxReconnectTries Maximum reconnection attempts
+   * @param {I2PInterface} parentInterface The parent I2P interface
+   * @param {string} name Peer name
+   * @param {string} [targetI2pDest] Target I2P destination
+   * @param {net.Socket} [connectedSocket] Existing socket
+   * @param {number} [maxReconnectTries] Maximum reconnection attempts
    */
   constructor(
     parentInterface: I2PInterface,
@@ -522,6 +752,16 @@ export class I2PInterfacePeer extends Interface {
     maxReconnectTries?: number
   ) {
     super();
+
+    // Validate that at least one connection mode is specified
+    if (connectedSocket === undefined && targetI2pDest === undefined) {
+      throw new Error('I2PInterfacePeer requires either connectedSocket or targetI2pDest');
+    }
+
+    // Validate that both connection modes are not specified simultaneously
+    if (connectedSocket !== undefined && targetI2pDest !== undefined) {
+      throw new Error('I2PInterfacePeer cannot have both connectedSocket and targetI2pDest');
+    }
 
     this.hwMtu = 1064;
     this.IN = true;
@@ -555,6 +795,7 @@ export class I2PInterfacePeer extends Interface {
 
     if (connectedSocket !== undefined) {
       // Incoming connection from remote peer
+      // Note: Caller must call setupSocketHandlers() after construction to begin processing data
       this.receives = true;
       this.targetIp = undefined;
       this.targetPort = undefined;
@@ -575,40 +816,65 @@ export class I2PInterfacePeer extends Interface {
 
   /**
    * CHECKED: Initialize interface authentication credentials
+   * @returns {void}
    */
   private initializeIfacCredentials(): void {
-    let ifacOrigin = Buffer.alloc(0);
+    try {
+      let ifacOrigin = Buffer.alloc(0);
 
-    if (this.ifacNetname !== undefined) {
-      ifacOrigin = Buffer.concat([
-        ifacOrigin,
-        Cryptography.fullHash(Buffer.from(this.ifacNetname, "utf-8")),
-      ]);
+      if (this.ifacNetname !== undefined) {
+        ifacOrigin = Buffer.concat([
+          ifacOrigin,
+          Cryptography.fullHash(Buffer.from(this.ifacNetname, "utf-8")),
+        ]);
+      }
+
+      if (this.ifacNetkey !== undefined) {
+        ifacOrigin = Buffer.concat([
+          ifacOrigin,
+          Cryptography.fullHash(Buffer.from(this.ifacNetkey, "utf-8")),
+        ]);
+      }
+
+      // Validate that we have origin data
+      if (ifacOrigin.length === 0) {
+        throw new Error('Interface authentication requires ifacNetname or ifacNetkey');
+      }
+
+      const ifacOriginHash = Cryptography.fullHash(ifacOrigin);
+      this.ifacKey = Cryptography.hkdf(
+        64,
+        ifacOriginHash,
+        IFAC_SALT,
+        undefined
+      );
+
+      this.ifacIdentity = Identity.fromBytes(this.ifacKey);
+      if (!this.ifacIdentity) {
+        throw new Error('Failed to create interface identity from derived key');
+      }
+
+      this.ifacSignature = this.ifacIdentity.sign(
+        Cryptography.fullHash(this.ifacKey)
+      );
+
+      if (!this.ifacSignature) {
+        throw new Error('Failed to create interface signature');
+      }
+
+      rnsLog('Interface authentication credentials initialized successfully', LogLevel.DEBUG);
+    } catch (error) {
+      rnsLog(
+        `Error initializing interface authentication credentials: ${(error as Error).message}`,
+        LogLevel.ERROR
+      );
+      throw error;
     }
-
-    if (this.ifacNetkey !== undefined) {
-      ifacOrigin = Buffer.concat([
-        ifacOrigin,
-        Cryptography.fullHash(Buffer.from(this.ifacNetkey, "utf-8")),
-      ]);
-    }
-
-    const ifacOriginHash = Cryptography.fullHash(ifacOrigin);
-    this.ifacKey = Cryptography.hkdf(
-      64,
-      ifacOriginHash,
-      IFAC_SALT,
-      undefined
-    );
-
-    this.ifacIdentity = Identity.fromBytes(this.ifacKey);
-    this.ifacSignature = this.ifacIdentity.sign(
-      Cryptography.fullHash(this.ifacKey)
-    );
   }
 
   /**
    * CHECKED: Sets platform-specific socket timeout options
+   * @returns {void}
    */
   private setSocketTimeouts(): void {
     if (!this.socket) return;
@@ -625,6 +891,17 @@ export class I2PInterfacePeer extends Interface {
       // This will emit 'timeout' event if no data is received
       this.socket.setTimeout(I2PInterfacePeer.I2P_READ_TIMEOUT * 1000);
 
+      // Handle timeout event - close socket when timeout occurs
+      this.socket.on('timeout', () => {
+        rnsLog(
+          `Socket timeout after ${I2PInterfacePeer.I2P_READ_TIMEOUT} seconds for ${this}`,
+          LogLevel.WARNING
+        );
+        if (this.socket) {
+          this.socket.destroy();
+        }
+      });
+
       // Note: Node.js doesn't expose low-level socket options like TCP_USER_TIMEOUT
       // or TCP_KEEPIDLE directly. The above methods provide equivalent functionality.
     } catch (error) {
@@ -636,7 +913,9 @@ export class I2PInterfacePeer extends Interface {
   }
 
   /**
-   * CHECKED: Safely shuts down a socket
+   * Safely shuts down a socket
+   * @param {net.Socket} targetSocket The socket to shut down
+   * @returns {Promise<void>}
    */
   private async shutdownSocket(targetSocket: net.Socket): Promise<void> {
     if (!targetSocket) return;
@@ -679,6 +958,7 @@ export class I2PInterfacePeer extends Interface {
   /**
    * CHECKED: Sets up client tunnel to remote I2P destination
    * Runs asynchronously in background, retrying until tunnel is established
+   * @returns {void}
    */
   private setupClientTunnel(): void {
     // Tunnel setup job - runs until tunnel is ready
@@ -711,7 +991,7 @@ export class I2PInterfacePeer extends Interface {
             LogLevel.ERROR
           );
         }
-        await this.sleep(8);
+        await sleep(8);
       }
     };
 
@@ -719,9 +999,9 @@ export class I2PInterfacePeer extends Interface {
     const waitJob = async () => {
       // Wait for tunnel to be established
       while (this.awaitingI2pTunnel) {
-        await this.sleep(0.25);
+        await sleep(0.25);
       }
-      await this.sleep(2);
+      await sleep(2);
 
       // Set tunnel flag if not using KISS framing
       if (!this.kissFraming) {
@@ -753,6 +1033,7 @@ export class I2PInterfacePeer extends Interface {
 
   /**
    * CHECKED: Detaches the interface and closes socket
+   * @returns {Promise<void>}
    */
   async detach(): Promise<void> {
     rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
@@ -773,6 +1054,8 @@ export class I2PInterfacePeer extends Interface {
 
   /**
    * CHECKED: Connects to the target I2P destination
+   * @param {boolean} [initial=false] Whether this is the initial connection attempt
+   * @returns {Promise<boolean>} True if connection succeeded
    */
   async connect(initial: boolean = false): Promise<boolean> {
     try {
@@ -815,7 +1098,7 @@ export class I2PInterfacePeer extends Interface {
       this.neverConnected = false;
 
       if (!this.kissFraming && this.wantsTunnel) {
-        this.owner.synthesizeTunnel(this);
+        this.transport.synthesizeTunnel(this);
       }
       return true;
 
@@ -837,6 +1120,7 @@ export class I2PInterfacePeer extends Interface {
 
   /**
    * CHECKED: Attempts to reconnect to the remote peer
+   * @returns {Promise<void>}
    */
   async reconnect(): Promise<void> {
     if (this.initiator) {
@@ -845,7 +1129,7 @@ export class I2PInterfacePeer extends Interface {
         let attempts = 0;
 
         while (!this.online) {
-          await this.sleep(I2PInterfacePeer.RECONNECT_WAIT);
+          await sleep(I2PInterfacePeer.RECONNECT_WAIT);
           attempts++;
 
           if (
@@ -883,7 +1167,7 @@ export class I2PInterfacePeer extends Interface {
           this.setupSocketHandlers();
 
           if (!this.kissFraming && this.wantsTunnel) {
-            this.owner.synthesizeTunnel(this);
+            this.transport.synthesizeTunnel(this);
           }
         } else {
           this.reconnecting = false;
@@ -900,6 +1184,8 @@ export class I2PInterfacePeer extends Interface {
 
   /**
    * CHECKED: Processes incoming data
+   * @param {Buffer} data The incoming data buffer
+   * @returns {void}
    */
   private processIncoming(data: Buffer): void {
     this.rxb += data.length;
@@ -907,19 +1193,21 @@ export class I2PInterfacePeer extends Interface {
       this.parentInterface.rxb += data.length;
     }
 
-    if (this.owner) {
-      this.owner.inbound(data, this);
+    if (this.transport) {
+      this.transport.inbound(data, this);
     }
   }
 
   /**
    * CHECKED: Processes outgoing data
+   * @param {Buffer} data The data buffer to send
+   * @returns {Promise<void>}
    */
   async processOutgoing(data: Buffer): Promise<void> {
     if (!this.online) return;
 
     while (this.writing) {
-      await this.sleep(0.001);
+      await sleep(0.001);
     }
 
     try {
@@ -954,6 +1242,7 @@ export class I2PInterfacePeer extends Interface {
         this.parentInterface.txb += frameData.length;
       }
     } catch (error) {
+      this.writing = false;
       rnsLog(
         `Exception occurred while transmitting via ${this}, tearing down interface`,
         LogLevel.ERROR
@@ -966,17 +1255,18 @@ export class I2PInterfacePeer extends Interface {
   /**
    * CHECKED: Monitors tunnel health and sends keepalive
    * Runs in background to track I2P tunnel state and send keepalive packets
+   * @returns {Promise<void>}
    */
   private async readWatchdog(): Promise<void> {
     // Wait for any pending reset
     while (this.wdReset) {
-      await this.sleep(0.25);
+      await sleep(0.25);
     }
 
     let shouldRun = true;
     try {
       while (shouldRun && !this.wdReset) {
-        await this.sleep(1);
+        await sleep(1);
 
         const now = Date.now() / 1000;
         const timeSinceLastRead = now - this.lastRead;
@@ -996,6 +1286,7 @@ export class I2PInterfacePeer extends Interface {
           try {
             if (this.socket) {
               this.socket.write(Buffer.from([HDLC.FLAG, HDLC.FLAG]));
+              this.lastWrite = Date.now() / 1000;
             }
           } catch (error) {
             rnsLog(
@@ -1026,6 +1317,7 @@ export class I2PInterfacePeer extends Interface {
   /**
    * CHECKED: Sets up socket event handlers for processing incoming data
    * Node.js sockets are event-driven, not blocking loops like Python
+   * @returns {void}
    */
   setupSocketHandlers(): void {
     try {
@@ -1111,31 +1403,33 @@ export class I2PInterfacePeer extends Interface {
               }
             }
           }
-        } else {
-          this.online = false;
-          this.wdReset = true;
+        }
+      });
 
-          setTimeout(() => {
-            this.wdReset = false;
-          }, 2000);
+      this.socket.on('close', () => {
+        this.online = false;
+        this.wdReset = true;
 
-          if (this.initiator && !this.detached) {
+        setTimeout(() => {
+          this.wdReset = false;
+        }, 2000);
+
+        if (this.initiator && !this.detached) {
+          rnsLog(
+            `Socket for ${this} was closed, attempting to reconnect...`,
+            LogLevel.WARNING
+          );
+          this.reconnect().catch((error) => {
             rnsLog(
-              `Socket for ${this} was closed, attempting to reconnect...`,
-              LogLevel.WARNING
+              `Reconnection error: ${(error as Error).message}`,
+              LogLevel.ERROR
             );
-            this.reconnect().catch((error) => {
-              rnsLog(
-                `Reconnection error: ${(error as Error).message}`,
-                LogLevel.ERROR
-              );
-            });
-          } else {
-            rnsLog(`Socket for remote client ${this} was closed.`, LogLevel.VERBOSE);
-            this.teardown().catch((error) => {
-              rnsLog(`Teardown error: ${(error as Error).message}`, LogLevel.ERROR);
-            });
-          }
+          });
+        } else {
+          rnsLog(`Socket for remote client ${this} was closed.`, LogLevel.VERBOSE);
+          this.teardown().catch((error) => {
+            rnsLog(`Teardown error: ${(error as Error).message}`, LogLevel.ERROR);
+          });
         }
       });
 
@@ -1179,6 +1473,7 @@ export class I2PInterfacePeer extends Interface {
 
   /**
    * CHECKED: Tears down the interface and cleans up resources
+   * @returns {Promise<void>}
    */
   private async teardown(): Promise<void> {
     if (this.initiator && !this.detached) {
@@ -1196,6 +1491,12 @@ export class I2PInterfacePeer extends Interface {
 
     // Close socket
     if (this.socket) {
+      // Remove all event listeners to prevent memory leaks and race conditions
+      this.socket.removeAllListeners('data');
+      this.socket.removeAllListeners('close');
+      this.socket.removeAllListeners('error');
+      this.socket.removeAllListeners('timeout');
+      
       await this.shutdownSocket(this.socket);
       this.socket = undefined;
     }
@@ -1215,8 +1516,8 @@ export class I2PInterfacePeer extends Interface {
     }
 
     // Remove from Transport.interfaces
-    if (this.owner) {
-      const transportInterfaces = this.owner.interfaces;
+    if (this.transport) {
+      const transportInterfaces = this.transport.interfaces;
       if (Array.isArray(transportInterfaces)) {
         const index = transportInterfaces.indexOf(this);
         if (index !== -1) {
@@ -1227,15 +1528,8 @@ export class I2PInterfacePeer extends Interface {
   }
 
   /**
-   * Sleep utility for async operations
-   * CHECKED
-   */
-  private sleep(seconds: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, seconds * 1000));
-  }
-
-  /**
    * String representation
+   * @returns {string} String representation of the interface peer
    */
   toString(): string {
     return `I2PInterfacePeer[${this.name}]`;
@@ -1273,12 +1567,13 @@ export class I2PInterface extends Interface {
   connectable: boolean = false;
   i2pTunneled: boolean = true;
 
-  private bindIp: string = '127.0.0.1';
-  private bindPort: number = 0;
+  bindIp: string = '127.0.0.1';
+  bindPort: number = 0;
   private server?: net.Server;
 
   /**
    * Returns the number of connected clients
+   * @returns {number} Number of connected client peers
    */
   clientCount(): number {
     return this.spawnedInterfaces.size;
@@ -1286,10 +1581,10 @@ export class I2PInterface extends Interface {
 
   /**
    * Creates an I2PInterface instance
-   * @param configuration Configuration object (not yet validated - TODO: create schema)
-   * @param storagePath Path to RNS storage directory
+   * @param {ValidatedConfig} configuration Validated configuration object
+   * @param {string} [storagePath] Path to RNS storage directory
    */
-  constructor(configuration: any, storagePath?: string) {
+  constructor(configuration: ValidatedConfig, storagePath?: string) {
     super();
 
     this.hwMtu = I2PInterface.HW_MTU;
@@ -1300,20 +1595,17 @@ export class I2PInterface extends Interface {
     this.receives = true;
 
     // Parse configuration
-    this.name = configuration.name || 'I2P';
-    const rnsStoragePath = storagePath ?? './rns_storage';
+    this.name = configuration.name;
+    const rnsStoragePath = storagePath ?? configuration.storagepath ?? './rns_storage';
 
-    const peers = Array.isArray(configuration.peers) ? configuration.peers : undefined;
-    this.connectable = configuration.connectable === true;
-    this.ifacSize = configuration.ifac_size || I2PInterface.DEFAULT_IFAC_SIZE;
-    this.ifacNetname = configuration.ifac_netname;
-    this.ifacNetkey = configuration.ifac_netkey;
+    const peers = configuration.peers as string[] | undefined;
+    this.connectable = configuration.connectable ?? false;
+    this.ifacSize = configuration.ifac_size ?? I2PInterface.DEFAULT_IFAC_SIZE;
+    this.ifacNetname = configuration.ifac_netname as string | undefined;
+    this.ifacNetkey = configuration.ifac_netkey as string | undefined;
 
     // Initialize I2P controller
     this.i2pController = new I2PController(rnsStoragePath);
-
-    // Get initial port allocation
-    this.bindPort = this.i2pController.getFreePort();
 
     // Start I2P controller asynchronously
     this.i2pController.start().catch((error) => {
@@ -1323,7 +1615,7 @@ export class I2PInterface extends Interface {
       );
     });
 
-    // Setup server socket for accepting connections
+    // Setup server socket for accepting connections (allocates port)
     this.setupServer();
 
     // If connectable, setup server tunnel
@@ -1342,6 +1634,7 @@ export class I2PInterface extends Interface {
 
   /**
    * Sets up TCP server for accepting incoming connections
+   * @returns {void}
    */
   private setupServer(): void {
     this.bindPort = this.i2pController.getFreePort();
@@ -1363,19 +1656,38 @@ export class I2PInterface extends Interface {
         LogLevel.ERROR
       );
     });
+
+    this.server.on('close', () => {
+      rnsLog(
+        `I2PInterface server closed on ${this.bindIp}:${this.bindPort}`,
+        LogLevel.DEBUG
+      );
+    });
   }
 
   /**
    * Sets up server tunnel for accepting I2P connections
+   * Runs continuously, establishing tunnel and monitoring for failures
+   * @returns {void}
    */
   private setupServerTunnel(): void {
-    // TODO: Implement async server tunnel setup
     const tunnelSetupLoop = async () => {
-      while (true) {
+      while (this.i2pController.running) {
         try {
           const success = await this.i2pController.serverTunnel(this);
-          if (!success) {
-            rnsLog(`${this} I2P control process experienced an error, requesting new tunnel...`, LogLevel.ERROR);
+          if (success) {
+            rnsLog(`${this} Server tunnel established successfully`, LogLevel.INFO);
+            
+            // Wait while tunnel is online - don't retry until it fails
+            while (this.online && this.i2pController.running) {
+              await sleep(5);
+            }
+            
+            if (!this.online && this.i2pController.running) {
+              rnsLog(`${this} Server tunnel went offline, restarting...`, LogLevel.WARNING);
+            }
+          } else {
+            rnsLog(`${this} Failed to establish server tunnel, retrying in 15 seconds...`, LogLevel.ERROR);
             this.online = false;
           }
         } catch (error) {
@@ -1387,42 +1699,62 @@ export class I2PInterface extends Interface {
             'Check that I2P is installed and running, and that SAM is enabled. Retrying tunnel setup later.',
             LogLevel.ERROR
           );
+          this.online = false;
         }
 
-        await this.sleep(15);
+        // Wait before retrying (only if still running)
+        if (this.i2pController.running) {
+          await sleep(15);
+        }
       }
+      
+      rnsLog(`${this} Server tunnel loop terminated`, LogLevel.DEBUG);
     };
 
     tunnelSetupLoop().catch((error) => {
-      rnsLog(`Server tunnel loop error: ${(error as Error).message}`, LogLevel.ERROR);
+      rnsLog(`${this} Server tunnel loop error: ${(error as Error).message}`, LogLevel.ERROR);
     });
   }
 
   /**
    * Connects to configured I2P peers
+   * @param {string[]} peers Array of peer I2P destinations
+   * @returns {void}
    */
   private connectToPeers(peers: string[]): void {
     for (const peerAddr of peers) {
       const interfaceName = `${this.name} to ${peerAddr}`;
       const peerInterface = new I2PInterfacePeer(this, interfaceName, peerAddr);
+      
       peerInterface.OUT = true;
       peerInterface.IN = true;
-      peerInterface.parentInterface = this;
       peerInterface.parentCount = false;
-      peerInterface.owner = this.owner;
+      peerInterface.bitrate = this.bitrate;
+      peerInterface.hwMtu = this.hwMtu;
+      
+      // Copy announce rate settings from parent
+      peerInterface.announceRateTarget = this.announceRateTarget;
+      peerInterface.announceRateGrace = this.announceRateGrace;
+      peerInterface.announceRatePenalty = this.announceRatePenalty;
+      peerInterface.mode = this.mode;
+      peerInterface.transport = this.transport;
       
       // Add to spawned interfaces Map
       this.spawnedInterfaces.set(interfaceName, peerInterface);
       
       // Add to Transport.interfaces
-      if (this.owner && Array.isArray(this.owner.interfaces)) {
-        this.owner.interfaces.push(peerInterface);
+      if (this.transport && Array.isArray(this.transport.interfaces)) {
+        this.transport.interfaces.push(peerInterface);
       }
+      
+      rnsLog(`Configured outgoing peer connection to ${peerAddr}`, LogLevel.VERBOSE);
     }
   }
 
   /**
    * Handles incoming connections from remote I2P peers
+   * @param {net.Socket} socket The incoming socket connection
+   * @returns {void}
    */
   private incomingConnection(socket: net.Socket): void {
     rnsLog('Accepting incoming I2P connection', LogLevel.VERBOSE);
@@ -1437,21 +1769,17 @@ export class I2PInterface extends Interface {
 
     spawnedInterface.OUT = true;
     spawnedInterface.IN = true;
-    spawnedInterface.parentInterface = this;
+    spawnedInterface.parentCount = false;
     spawnedInterface.online = true;
     spawnedInterface.bitrate = this.bitrate;
     spawnedInterface.hwMtu = this.hwMtu;
 
-    // Copy interface configuration
-    spawnedInterface.ifacSize = this.ifacSize;
-    spawnedInterface.ifacNetname = this.ifacNetname;
-    spawnedInterface.ifacNetkey = this.ifacNetkey;
-
+    // Copy announce rate settings from parent
     spawnedInterface.announceRateTarget = this.announceRateTarget;
     spawnedInterface.announceRateGrace = this.announceRateGrace;
     spawnedInterface.announceRatePenalty = this.announceRatePenalty;
     spawnedInterface.mode = this.mode;
-    spawnedInterface.owner = this.owner;
+    spawnedInterface.transport = this.transport;
 
     // Add to spawned interfaces Map
     this.spawnedInterfaces.set(interfaceName, spawnedInterface);
@@ -1459,8 +1787,8 @@ export class I2PInterface extends Interface {
     rnsLog(`Spawned new I2PInterface Peer: ${spawnedInterface}`, LogLevel.VERBOSE);
 
     // Add to Transport.interfaces
-    if (this.owner && Array.isArray(this.owner.interfaces)) {
-      this.owner.interfaces.push(spawnedInterface);
+    if (this.transport && Array.isArray(this.transport.interfaces)) {
+      this.transport.interfaces.push(spawnedInterface);
     }
 
     // Start processing socket data
@@ -1469,31 +1797,32 @@ export class I2PInterface extends Interface {
 
   /**
    * Processes incoming data (not used for I2PInterface)
+   * All data flows through spawned I2PInterfacePeer instances which track their own bandwidth
+   * @param {Buffer} _data The incoming data buffer (unused)
+   * @returns {void}
    */
-  processIncoming(data: Buffer): void {
-    this.rxb += data.length;
+  processIncoming(_data: Buffer): void {
+    // No-op: I2PInterface doesn't directly process data
+    // All incoming data is handled by spawned I2PInterfacePeer instances
   }
 
   /**
    * Processes outgoing data
+   * This is a no-op for the parent I2PInterface. All actual data transmission
+   * happens through the spawned I2PInterfacePeer instances, which are registered
+   * individually with Transport. Transport calls processOutgoing() on specific
+   * peer instances, not on the parent interface.
+   * @param {Buffer} _data The data buffer (unused)
+   * @returns {Promise<void>}
    */
-  async processOutgoing(data: Buffer): Promise<void> {
-    // Route data to all spawned peer interfaces
-    for (const peer of this.spawnedInterfaces.values()) {
-      try {
-        await peer.processOutgoing(data);
-      } catch (error) {
-        rnsLog(
-          `Error sending data to peer ${peer}: ${(error as Error).message}`,
-          LogLevel.ERROR
-        );
-      }
-    }
-    this.txb += data.length;
+  async processOutgoing(_data: Buffer): Promise<void> {
+    // No-op: Data routing handled by spawned I2PInterfacePeer instances
   }
 
   /**
    * Tracks announcement frequency for received announcements
+   * @param {boolean} [fromSpawned=false] Whether announcement is from spawned interface
+   * @returns {void}
    */
   receivedAnnounce(fromSpawned: boolean = false): void {
     if (fromSpawned && this.iaFreqDeque) {
@@ -1503,6 +1832,8 @@ export class I2PInterface extends Interface {
 
   /**
    * Tracks announcement frequency for sent announcements
+   * @param {boolean} [fromSpawned=false] Whether announcement is from spawned interface
+   * @returns {void}
    */
   sentAnnounce(fromSpawned: boolean = false): void {
     if (fromSpawned && this.oaFreqDeque) {
@@ -1512,6 +1843,7 @@ export class I2PInterface extends Interface {
 
   /**
    * Detaches the interface and shuts down
+   * @returns {Promise<void>}
    */
   async detach(): Promise<void> {
     rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
@@ -1530,14 +1862,8 @@ export class I2PInterface extends Interface {
   }
 
   /**
-   * Sleep utility for async operations
-   */
-  private sleep(seconds: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, seconds * 1000));
-  }
-
-  /**
    * String representation
+   * @returns {string} String representation of the interface
    */
   toString(): string {
     return `I2PInterface[${this.name}]`;

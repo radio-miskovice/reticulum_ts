@@ -1,0 +1,16 @@
+{
+  "host": {
+    "type": "string",
+    "required": false,
+    "default": "localhost",
+    "target": "host",
+    "description": "Target host to connect to"
+  },
+  "port": {
+    "type": "integer",
+    "required": false,
+    "default": 5000,
+    "target": "port",
+    "description": "Target port to connect to"
+  }
+}

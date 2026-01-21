@@ -669,7 +669,7 @@ export class AutoInterface extends Interface {
         spawnedInterface.hwMtu = this.hwMtu;
         spawnedInterface.online = true;
 
-        this.owner.interfaces.push(spawnedInterface);
+        this.transport.interfaces.push(spawnedInterface);
 
         const existingInterface = (this.spawnedInterfaces! as AutoInterfacePeerMap).get(addr);
         if (existingInterface) {
@@ -820,7 +820,7 @@ export class AutoInterfacePeer extends Interface {
 
         this.rxb += _data.length;
         (this.parentInterface as AutoInterface).rxb += _data.length;
-        this.owner.inbound(_data, this);
+        this.transport.inbound(_data, this);
       }
     }
   }
@@ -888,9 +888,9 @@ export class AutoInterfacePeer extends Interface {
 
     (this.parentInterface as AutoInterface).spawnedInterfaces!.delete(this.addr);
 
-    const index = this.owner.interfaces.indexOf(this);
+    const index = this.transport.interfaces.indexOf(this);
     if (index > -1) {
-      this.owner.interfaces.splice(index, 1);
+      this.transport.interfaces.splice(index, 1);
     }
   }
 
