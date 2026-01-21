@@ -74,4 +74,65 @@ export function useAfUnixSockets(): boolean {
   return isLinux() || isDarwin() || isAndroid();
 } 
 
+/**
+ * Get the interface index for a given interface name
+ * 
+ * On Windows, Node.js interface names can be UUIDs (like "{GUID}") which don't
+ * work with socket operations that require numeric interface indexes. This function
+ * extracts the scopeid from IPv6 addresses which provides the correct interface index.
+ * 
+ * On Unix-like systems, interface names can be used directly with %ifname syntax,
+ * so this function returns 0 to indicate name-based resolution.
+ * 
+ * @param {string} ifname - Interface name
+ * @returns {number} Interface index, or 0 if name-based resolution should be used
+ */
+export function getInterfaceIndex(ifname: string): number {
+  const networkInterfaces = os.networkInterfaces();
+  
+  // On Windows, Node.js provides scopeid in the address info
+  if (isWindows()) {
+    for (const [name, addresses] of Object.entries(networkInterfaces)) {
+      if (name === ifname && addresses) {
+        // Find any IPv6 address with a scopeid
+        for (const addr of addresses) {
+          if (addr.family === 'IPv6' && addr.scopeid !== undefined) {
+            return addr.scopeid;
+          }
+        }
+      }
+    }
+    // If no scopeid found, return 0 (will cause issues, but better than crashing)
+    return 0;
+  }
+  
+  // On Unix-like systems, we can rely on the interface name directly
+  // Node.js doesn't expose if_nametoindex, but for IPv6 zone IDs we can use the name
+  // The actual index resolution happens in the kernel when using %ifname syntax
+  return 0; // Return 0 to indicate name-based resolution should be used
+}
 
+/**
+ * Get the IPv6 zone identifier for an interface
+ * On Windows this returns the numeric interface index
+ * On other platforms it returns the interface name
+ * @param {string} ifname - Interface name  
+ * @returns {string} Zone identifier (numeric index on Windows, name on Unix)
+ */
+export function getIPv6ZoneId(ifname: string): string {
+  if (isWindows()) {
+    const index = getInterfaceIndex(ifname);
+    return index > 0 ? index.toString() : ifname;
+  }
+  return ifname;
+}
+
+/**
+ * Format an IPv6 address with zone identifier for the current platform
+ * @param {string} address - IPv6 address (without zone)
+ * @param {string} ifname - Interface name
+ * @returns {string} IPv6 address with proper zone identifier (e.g., "fe80::1%eth0" or "fe80::1%5")
+ */
+export function formatIPv6WithZone(address: string, ifname: string): string {
+  return `${address}%${getIPv6ZoneId(ifname)}`;
+}

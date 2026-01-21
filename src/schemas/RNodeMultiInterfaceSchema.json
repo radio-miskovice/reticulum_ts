@@ -32,7 +32,7 @@
         "target": "bandwidth",
         "description": "Bandwidth in Hz"
       },
-      "txpower": {
+      "tx_power": {
         "type": "integer",
         "required": false,
         "default": 14,
@@ -53,7 +53,7 @@
         "target": "cr",
         "description": "Coding rate (5-8)"
       },
-      "flowControl": {
+      "flow_control": {
         "type": "boolean",
         "required": false,
         "default": false,

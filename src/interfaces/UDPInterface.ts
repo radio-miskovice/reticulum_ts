@@ -64,11 +64,23 @@ export class UDPInterface extends Interface {
   static readonly DEFAULT_IFAC_SIZE = 16;
   static readonly HW_MTU = 1064;
 
+  /** The UDP socket instance */
   socket: dgram.Socket | undefined = undefined;
+  
+  /** Local IP address to bind to */
   bindAddress: string = '0.0.0.0';
+  
+  /** Local UDP port to listen on */
   bindPort: number;
+  
+  /** Destination broadcast/multicast IP address */
   forwardAddress: string = '255.255.255.255';
+  
+  /** Destination UDP port */
   forwardPort: number;
+  
+  /** Whether event handlers have been set up (prevents duplicate registration) */
+  private handlersSetup: boolean = false;
 
   /**
    * Creates a UDPInterface instance
@@ -158,12 +170,20 @@ export class UDPInterface extends Interface {
     try {
       this.socket = dgram.createSocket('udp4');
 
-      this.socket.on('message', (msg) => {
-        this.processIncoming(msg);
-      });
+      // Remove any existing handlers to prevent duplicates
+      if (this.handlersSetup) {
+        this.socket.removeAllListeners();
+      }
+      this.handlersSetup = true;
 
+      // Register error handler BEFORE bind() to catch immediate errors
       this.socket.on('error', (err) => {
         rnsLog(`UDP socket error: ${err.message}`, LogLevel.ERROR);
+        this.online = false;
+      });
+
+      this.socket.on('message', (msg) => {
+        this.processIncoming(msg);
       });
 
       this.socket.bind(this.bindPort, this.bindAddress, () => {
@@ -176,13 +196,14 @@ export class UDPInterface extends Interface {
         try {
           this.socket!.setBroadcast(true);
         } catch (e) {
-          // Broadcast not available
+          rnsLog(`Could not enable broadcast mode: ${(e as Error).message}`, LogLevel.WARNING);
         }
 
         this.online = true;
       });
     } catch (e) {
       rnsLog(`Error starting UDP socket: ${(e as Error).message}`, LogLevel.ERROR);
+      this.online = false;
     }
   }
 
@@ -191,6 +212,8 @@ export class UDPInterface extends Interface {
    * @param data The received data
    */
   processIncoming(data: Buffer): void {
+    if (!this.online) return;
+    
     this.rxb += data.length;
     try {
       this.transport.inbound(data, this);
@@ -213,12 +236,43 @@ export class UDPInterface extends Interface {
       this.socket.send(data, this.forwardPort, this.forwardAddress, (err) => {
         if (err) {
           rnsLog(`Error sending UDP packet: ${err.message}`, LogLevel.ERROR);
+          this.online = false;
         } else {
           this.txb += data.length;
         }
       });
     } catch (e) {
       rnsLog(`Error in processOutgoing: ${(e as Error).message}`, LogLevel.ERROR);
+      this.online = false;
+    }
+  }
+
+  /**
+   * Detaches the interface and closes the socket
+   * @returns {Promise<void>}
+   */
+  async detach(): Promise<void> {
+    this.online = false;
+
+    if (this.socket) {
+      try {
+        rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
+        
+        // Remove all event handlers before closing
+        if (this.handlersSetup) {
+          this.socket.removeAllListeners();
+          this.handlersSetup = false;
+        }
+        
+        await new Promise<void>((resolve) => {
+          this.socket!.close(() => {
+            resolve();
+          });
+        });
+        this.socket = undefined;
+      } catch (e) {
+        rnsLog(`Error while closing socket for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
     }
   }
 

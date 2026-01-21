@@ -63,16 +63,38 @@ export class TCPClientInterface extends Interface {
   static readonly BITRATE_GUESS = 10 * 1000 * 1000; // 10 Mbps
   static readonly DEFAULT_IFAC_SIZE = 16;
   static readonly RECONNECT_WAIT = 5;
+  static readonly MAX_RECONNECT_ATTEMPTS = 100;
+  static readonly HDLC_BUFFER_MAX = 1024 * 1024; // 1MB
 
+  /** The underlying TCP connection (serial, TCP, or BLE carrier) */
   connection: TCPConnection | undefined = undefined;
+  
+  /** Remote hostname or IP address */
   targetHost: string;
+  
+  /** Remote TCP port number */
   targetPort: number;
-  framebuffer: Buffer = Buffer.alloc(0);
-  transmitBuffer: Buffer = Buffer.alloc(0);
-  interfaceReady: boolean = true;
+  
+  /** Buffer for incoming HDLC frame data (array for O(n) efficiency) */
+  private framebuffer: number[] = [];
+  
+  /** Whether to automatically reconnect on disconnect */
   private shouldReconnect: boolean = true;
+  
+  /** Whether a reconnection attempt is currently in progress */
   private reconnecting: boolean = false;
+  
+  /** Whether this interface was spawned from a server (not a client-initiated connection) */
   private isSpawnedFromServer: boolean = false;
+  
+  /** Whether event handlers have been set up (prevents duplicate registration) */
+  private handlersSetup: boolean = false;
+  
+  /** Count of reconnection attempts (reset on successful connection) */
+  private reconnectAttempts: number = 0;
+  
+  /** Whether a connection attempt is currently in progress */
+  private isConnecting: boolean = false;
 
   /**
    * Creates a TCPClientInterface instance
@@ -122,6 +144,13 @@ export class TCPClientInterface extends Interface {
    * Connects to the remote TCP server using TCPConnection
    */
   connect(): void {
+    if (this.isConnecting) {
+      rnsLog(`Connection already in progress to ${this.targetHost}:${this.targetPort}`, LogLevel.DEBUG);
+      return;
+    }
+
+    this.isConnecting = true;
+
     try {
       rnsLog(`Connecting to TCP server at ${this.targetHost}:${this.targetPort}...`, LogLevel.VERBOSE);
 
@@ -139,12 +168,15 @@ export class TCPClientInterface extends Interface {
       this.connection.open().then(() => {
         rnsLog(`Connected to ${this.targetHost}:${this.targetPort}`, LogLevel.INFO);
         this.online = true;
+        this.isConnecting = false;
       }).catch(err => {
         rnsLog(`Failed to connect: ${err.message}`, LogLevel.ERROR);
         this.online = false;
+        this.isConnecting = false;
       });
     } catch (e) {
       rnsLog(`Error connecting to TCP server: ${(e as Error).message}`, LogLevel.ERROR);
+      this.isConnecting = false;
     }
   }
 
@@ -154,6 +186,12 @@ export class TCPClientInterface extends Interface {
    */
   private setupConnectionHandlers(): void {
     if (!this.connection) return;
+
+    // Remove any existing handlers to prevent duplicates
+    if (this.handlersSetup) {
+      this.connection.removeAllListeners();
+    }
+    this.handlersSetup = true;
 
     // Handle incoming data - process HDLC frames
     this.connection.on('data', (data: Buffer) => {
@@ -191,15 +229,17 @@ export class TCPClientInterface extends Interface {
 
     this.reconnecting = true;
 
-    while (!this.online && this.shouldReconnect) {
+    while (!this.online && this.shouldReconnect && this.reconnectAttempts < TCPClientInterface.MAX_RECONNECT_ATTEMPTS) {
+      this.reconnectAttempts++;
       await new Promise(resolve => setTimeout(resolve, TCPClientInterface.RECONNECT_WAIT * 1000));
       
-      rnsLog(`Attempting to reconnect to ${this.targetHost}:${this.targetPort}...`, LogLevel.VERBOSE);
+      rnsLog(`Attempting to reconnect to ${this.targetHost}:${this.targetPort} (attempt ${this.reconnectAttempts}/${TCPClientInterface.MAX_RECONNECT_ATTEMPTS})...`, LogLevel.VERBOSE);
       
       try {
         if (this.connection) {
           await this.connection.open();
           this.online = true;
+          this.reconnectAttempts = 0; // Reset counter on successful connection
         } else {
           this.connect();
         }
@@ -212,6 +252,8 @@ export class TCPClientInterface extends Interface {
 
     if (this.online) {
       rnsLog(`Successfully reconnected to ${this.targetHost}:${this.targetPort}`, LogLevel.INFO);
+    } else if (this.reconnectAttempts >= TCPClientInterface.MAX_RECONNECT_ATTEMPTS) {
+      rnsLog(`Maximum reconnection attempts (${TCPClientInterface.MAX_RECONNECT_ATTEMPTS}) reached for ${this.targetHost}:${this.targetPort}`, LogLevel.ERROR);
     }
   }
 
@@ -220,7 +262,10 @@ export class TCPClientInterface extends Interface {
    * @param data The received data
    */
   private handleData(data: Buffer): void {
-    this.framebuffer = Buffer.concat([this.framebuffer, data]);
+    // Use array for O(n) efficiency instead of Buffer.concat O(n²)
+    for (let i = 0; i < data.length; i++) {
+      this.framebuffer.push(data[i]);
+    }
     this.processFrames();
   }
 
@@ -228,6 +273,13 @@ export class TCPClientInterface extends Interface {
    * Processes complete frames from the buffer
    */
   private processFrames(): void {
+    // Enforce buffer size limit to prevent memory exhaustion
+    if (this.framebuffer.length > TCPClientInterface.HDLC_BUFFER_MAX) {
+      rnsLog(`HDLC buffer exceeded maximum size (${TCPClientInterface.HDLC_BUFFER_MAX} bytes), discarding`, LogLevel.WARNING);
+      this.framebuffer = [];
+      return;
+    }
+
     // Standard HDLC framing
     let flagsRemaining = true;
     while (flagsRemaining) {
@@ -235,11 +287,17 @@ export class TCPClientInterface extends Interface {
       if (frameStart !== -1) {
         const frameEnd = this.framebuffer.indexOf(HDLC.FLAG, frameStart + 1);
         if (frameEnd !== -1) {
-          // Extract frame between flags
-          let frame = this.framebuffer.subarray(frameStart + 1, frameEnd);
+          const frameSize = frameEnd - frameStart - 1;
           
-          // Unescape HDLC sequences
-          frame = HDLC.unescape(frame);
+          // Early check: skip if frame is empty
+          if (frameSize === 0) {
+            this.framebuffer.splice(0, frameEnd + 1);
+            continue;
+          }
+          
+          // Extract frame between flags - use Buffer.from() to release memory
+          const frameBytes = this.framebuffer.slice(frameStart + 1, frameEnd);
+          const frame = HDLC.unescape(Buffer.from(frameBytes));
           
           // Process frame if it's large enough
           if (frame.length > 0) {
@@ -247,7 +305,7 @@ export class TCPClientInterface extends Interface {
           }
           
           // Remove processed frame from buffer
-          this.framebuffer = this.framebuffer.subarray(frameEnd);
+          this.framebuffer.splice(0, frameEnd + 1);
         } else {
           flagsRemaining = false;
         }
@@ -325,6 +383,13 @@ export class TCPClientInterface extends Interface {
     if (this.connection) {
       try {
         rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
+        
+        // Remove all event handlers before closing
+        if (this.handlersSetup) {
+          this.connection.removeAllListeners();
+          this.handlersSetup = false;
+        }
+        
         await this.connection.close();
         this.connection = undefined;
       } catch (e) {
@@ -366,10 +431,16 @@ export class TCPServerInterface extends Interface {
   static readonly BITRATE_GUESS = 10 * 1000 * 1000;
   static readonly DEFAULT_IFAC_SIZE = 16;
 
-  owner: any;
+  /** Local IP address to bind to (default: 0.0.0.0 for all interfaces) */
   bindAddress: string = '0.0.0.0';
+  
+  /** Local TCP port to listen on */
   bindPort: number;
+  
+  /** The Node.js TCP server instance */
   server: net.Server | undefined = undefined;
+  
+  /** Map of spawned client interfaces by client address (remoteAddr:remotePort) */
   spawnedInterfaces: Map<string, TCPClientInterface> = new Map();
 
   /**
@@ -415,13 +486,15 @@ export class TCPServerInterface extends Interface {
         this.handleClientConnection(socket);
       });
 
+      // Register error handler BEFORE listen() to catch immediate errors
+      this.server.on('error', (err) => {
+        rnsLog(`Server error: ${err.message}`, LogLevel.ERROR);
+        this.online = false;
+      });
+
       this.server.listen(this.bindPort, this.bindAddress, () => {
         rnsLog(`TCP server listening on ${this.bindAddress}:${this.bindPort}`, LogLevel.INFO);
         this.online = true;
-      });
-
-      this.server.on('error', (err) => {
-        rnsLog(`Server error: ${err.message}`, LogLevel.ERROR);
       });
     } catch (e) {
       rnsLog(`Error starting TCP server: ${(e as Error).message}`, LogLevel.ERROR);
@@ -436,7 +509,34 @@ export class TCPServerInterface extends Interface {
     const clientAddr = `${socket.remoteAddress}:${socket.remotePort}`;
     rnsLog(`New client connection from ${clientAddr}`, LogLevel.VERBOSE);
 
-    // TODO: Create spawned interface for this client
+    try {
+      // Create a minimal config for spawned interface
+      const clientConfig: ValidatedConfig = {
+        name: `${this.name}_client_${clientAddr}`,
+        host: socket.remoteAddress || 'unknown',
+        port: socket.remotePort || 0
+      };
+
+      // Create spawned client interface with existing socket
+      const clientInterface = new TCPClientInterface(clientConfig, socket);
+      
+      // Set transport reference
+      if (this.transport) {
+        clientInterface.transport = this.transport;
+      }
+
+      // Track spawned interface
+      this.spawnedInterfaces.set(clientAddr, clientInterface);
+
+      // Remove from map when client disconnects
+      socket.on('close', () => {
+        rnsLog(`Client ${clientAddr} disconnected`, LogLevel.VERBOSE);
+        this.spawnedInterfaces.delete(clientAddr);
+      });
+    } catch (e) {
+      rnsLog(`Error spawning client interface for ${clientAddr}: ${(e as Error).message}`, LogLevel.ERROR);
+      socket.destroy();
+    }
   }
 
   /**
@@ -445,6 +545,41 @@ export class TCPServerInterface extends Interface {
    */
   processOutgoing(data: Buffer): void {
     // Server doesn't send data directly
+  }
+
+  /**
+   * Detaches the interface and closes the server
+   * @returns {Promise<void>}
+   */
+  async detach(): Promise<void> {
+    this.online = false;
+
+    // Close all spawned client interfaces
+    for (const [clientAddr, clientInterface] of this.spawnedInterfaces) {
+      try {
+        rnsLog(`Detaching client interface ${clientAddr}`, LogLevel.DEBUG);
+        await clientInterface.detach();
+      } catch (e) {
+        rnsLog(`Error detaching client ${clientAddr}: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
+    }
+    this.spawnedInterfaces.clear();
+
+    // Close the server
+    if (this.server) {
+      try {
+        rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
+        await new Promise<void>((resolve, reject) => {
+          this.server!.close((err) => {
+            if (err) reject(err);
+            else resolve();
+          });
+        });
+        this.server = undefined;
+      } catch (e) {
+        rnsLog(`Error while closing server for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
+    }
   }
 
   /**

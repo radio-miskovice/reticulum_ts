@@ -40,6 +40,7 @@ import { IFAC_SALT } from '../Constants';
 import * as dgram from 'dgram';
 import * as os from 'os';
 import { validateConfig, AutoInterfaceSchema, ValidatedConfig } from '../ConfigSchema';
+import { formatIPv6WithZone, getIPv6ZoneId, isWindows } from '../platform_utilities';
 
 interface PeerInfo {
   ifname: string;
@@ -103,22 +104,49 @@ export class AutoInterface extends Interface {
   static readonly MULTI_IF_DEQUE_LEN = 48;
   static readonly MULTI_IF_DEQUE_TTL = 0.75;
 
+  /** Interface name */
   name: string;
+  
+  /** Whether the interface is currently online and operational */
   online: boolean = false;
+  
+  /** Whether finalInit() has completed */
   finalInitDone: boolean = false;
+  
+  /** Map of discovered peers by IPv6 address */
   peers: Map<string, PeerInfo> = new Map();
+  
+  /** List of all link-local IPv6 addresses on adopted interfaces */
   linkLocalAddresses: string[] = [];
+  
+  /** Map of interface name to link-local address */
   adoptedInterfaces: Map<string, string> = new Map();
+  
+  /** Map of interface name to data server socket */
   interfaceServers: Map<string, dgram.Socket> = new Map();
+  
+  /** Map of interface name to last multicast echo timestamp */
   multicastEchoes: Map<string, number> = new Map();
+  
+  /** Map of interface name to initial echo timestamp (for warning detection) */
   initialEchoes: Map<string, number> = new Map();
+  
+  /** Map of interface name to timeout status */
   timedOutInterfaces: Map<string, boolean> = new Map();
-  // spawnedInterfaces inherited from Interface base class as Map<string, Interface>
+  
+  /** Promise chain for write serialization */
   writeLock: Promise<void> = Promise.resolve();
+  
+  /** Deduplication deque for multi-interface packet filtering */
   mifDeque: Buffer[] = [];
+  
+  /** Deduplication deque with timestamps for TTL enforcement */
   mifDequeTimes: Array<[Buffer, number]> = [];
+  
+  /** Flag indicating carrier status has changed */
   carrierChanged: boolean = false;
 
+  /** Shared outbound UDP socket for all peers */
   outboundUdpSocket?: dgram.Socket;
 
   announceRateTarget?: number;
@@ -325,6 +353,12 @@ export class AutoInterface extends Interface {
   private setupDiscoveryListeners(ifname: string, linkLocalAddr: string): void {
     // Setup unicast discovery socket
     const unicastSocket = dgram.createSocket({ type: 'udp6', reuseAddr: true });
+    
+    unicastSocket.on('error', (err) => {
+      rnsLog(`Unicast discovery socket error on ${ifname}: ${err.message}`, LogLevel.ERROR);
+      this.online = false;
+    });
+    
     unicastSocket.bind(this.unicastDiscoveryPort, linkLocalAddr, () => {
       rnsLog(`${this} Creating unicast discovery listener on ${ifname} with address ${linkLocalAddr}`, LogLevel.EXTREME);
       this.discoveryHandler(unicastSocket, ifname, false);
@@ -332,13 +366,21 @@ export class AutoInterface extends Interface {
 
     // Setup multicast discovery socket
     const mcastSocket = dgram.createSocket({ type: 'udp6', reuseAddr: true });
+    
+    mcastSocket.on('error', (err) => {
+      rnsLog(`Multicast discovery socket error on ${ifname}: ${err.message}`, LogLevel.ERROR);
+      this.online = false;
+    });
+    
     mcastSocket.bind(this.discoveryPort, () => {
       rnsLog(`${this} Creating multicast discovery listener on ${ifname} with address ${this.mcastDiscoveryAddress}`, LogLevel.EXTREME);
       try {
         mcastSocket.addMembership(this.mcastDiscoveryAddress, linkLocalAddr);
-        mcastSocket.setMulticastInterface(`::%${ifname}`);
+        const zoneId = getIPv6ZoneId(ifname);
+        mcastSocket.setMulticastInterface(`::%${zoneId}`);
       } catch (e) {
         rnsLog(`Error setting up multicast on ${ifname}: ${(e as Error).message}`, LogLevel.ERROR);
+        this.online = false;
       }
       this.discoveryHandler(mcastSocket, ifname, true);
     });
@@ -381,8 +423,14 @@ export class AutoInterface extends Interface {
    */
   private async announceHandler(ifname: string): Promise<void> {
     while (true) {
-      await this.peerAnnounce(ifname);
-      await this.sleep(this.announceInterval * 1000);
+      try {
+        await this.peerAnnounce(ifname);
+        await this.sleep(this.announceInterval * 1000);
+      } catch (e) {
+        rnsLog(`Error in announce handler for ${ifname}: ${(e as Error).message}`, LogLevel.ERROR);
+        // Continue announcing despite errors
+        await this.sleep(this.announceInterval * 1000);
+      }
     }
   }
 
@@ -392,25 +440,31 @@ export class AutoInterface extends Interface {
    * @returns {Promise<void>}
    */
   private async peerAnnounce(ifname: string): Promise<void> {
+    let announceSocket: dgram.Socket | undefined;
     try {
       const linkLocalAddress = this.adoptedInterfaces.get(ifname);
       if (!linkLocalAddress) return;
 
       const discoveryToken = Cryptography.fullHash(Buffer.concat([this.groupId, Buffer.from(linkLocalAddress, 'utf-8')]));
-      const announceSocket = dgram.createSocket('udp6');
+      announceSocket = dgram.createSocket('udp6');
       
-      announceSocket.setMulticastInterface(`::%${ifname}`);
+      const zoneId = getIPv6ZoneId(ifname);
+      announceSocket.setMulticastInterface(`::%${zoneId}`);
       const sendPromise = new Promise<void>((resolve, reject) => {
-        announceSocket.send(discoveryToken, 0, discoveryToken.length, this.discoveryPort, this.mcastDiscoveryAddress, (err) => {
+        announceSocket!.send(discoveryToken, 0, discoveryToken.length, this.discoveryPort, this.mcastDiscoveryAddress, (err) => {
           if (err) reject(err);
           else resolve();
         });
       });
       await sendPromise;
-      announceSocket.close();
     } catch (e) {
       if (!this.timedOutInterfaces.get(ifname)) {
         rnsLog(`${this} Detected possible carrier loss on ${ifname}: ${(e as Error).message}`, LogLevel.WARNING);
+      }
+    } finally {
+      // Always close the socket
+      if (announceSocket) {
+        announceSocket.close();
       }
     }
   }
@@ -429,8 +483,9 @@ export class AutoInterface extends Interface {
       const discoveryToken = Cryptography.fullHash(Buffer.concat([this.groupId, Buffer.from(linkLocalAddress, 'utf-8')]));
       const announceSocket = dgram.createSocket('udp6');
       
+      const peerAddrWithZone = formatIPv6WithZone(peerAddr, ifname);
       const sendPromise = new Promise<void>((resolve, reject) => {
-        announceSocket.send(discoveryToken, 0, discoveryToken.length, this.unicastDiscoveryPort, `${peerAddr}%${ifname}`, (err) => {
+        announceSocket.send(discoveryToken, 0, discoveryToken.length, this.unicastDiscoveryPort, peerAddrWithZone, (err) => {
           if (err) reject(err);
           else resolve();
         });
@@ -484,16 +539,17 @@ export class AutoInterface extends Interface {
    */
   private async peerJobs(): Promise<void> {
     while (true) {
-      await this.sleep(this.peerJobInterval * 1000);
-      const now = Date.now() / 1000;
-      const timedOutPeers: string[] = [];
+      try {
+        await this.sleep(this.peerJobInterval * 1000);
+        const now = Date.now() / 1000;
+        const timedOutPeers: string[] = [];
 
-      // Check for timed out peers
-      for (const [peerAddr, peer] of this.peers) {
-        if (now > peer.lastHeard + this.peeringTimeout) {
-          timedOutPeers.push(peerAddr);
+        // Check for timed out peers
+        for (const [peerAddr, peer] of this.peers) {
+          if (now > peer.lastHeard + this.peeringTimeout) {
+            timedOutPeers.push(peerAddr);
+          }
         }
-      }
 
       // Remove timed out peers
       for (const peerAddr of timedOutPeers) {
@@ -602,6 +658,16 @@ export class AutoInterface extends Interface {
         if (!multicastEchoReceived) {
           rnsLog(`${this} No multicast echoes received on ${ifname}. The networking hardware or a firewall may be blocking multicast traffic.`, LogLevel.ERROR);
         }
+      }
+      
+      // Reset carrierChanged flag after processing
+      if (this.carrierChanged) {
+        rnsLog(`${this} Carrier status changed, resetting flag`, LogLevel.DEBUG);
+        this.carrierChanged = false;
+      }
+      } catch (e) {
+        rnsLog(`Error in peer jobs: ${(e as Error).message}`, LogLevel.ERROR);
+        // Continue peer management despite errors
       }
     }
   }
@@ -726,8 +792,48 @@ export class AutoInterface extends Interface {
     return false;
   }
 
-  detach(): void {
+  /**
+   * Detaches the interface and closes all sockets
+   * @returns {Promise<void>}
+   */
+  async detach(): Promise<void> {
     this.online = false;
+
+    // Close all interface servers (data sockets)
+    for (const [ifname, socket] of this.interfaceServers) {
+      try {
+        socket.removeAllListeners();
+        socket.close();
+        rnsLog(`Closed data socket for ${ifname}`, LogLevel.DEBUG);
+      } catch (e) {
+        rnsLog(`Error closing data socket for ${ifname}: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
+    }
+    this.interfaceServers.clear();
+
+    // Close outbound UDP socket if it exists
+    if (this.outboundUdpSocket) {
+      try {
+        this.outboundUdpSocket.removeAllListeners();
+        this.outboundUdpSocket.close();
+        this.outboundUdpSocket = undefined;
+      } catch (e) {
+        rnsLog(`Error closing outbound UDP socket: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
+    }
+
+    // Detach all spawned peer interfaces
+    for (const [_, peerInterface] of this.spawnedInterfaces!) {
+      try {
+        (peerInterface as AutoInterfacePeer).detach();
+        (peerInterface as AutoInterfacePeer).teardown();
+      } catch (e) {
+        rnsLog(`Error detaching peer interface: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
+    }
+    this.spawnedInterfaces!.clear();
+
+    rnsLog(`${this} detached`, LogLevel.DEBUG);
   }
 
   /**
@@ -745,19 +851,46 @@ export class AutoInterface extends Interface {
 }
 
 export class AutoInterfacePeer extends Interface {
+  /** Peer's IPv6 address */
   addr: string;
+  
+  /** Interface name where peer was discovered */
   ifname: string;
+  
+  /** Cached peer address with scope (addr%ifname) */
   peerAddr?: string;
+  
+  /** Interface access size for authentication */
   ifacSize?: number;
+  
+  /** Network name for interface authentication */
   ifacNetname?: string;
+  
+  /** Network key for interface authentication */
   ifacNetkey?: string;
+  
+  /** Derived interface key for authentication */
   ifacKey?: Buffer;
+  
+  /** Interface identity for authentication */
   ifacIdentity?: Identity;
+  
+  /** Interface signature for authentication */
   ifacSignature?: Buffer;
+  
+  /** Target announce rate for rate limiting */
   announceRateTarget?: number;
+  
+  /** Grace period for announce rate limiting */
   announceRateGrace?: number;
+  
+  /** Penalty for announce rate violations */
   announceRatePenalty?: number;
+  
+  /** Interface mode (access control) */
   mode?: number;
+  
+  /** Promise chain for write serialization */
   writeLock: Promise<void> = Promise.resolve();
 
   /**
@@ -832,14 +965,21 @@ export class AutoInterfacePeer extends Interface {
    */
   processOutgoing(data: Buffer): void {
     if (this.online) {
-      this.writeLock = this.writeLock.then(async () => {
+      // Isolate each write operation's promise chain to prevent error propagation
+      const writeOperation = (async () => {
         try {
           if (!(this.parentInterface as AutoInterface).outboundUdpSocket) {
             (this.parentInterface as AutoInterface).outboundUdpSocket = dgram.createSocket('udp6');
+            
+            // Add error handler to prevent uncaught errors
+            (this.parentInterface as AutoInterface).outboundUdpSocket!.on('error', (err) => {
+              rnsLog(`Outbound UDP socket error: ${err.message}`, LogLevel.ERROR);
+              this.online = false;
+            });
           }
           
           if (!this.peerAddr) {
-            this.peerAddr = `${this.addr}%${this.ifname}`;
+            this.peerAddr = formatIPv6WithZone(this.addr, this.ifname);
           }
 
           const sendPromise = new Promise<void>((resolve, reject) => {
@@ -854,7 +994,13 @@ export class AutoInterfacePeer extends Interface {
           (this.parentInterface as AutoInterface).txb += data.length;
         } catch (e) {
           rnsLog(`Could not transmit on ${this}. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
+          this.online = false;
         }
+      })();
+      
+      // Chain to writeLock but isolate errors
+      this.writeLock = this.writeLock.then(() => writeOperation).catch(() => {
+        // Error already logged in writeOperation, just prevent chain break
       });
     }
   }
