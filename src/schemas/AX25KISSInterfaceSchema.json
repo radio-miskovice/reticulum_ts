@@ -1,4 +1,11 @@
 {
+  "carrier": {
+    "type": "string",
+    "required": false,
+    "enum": ["tcp", "serial"],
+    "target": "carrier",
+    "description": "Connection type: 'tcp' for network, 'serial' for USB/UART (auto-detected if not specified)"
+  },
   "preamble": {
     "type": "integer",
     "required": false,
@@ -39,14 +46,27 @@
     "required": false,
     "default": "localhost",
     "target": "host",
-    "description": "TCP hostname or IP address for KISS TNC connection"
+    "description": "TCP hostname or IP address for KISS TNC connection (TCP mode)"
   },
   "port": {
     "type": "integer",
     "required": false,
     "default": 8001,
     "target": "port",
-    "description": "TCP port for KISS TNC connection"
+    "description": "TCP port for KISS TNC connection (TCP mode)"
+  },
+  "serialport": {
+    "type": "string",
+    "required": false,
+    "target": "serialport",
+    "description": "Serial port device path (Serial mode, e.g., /dev/ttyUSB0, COM3)"
+  },
+  "speed": {
+    "type": "integer",
+    "required": false,
+    "default": 115200,
+    "target": "speed",
+    "description": "Serial port baud rate (Serial mode)"
   },
   "callsign": {
     "type": "string",

@@ -622,6 +622,13 @@ export const AutoInterfaceSchema: ConfigSchema = {
  * AX25KISSInterface configuration schema
  */
 export const AX25KISSInterfaceSchema: ConfigSchema = {
+  carrier: {
+    type: "string",
+    required: false,
+    enum: ["tcp", "serial"],
+    target: "carrier",
+    description: "Connection type: 'tcp' for network, 'serial' for USB/UART (auto-detected if not specified)",
+  },
   preamble: {
     type: "integer",
     required: false,
@@ -662,14 +669,27 @@ export const AX25KISSInterfaceSchema: ConfigSchema = {
     required: false,
     default: "localhost",
     target: "host",
-    description: "TCP hostname or IP address for KISS TNC connection",
+    description: "TCP hostname or IP address for KISS TNC connection (TCP mode)",
   },
   port: {
     type: "integer",
     required: false,
     default: 8001,
     target: "port",
-    description: "TCP port for KISS TNC connection",
+    description: "TCP port for KISS TNC connection (TCP mode)",
+  },
+  serialport: {
+    type: "string",
+    required: false,
+    target: "serialport",
+    description: "Serial port device path (Serial mode, e.g., /dev/ttyUSB0, COM3)",
+  },
+  speed: {
+    type: "integer",
+    required: false,
+    default: 115200,
+    target: "speed",
+    description: "Serial port baud rate (Serial mode)",
   },
   callsign: {
     type: "string",
@@ -919,7 +939,7 @@ export const RNodeInterfaceSchema: ConfigSchema = {
     required: false,
     default: "/dev/ttyUSB0",
     target: "port",
-    description: "Serial port device path",
+    description: "Connection string: serial path (/dev/ttyUSB0), tcp://host:port, or ble://name/address",
   },
   frequency: {
     type: "integer",
@@ -960,6 +980,12 @@ export const RNodeInterfaceSchema: ConfigSchema = {
 
 /**
  * RNodeMultiInterface configuration schema
+ * 
+ * Note: Sub-interface configuration is expected as a nested array structure.
+ * Each sub-interface should have: name, frequency, bandwidth, txpower, sf, cr, flowControl.
+ * The actual parsing of sub-interface nested configurations should be handled
+ * by the RNodeMultiInterface constructor, as ConfigSchema doesn't support
+ * complex nested object validation for array items.
  */
 export const RNodeMultiInterfaceSchema: ConfigSchema = {
   port: {
@@ -967,8 +993,10 @@ export const RNodeMultiInterfaceSchema: ConfigSchema = {
     required: false,
     default: "/dev/ttyUSB0",
     target: "port",
-    description: "Serial port device path",
+    description: "Connection string: serial path (/dev/ttyUSB0), tcp://host:port, or ble://name/address",
   },
+  // Note: subinterfaces configuration is parsed manually in constructor
+  // Expected format: config should contain nested sections for each sub-interface
 };
 
 /**

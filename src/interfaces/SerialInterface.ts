@@ -33,7 +33,7 @@
 import { Interface, HDLC } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import { ValidatedConfig } from '../ConfigSchema';
-import { SerialPort } from 'serialport';
+import { SerialConnection, SerialConfig } from './PhysicalConnection';
 
 /**
  * Generic serial interface using HDLC framing protocol.
@@ -70,9 +70,11 @@ export class SerialInterface extends Interface {
   parity: string = 'N';
   stopbits: number = 1;
   timeout: number = 100;
-  serial?: SerialPort;
+  connection?: SerialConnection;
   bitrate: number;
   panicOnInterfaceError: boolean;
+  private shouldReconnect: boolean = true;
+  private reconnecting: boolean = false;
 
   /**
    * Creates a SerialInterface instance
@@ -104,20 +106,23 @@ export class SerialInterface extends Interface {
   finalInit(): void {
     try {
       this.openPort();
+      // configureDevice() will be called after connection opens successfully
+      // Give it time to open
+      setTimeout(() => {
+        if (this.connection?.isConnected()) {
+          this.configureDevice();
+        } else {
+          throw new Error('Could not open serial port');
+        }
+      }, 600);
     } catch (e) {
       rnsLog(`Could not open serial port for interface ${this}`, LogLevel.ERROR);
       throw e;
     }
-
-    if (this.serial?.isOpen) {
-      this.configureDevice();
-    } else {
-      throw new Error('Could not open serial port');
-    }
   }
 
   /**
-   * Opens the serial port
+   * Opens the serial port using SerialConnection
    * @returns {void}
    */
   openPort(): void {
@@ -132,29 +137,59 @@ export class SerialInterface extends Interface {
       parityValue = 'odd';
     }
 
-    this.serial = new SerialPort({
+    const config: SerialConfig = {
       path: this.port,
       baudRate: this.speed,
       dataBits: this.databits as 5 | 6 | 7 | 8,
       parity: parityValue,
-      stopBits: this.stopbits as 1 | 2,
-      autoOpen: true
+      stopBits: this.stopbits as 1 | 2
+    };
+
+    this.connection = new SerialConnection(config);
+    this.setupConnectionHandlers();
+
+    // Open connection
+    this.connection.open().then(() => {
+      rnsLog(`Serial port ${this.port} opened`, LogLevel.VERBOSE);
+    }).catch(err => {
+      rnsLog(`Failed to open serial port: ${err.message}`, LogLevel.ERROR);
+      this.online = false;
+    });
+  }
+
+  /**
+   * Sets up event handlers for the SerialConnection
+   * @returns {void}
+   * @private
+   */
+  private setupConnectionHandlers(): void {
+    if (!this.connection) return;
+
+    // Handle incoming data - parse HDLC frames
+    this.connection.on('data', (chunk: Buffer) => {
+      this.handleHdlcData(chunk);
     });
 
-    // Set up error handler
-    this.serial.on('error', (err) => {
+    // Handle disconnect - trigger reconnection
+    this.connection.on('disconnect', () => {
+      rnsLog(`Serial port ${this.port} disconnected`, LogLevel.WARNING);
+      this.online = false;
+
+      if (this.shouldReconnect && !this.reconnecting) {
+        this.reconnectPort();
+      }
+    });
+
+    // Handle connection errors
+    this.connection.on('error', (err: Error) => {
       rnsLog(`Serial port error: ${err.message}`, LogLevel.ERROR);
       this.online = false;
     });
 
-    // Set up close handler
-    this.serial.on('close', () => {
-      rnsLog(`Serial port ${this.port} closed`, LogLevel.VERBOSE);
-      this.online = false;
-      this.reconnectPort();
+    // Handle successful connection
+    this.connection.on('connect', () => {
+      rnsLog(`Serial connection established for ${this}`, LogLevel.VERBOSE);
     });
-
-    rnsLog(`Serial port ${this.port} opened`, LogLevel.VERBOSE);
   }
 
   /**
@@ -162,9 +197,10 @@ export class SerialInterface extends Interface {
    * @returns {void}
    */
   configureDevice(): void {
-    setTimeout(() => {
-      this.readLoop();
-    }, 500);
+    if (!this.connection || !this.connection.isConnected()) {
+      rnsLog('Cannot configure device: connection not open', LogLevel.ERROR);
+      return;
+    }
 
     this.online = true;
     rnsLog(`Serial port ${this.port} is now open`, LogLevel.VERBOSE);
@@ -186,7 +222,7 @@ export class SerialInterface extends Interface {
    * @returns {void}
    */
   processOutgoing(data: Buffer): void {
-    if (!this.online) return;
+    if (!this.online || !this.connection || !this.connection.isConnected()) return;
 
     const frameData = Buffer.concat([
       Buffer.from([HDLC.FLAG]),
@@ -194,71 +230,64 @@ export class SerialInterface extends Interface {
       Buffer.from([HDLC.FLAG])
     ]);
 
-    if (this.serial?.isOpen) {
-      this.serial.write(frameData, (err) => {
-        if (err) {
-          rnsLog(`Error writing to serial port: ${err.message}`, LogLevel.ERROR);
-          this.online = false;
-        }
-      });
-    }
+    this.connection.write(frameData).catch(err => {
+      rnsLog(`Error writing to serial port: ${err.message}`, LogLevel.ERROR);
+      this.online = false;
+    });
+
     this.txb += frameData.length;
   }
 
+  // State machine variables for HDLC parsing (persisted across chunks)
+  private inFrame: boolean = false;
+  private escape: boolean = false;
+  private dataBuffer: Buffer = Buffer.alloc(0);
+
   /**
-   * Main read loop
+   * Handles incoming HDLC data chunks from connection
+   * @param {Buffer} chunk - Data chunk received from serial connection
    * @returns {void}
+   * @private
    */
-  private readLoop(): void {
-    if (!this.serial) {
-      rnsLog('Cannot start read loop: serial port not available', LogLevel.ERROR);
-      return;
-    }
+  private handleHdlcData(chunk: Buffer): void {
+    try {
+      for (let i = 0; i < chunk.length; i++) {
+        const byte = chunk[i];
 
-    let inFrame = false;
-    let escape = false;
-    let dataBuffer = Buffer.alloc(0);
-
-    this.serial.on('data', (chunk: Buffer) => {
-      try {
-        for (let i = 0; i < chunk.length; i++) {
-          const byte = chunk[i];
-
-          if (inFrame && byte === HDLC.FLAG) {
-            // End of frame
-            inFrame = false;
-            if (dataBuffer.length > 0) {
-              this.processIncoming(dataBuffer);
-              dataBuffer = Buffer.alloc(0);
-            }
-          } else if (byte === HDLC.FLAG) {
-            // Start of frame
-            inFrame = true;
-            dataBuffer = Buffer.alloc(0);
-            escape = false;
-          } else if (inFrame && dataBuffer.length < this.hwMtu) {
-            if (byte === HDLC.ESC) {
-              escape = true;
-            } else {
-              let actualByte = byte;
-              if (escape) {
-                if (byte === (HDLC.FLAG ^ HDLC.ESC_MASK)) {
-                  actualByte = HDLC.FLAG;
-                }
-                if (byte === (HDLC.ESC ^ HDLC.ESC_MASK)) {
-                  actualByte = HDLC.ESC;
-                }
-                escape = false;
+        if (this.inFrame && byte === HDLC.FLAG) {
+          // End of frame
+          this.inFrame = false;
+          if (this.dataBuffer.length > 0) {
+            this.processIncoming(this.dataBuffer);
+            this.dataBuffer = Buffer.alloc(0);
+          }
+        } else if (byte === HDLC.FLAG) {
+          // Start of frame
+          this.inFrame = true;
+          this.dataBuffer = Buffer.alloc(0);
+          this.escape = false;
+        } else if (this.inFrame && this.dataBuffer.length < this.hwMtu) {
+          if (byte === HDLC.ESC) {
+            this.escape = true;
+          } else {
+            let actualByte = byte;
+            if (this.escape) {
+              if (byte === (HDLC.FLAG ^ HDLC.ESC_MASK)) {
+                actualByte = HDLC.FLAG;
               }
-              dataBuffer = Buffer.concat([dataBuffer, Buffer.from([actualByte])]);
+              if (byte === (HDLC.ESC ^ HDLC.ESC_MASK)) {
+                actualByte = HDLC.ESC;
+              }
+              this.escape = false;
             }
+            this.dataBuffer = Buffer.concat([this.dataBuffer, Buffer.from([actualByte])]);
           }
         }
-      } catch (e) {
-        rnsLog(`Error in read loop: ${(e as Error).message}`, LogLevel.ERROR);
-        this.online = false;
       }
-    });
+    } catch (e) {
+      rnsLog(`Error processing HDLC data: ${(e as Error).message}`, LogLevel.ERROR);
+      this.online = false;
+    }
   }
 
   /**
@@ -266,27 +295,59 @@ export class SerialInterface extends Interface {
    * @returns {Promise<void>}
    */
   private async reconnectPort(): Promise<void> {
-    while (!this.online) {
-      await new Promise(resolve => setTimeout(resolve, 5000));
-      rnsLog(
-        `Attempting to reconnect serial port ${this.port} for ${this}...`,
-        LogLevel.VERBOSE
-      );
+    if (this.reconnecting) return;
 
+    this.reconnecting = true;
+    const RECONNECT_DELAY = 5000; // 5 seconds
+
+    while (!this.online && this.shouldReconnect) {
       try {
-        this.openPort();
-        if (this.serial?.isOpen) {
-          this.configureDevice();
+        await new Promise(resolve => setTimeout(resolve, RECONNECT_DELAY));
+
+        rnsLog(
+          `Attempting to reconnect serial port ${this.port} for ${this}...`,
+          LogLevel.VERBOSE
+        );
+
+        if (this.connection) {
+          await this.connection.open();
+          // Wait briefly then configure
+          setTimeout(() => {
+            this.configureDevice();
+          }, 500);
         }
       } catch (e) {
         rnsLog(
-          `Error while reconnecting port, the contained exception was: ${(e as Error).message}`,
-          LogLevel.ERROR
+          `Error while reconnecting port: ${(e as Error).message}`,
+          LogLevel.DEBUG
         );
       }
     }
 
-    rnsLog(`Reconnected serial port for ${this}`, LogLevel.INFO);
+    this.reconnecting = false;
+
+    if (this.online) {
+      rnsLog(`Reconnected serial port for ${this}`, LogLevel.INFO);
+    }
+  }
+
+  /**
+   * Detaches the interface and closes the connection
+   * @returns {Promise<void>}
+   */
+  async detach(): Promise<void> {
+    this.shouldReconnect = false;
+    this.online = false;
+
+    if (this.connection) {
+      try {
+        rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
+        await this.connection.close();
+        this.connection = undefined;
+      } catch (e) {
+        rnsLog(`Error while closing connection for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
+    }
   }
 
   /**

@@ -31,8 +31,9 @@
 // TypeScript implementation of the original AX25KISSInterface.py from Reticulum
 
 import { Interface } from './Interface';
-import * as net from 'net';
+import { PhysicalConnection, TCPConnection, TCPConfig, SerialConnection, SerialConfig } from './PhysicalConnection';
 import { ValidatedConfig } from '../ConfigSchema';
+import { rnsLog, LogLevel } from '../RNS';
 
 /**
  * KISS protocol constants for AX25 radio communication.
@@ -87,16 +88,22 @@ class AX25 {
  * the KISS protocol, enabling packet radio communication through AX.25 protocol. It's
  * commonly used for radio mesh networking with systems like Packet Radio and APRS.
  * 
+ * Supports two transport mechanisms:
+ * - Serial connections (USB/UART) - Direct connection to TNC hardware
+ * - TCP connections (network) - Remote TNC access via TCP/IP
+ * 
  * Features:
  * - AX.25 frame formatting and validation
  * - KISS protocol encoding and decoding
  * - Source and destination callsign configuration
  * - CRC error detection
- * - Serial port communication with configurable timeout
+ * - Serial or TCP communication with configurable parameters
+ * - Automatic carrier detection from configuration
  * 
  * Configuration requires:
- * - port: Serial port device path (e.g., /dev/ttyUSB0)
- * - speed: Serial port baud rate
+ * - carrier: 'serial' or 'tcp' (auto-detected if not specified)
+ * - For serial: serialport (device path), speed (baud rate)
+ * - For TCP: host (hostname/IP), port (port number)
  * - src_call: Source AX.25 callsign
  * - src_ssid: Source SSID (0-15)
  * - dst_call: Destination AX.25 callsign
@@ -108,9 +115,12 @@ export class AX25KISSInterface extends Interface {
   static readonly DEFAULT_IFAC_SIZE = 8;
   static readonly HW_MTU = 564;
 
-  private host: string;
-  private port: number;
-  private socket?: net.Socket;
+  private connection?: PhysicalConnection;
+  private carrierType: 'tcp' | 'serial';
+  private host?: string;
+  private port?: number;
+  private serialPort?: string;
+  private serialSpeed?: number;
   name: string;
   private srcCall: Buffer;
   private srcSsid: number;
@@ -130,7 +140,7 @@ export class AX25KISSInterface extends Interface {
   private slottime: number;
 
   /**
-   * Create a new AX25KISSInterface for serial TNC devices via KISS protocol
+   * Create a new AX25KISSInterface for TNC devices via KISS protocol
    * @param config Validated configuration object
    */
   constructor(config: ValidatedConfig) {
@@ -144,6 +154,9 @@ export class AX25KISSInterface extends Interface {
     const flowControl = config.flow_control;
     const host = config.host;
     const port = config.port;
+    const serialPort = config.serialport;
+    const serialSpeed = config.speed;
+    const carrier = config.carrier;
     const callsign = config.callsign;
     const ssid = config.ssid;
 
@@ -156,6 +169,8 @@ export class AX25KISSInterface extends Interface {
     this.dstSsid = 0;
     this.host = host;
     this.port = port;
+    this.serialPort = serialPort;
+    this.serialSpeed = serialSpeed || 115200;
     this.timeout = 100;
     this.bitrate = AX25KISSInterface.BITRATE_GUESS;
     this.flowControl = flowControl;
@@ -172,34 +187,152 @@ export class AX25KISSInterface extends Interface {
     if (this.srcSsid < 0 || this.srcSsid > 15) {
       throw new Error(`Invalid SSID for ${this.toString()}`);
     }
+
+    // Detect carrier type
+    this.carrierType = this.detectCarrierType(carrier);
+
+    // Detect carrier type
+    this.carrierType = this.detectCarrierType(carrier);
+  }
+
+  /**
+   * Detect the carrier type from configuration
+   * @param {string | undefined} explicitCarrier - Explicitly specified carrier type
+   * @returns {'tcp' | 'serial'} The detected carrier type
+   * @throws {Error} If configuration is ambiguous or incomplete
+   */
+  private detectCarrierType(explicitCarrier?: string): 'tcp' | 'serial' {
+    // If carrier is explicitly specified, validate and use it
+    if (explicitCarrier) {
+      const carrierLower = explicitCarrier.toLowerCase();
+      if (carrierLower !== 'tcp' && carrierLower !== 'serial') {
+        throw new Error(`Invalid carrier type '${explicitCarrier}' for ${this.toString()}. Must be 'tcp' or 'serial'.`);
+      }
+      return carrierLower as 'tcp' | 'serial';
+    }
+
+    // Auto-detect based on configuration options present
+    const hasTcpConfig = this.host !== undefined || this.port !== undefined;
+    const hasSerialConfig = this.serialPort !== undefined || this.serialSpeed !== undefined;
+
+    // Check for ambiguous configuration
+    if (hasTcpConfig && hasSerialConfig) {
+      throw new Error(
+        `Ambiguous configuration for ${this.toString()}: both TCP (host/port) and ` +
+        `Serial (serialport/speed) options are present. Please specify 'carrier' explicitly.`
+      );
+    }
+
+    // Detect based on which options are present
+    if (hasSerialConfig) {
+      if (!this.serialPort) {
+        throw new Error(`Serial carrier detected but 'serialport' is not specified for ${this.toString()}`);
+      }
+      rnsLog(`${this.toString()} using serial carrier (auto-detected)`, LogLevel.VERBOSE);
+      return 'serial';
+    }
+
+    // Default to TCP if no serial config present
+    rnsLog(`${this.toString()} using TCP carrier (default)`, LogLevel.VERBOSE);
+    return 'tcp';
   }
 
   /**
    * Initialize the interface after registration
-   * @returns {void}
+   * @returns {Promise<void>}
    */
-  finalInit(): void {
-    this.openSocket();
+  async finalInit(): Promise<void> {
+    await this.openConnection();
   }
 
   /**
-   * Establish a TCP connection to the KISS interface device
-   * @returns {void}
+   * Establish a connection to the KISS TNC device (TCP or Serial)
+   * @returns {Promise<void>}
    */
-  private openSocket(): void {
-    console.log(`Opening TCP connection to ${this.host}:${this.port}...`);
-    
-    this.socket = net.createConnection({
-      host: this.host,
-      port: this.port,
+  private async openConnection(): Promise<void> {
+    try {
+      if (this.carrierType === 'serial') {
+        await this.openSerialConnection();
+      } else {
+        await this.openTCPConnection();
+      }
+    } catch (e) {
+      rnsLog(`Failed to open connection for ${this.toString()}: ${(e as Error).message}`, LogLevel.ERROR);
+      throw e;
+    }
+  }
+
+  /**
+   * Open a serial connection to the KISS TNC
+   * @returns {Promise<void>}
+   */
+  private async openSerialConnection(): Promise<void> {
+    if (!this.serialPort) {
+      throw new Error(`Serial port not specified for ${this.toString()}`);
+    }
+
+    rnsLog(`Opening serial connection to ${this.serialPort} at ${this.serialSpeed} baud...`, LogLevel.VERBOSE);
+
+    const config: SerialConfig = {
+      path: this.serialPort,
+      baudRate: this.serialSpeed!,
+      dataBits: 8,
+      stopBits: 1,
+      parity: 'none'
+    };
+
+    this.connection = new SerialConnection(config);
+    this.setupConnectionHandlers();
+
+    await this.connection.open();
+    await this.configureDevice();
+  }
+
+  /**
+   * Open a TCP connection to the KISS TNC
+   * @returns {Promise<void>}
+   */
+  private async openTCPConnection(): Promise<void> {
+    const host = this.host || 'localhost';
+    const port = this.port || 8001;
+
+    rnsLog(`Opening TCP connection to ${host}:${port}...`, LogLevel.VERBOSE);
+
+    const config: TCPConfig = {
+      host,
+      port,
+      timeout: 5000,
+      keepAlive: true
+    };
+
+    this.connection = new TCPConnection(config);
+    this.setupConnectionHandlers();
+
+    await this.connection.open();
+    await this.configureDevice();
+  }
+
+  /**
+   * Set up event handlers for the PhysicalConnection
+   * @private
+   */
+  private setupConnectionHandlers(): void {
+    if (!this.connection) return;
+
+    this.connection.on('data', (data: Buffer) => {
+      this.handleKissData(data);
     });
 
-    this.socket.on('connect', () => {
-      this.configureDevice();
+    this.connection.on('disconnect', () => {
+      this.online = false;
+      rnsLog(`Connection to ${this.toString()} was closed, attempting to reconnect...`, LogLevel.WARNING);
+      this.reconnect().catch(e => {
+        rnsLog(`Failed to reconnect: ${(e as Error).message}`, LogLevel.ERROR);
+      });
     });
 
-    this.socket.on('error', (err) => {
-      console.error(`TCP connection error: ${err.message}`);
+    this.connection.on('error', (err: Error) => {
+      rnsLog(`Connection error for ${this.toString()}: ${err.message}`, LogLevel.ERROR);
       this.online = false;
     });
   }
@@ -211,11 +344,10 @@ export class AX25KISSInterface extends Interface {
   private async configureDevice(): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, 2000));
     
-    this.readLoop();
     this.online = true;
     
-    console.log(`TCP connection to ${this.host}:${this.port} established`);
-    console.log('Configuring AX.25 KISS interface parameters...');
+    rnsLog(`Connection to ${this.toString()} established`, LogLevel.VERBOSE);
+    rnsLog('Configuring AX.25 KISS interface parameters...', LogLevel.DEBUG);
     
     await this.setPreamble(this.preamble);
     await this.setTxTail(this.txtail);
@@ -224,7 +356,7 @@ export class AX25KISSInterface extends Interface {
     await this.setFlowControl(this.flowControl);
     
     this.interfaceReady = true;
-    console.log('AX.25 KISS interface configured');
+    rnsLog('AX.25 KISS interface configured', LogLevel.VERBOSE);
   }
 
   /**
@@ -238,7 +370,7 @@ export class AX25KISSInterface extends Interface {
     preambleValue = Math.max(0, Math.min(255, preambleValue));
 
     const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_TXDELAY, preambleValue, KISS.FEND]);
-    await this.writeSocket(kissCommand);
+    await this.writeConnection(kissCommand);
   }
 
   /**
@@ -252,7 +384,7 @@ export class AX25KISSInterface extends Interface {
     txtailValue = Math.max(0, Math.min(255, txtailValue));
 
     const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_TXTAIL, txtailValue, KISS.FEND]);
-    await this.writeSocket(kissCommand);
+    await this.writeConnection(kissCommand);
   }
 
   /**
@@ -263,7 +395,7 @@ export class AX25KISSInterface extends Interface {
   private async setPersistence(persistence: number): Promise<void> {
     const persistenceValue = Math.max(0, Math.min(255, persistence));
     const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_P, persistenceValue, KISS.FEND]);
-    await this.writeSocket(kissCommand);
+    await this.writeConnection(kissCommand);
   }
 
   /**
@@ -277,7 +409,7 @@ export class AX25KISSInterface extends Interface {
     slottimeValue = Math.max(0, Math.min(255, slottimeValue));
 
     const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_SLOTTIME, slottimeValue, KISS.FEND]);
-    await this.writeSocket(kissCommand);
+    await this.writeConnection(kissCommand);
   }
 
   /**
@@ -287,25 +419,19 @@ export class AX25KISSInterface extends Interface {
    */
   private async setFlowControl(flowControl: boolean): Promise<void> {
     const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_READY, 0x01, KISS.FEND]);
-    await this.writeSocket(kissCommand);
+    await this.writeConnection(kissCommand);
   }
 
   /**
-   * Write data to the TCP socket
+   * Write data to the connection
    * @param {Buffer} data - The data to write
    * @returns {Promise<void>}
    */
-  private writeSocket(data: Buffer): Promise<void> {
-    return new Promise((resolve, reject) => {
-      if (!this.socket) {
-        reject(new Error('TCP connection not open'));
-        return;
-      }
-      this.socket.write(data, (err) => {
-        if (err) reject(err);
-        else resolve();
-      });
-    });
+  private async writeConnection(data: Buffer): Promise<void> {
+    if (!this.connection) {
+      throw new Error('Connection not open');
+    }
+    await this.connection.write(data);
   }
 
   /**
@@ -371,7 +497,9 @@ export class AX25KISSInterface extends Interface {
         Buffer.from([KISS.FEND])
       ]);
 
-      this.socket?.write(kissFrame);
+      this.connection?.write(kissFrame).catch(e => {
+        rnsLog(`Error writing to ${this.toString()}: ${(e as Error).message}`, LogLevel.ERROR);
+      });
       this.txb += datalen;
     } else {
       this.queue(data);
@@ -421,96 +549,109 @@ export class AX25KISSInterface extends Interface {
   }
 
   /**
-   * Main read loop for receiving and processing KISS frames from the TNC
+   * Handle incoming KISS data from the connection and process KISS frames
+   * @param {Buffer} chunk - Raw data from the connection
    * @returns {void}
    */
-  private readLoop(): void {
-    let inFrame = false;
-    let escape = false;
-    let command = KISS.CMD_UNKNOWN;
-    let dataBuffer = Buffer.alloc(0);
-    let lastReadMs = Date.now();
+  private handleKissData(chunk: Buffer): void {
+    // Process state machine for KISS frame parsing
+    if (!this.kissState) {
+      this.kissState = {
+        inFrame: false,
+        escape: false,
+        command: KISS.CMD_UNKNOWN,
+        dataBuffer: Buffer.alloc(0),
+        lastReadMs: Date.now()
+      };
+    }
 
-    this.socket?.on('data', (chunk: Buffer) => {
-      for (let i = 0; i < chunk.length; i++) {
-        const byte = chunk[i];
-        lastReadMs = Date.now();
+    const state = this.kissState;
 
-        if (inFrame && byte === KISS.FEND && command === KISS.CMD_DATA) {
-          inFrame = false;
-          this.processIncoming(dataBuffer);
-        } else if (byte === KISS.FEND) {
-          inFrame = true;
-          command = KISS.CMD_UNKNOWN;
-          dataBuffer = Buffer.alloc(0);
-        } else if (inFrame && dataBuffer.length < AX25KISSInterface.HW_MTU + AX25.HEADER_SIZE) {
-          if (dataBuffer.length === 0 && command === KISS.CMD_UNKNOWN) {
-            command = byte & 0x0F;
-          } else if (command === KISS.CMD_DATA) {
-            if (byte === KISS.FESC) {
-              escape = true;
-            } else {
-              if (escape) {
-                if (byte === KISS.TFEND) {
-                  dataBuffer = Buffer.concat([dataBuffer, Buffer.from([KISS.FEND])]);
-                } else if (byte === KISS.TFESC) {
-                  dataBuffer = Buffer.concat([dataBuffer, Buffer.from([KISS.FESC])]);
-                } else {
-                  dataBuffer = Buffer.concat([dataBuffer, Buffer.from([byte])]);
-                }
-                escape = false;
+    for (let i = 0; i < chunk.length; i++) {
+      const byte = chunk[i];
+      state.lastReadMs = Date.now();
+
+      if (state.inFrame && byte === KISS.FEND && state.command === KISS.CMD_DATA) {
+        state.inFrame = false;
+        this.processIncoming(state.dataBuffer);
+      } else if (byte === KISS.FEND) {
+        state.inFrame = true;
+        state.command = KISS.CMD_UNKNOWN;
+        state.dataBuffer = Buffer.alloc(0);
+      } else if (state.inFrame && state.dataBuffer.length < AX25KISSInterface.HW_MTU + AX25.HEADER_SIZE) {
+        if (state.dataBuffer.length === 0 && state.command === KISS.CMD_UNKNOWN) {
+          state.command = byte & 0x0F;
+        } else if (state.command === KISS.CMD_DATA) {
+          if (byte === KISS.FESC) {
+            state.escape = true;
+          } else {
+            if (state.escape) {
+              if (byte === KISS.TFEND) {
+                state.dataBuffer = Buffer.concat([state.dataBuffer, Buffer.from([KISS.FEND])]);
+              } else if (byte === KISS.TFESC) {
+                state.dataBuffer = Buffer.concat([state.dataBuffer, Buffer.from([KISS.FESC])]);
               } else {
-                dataBuffer = Buffer.concat([dataBuffer, Buffer.from([byte])]);
+                state.dataBuffer = Buffer.concat([state.dataBuffer, Buffer.from([byte])]);
               }
+              state.escape = false;
+            } else {
+              state.dataBuffer = Buffer.concat([state.dataBuffer, Buffer.from([byte])]);
             }
-          } else if (command === KISS.CMD_READY) {
-            this.processQueue();
           }
-        }
-      }
-    });
-
-    const checkTimeout = setInterval(() => {
-      const timeSinceLast = Date.now() - lastReadMs;
-      if (dataBuffer.length > 0 && timeSinceLast > this.timeout) {
-        dataBuffer = Buffer.alloc(0);
-        inFrame = false;
-        command = KISS.CMD_UNKNOWN;
-        escape = false;
-      }
-
-      if (this.flowControl && !this.interfaceReady) {
-        if (Date.now() / 1000 > this.flowControlLocked + this.flowControlTimeout) {
-          console.warn(`Interface ${this.toString()} is unlocking flow control due to time-out.`);
+        } else if (state.command === KISS.CMD_READY) {
           this.processQueue();
         }
       }
-    }, 50);
+    }
 
-    this.socket?.on('close', () => {
-      clearInterval(checkTimeout);
-      this.online = false;
-      this.reconnectSocket();
-    });
+    // Check for timeout
+    const timeSinceLast = Date.now() - state.lastReadMs;
+    if (state.dataBuffer.length > 0 && timeSinceLast > this.timeout) {
+      state.dataBuffer = Buffer.alloc(0);
+      state.inFrame = false;
+      state.command = KISS.CMD_UNKNOWN;
+      state.escape = false;
+    }
+
+    // Check flow control timeout
+    if (this.flowControl && !this.interfaceReady) {
+      if (Date.now() / 1000 > this.flowControlLocked + this.flowControlTimeout) {
+        rnsLog(`Interface ${this.toString()} is unlocking flow control due to time-out.`, LogLevel.WARNING);
+        this.processQueue();
+      }
+    }
   }
 
   /**
-   * Attempt to reconnect the TCP socket with exponential backoff
+   * Attempt to reconnect the connection with exponential backoff
    * @returns {Promise<void>}
    */
-  private async reconnectSocket(): Promise<void> {
+  private async reconnect(): Promise<void> {
     while (!this.online) {
       await new Promise(resolve => setTimeout(resolve, 5000));
-      console.log(`Attempting to reconnect to ${this.host}:${this.port}...`);
+      rnsLog(`Attempting to reconnect ${this.toString()}...`, LogLevel.INFO);
       try {
-        this.openSocket();
+        if (this.connection) {
+          await this.connection.open();
+          await this.configureDevice();
+        } else {
+          await this.openConnection();
+        }
       } catch (e) {
-        console.error(`Error while reconnecting socket: ${(e as Error).message}`);
+        rnsLog(`Error while reconnecting ${this.toString()}: ${(e as Error).message}`, LogLevel.DEBUG);
       }
     }
-    console.log(`Reconnected TCP socket for ${this.toString()}`);
+    rnsLog(`Reconnected ${this.toString()}`, LogLevel.INFO);
   }
-  
+
+  // KISS state machine
+  private kissState?: {
+    inFrame: boolean;
+    escape: boolean;
+    command: number;
+    dataBuffer: Buffer;
+    lastReadMs: number;
+  };
 
   /**
    * Determine if incoming data should be subject to rate limiting

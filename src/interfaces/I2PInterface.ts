@@ -34,6 +34,7 @@
 import * as net from 'net';
 import * as fs from 'fs';
 import { Interface, IFMode, HDLC, KISS } from './Interface';
+import { TCPConnection, TCPConfig } from './PhysicalConnection';
 import { rnsLog, LogLevel, sleep } from '../RNS';
 import * as Cryptography from '../Cryptography';
 import { Identity } from '../Identity';
@@ -721,7 +722,8 @@ export class I2PInterfacePeer extends Interface {
   i2pTunnelState: number = I2PInterfacePeer.TUNNEL_STATE_INIT;
 
   targetI2pDest?: string;
-  socket?: net.Socket;
+  connection?: TCPConnection;
+  socket?: net.Socket; // Only used for server-spawned connections before wrapping
   targetIp?: string;
   targetPort?: number;
   bindIp?: string;
@@ -795,12 +797,12 @@ export class I2PInterfacePeer extends Interface {
 
     if (connectedSocket !== undefined) {
       // Incoming connection from remote peer
-      // Note: Caller must call setupSocketHandlers() after construction to begin processing data
+      // Wrap the existing socket with TCPConnection
       this.receives = true;
       this.targetIp = undefined;
       this.targetPort = undefined;
-      this.socket = connectedSocket;
-      this.setSocketTimeouts();
+      this.connection = new TCPConnection(connectedSocket);
+      // Note: Caller must call setupConnectionHandlers() after construction
     } else if (targetI2pDest !== undefined) {
       // Outgoing connection to peer
       this.receives = true;
@@ -869,46 +871,6 @@ export class I2PInterfacePeer extends Interface {
         LogLevel.ERROR
       );
       throw error;
-    }
-  }
-
-  /**
-   * CHECKED: Sets platform-specific socket timeout options
-   * @returns {void}
-   */
-  private setSocketTimeouts(): void {
-    if (!this.socket) return;
-
-    try {
-      // Enable TCP keepalive
-      // Node.js keepalive: setKeepAlive(enable, initialDelay in ms)
-      this.socket.setKeepAlive(true, I2PInterfacePeer.I2P_PROBE_AFTER * 1000);
-      
-      // Disable Nagle's algorithm for low latency
-      this.socket.setNoDelay(true);
-
-      // Set socket timeout for read operations (in ms)
-      // This will emit 'timeout' event if no data is received
-      this.socket.setTimeout(I2PInterfacePeer.I2P_READ_TIMEOUT * 1000);
-
-      // Handle timeout event - close socket when timeout occurs
-      this.socket.on('timeout', () => {
-        rnsLog(
-          `Socket timeout after ${I2PInterfacePeer.I2P_READ_TIMEOUT} seconds for ${this}`,
-          LogLevel.WARNING
-        );
-        if (this.socket) {
-          this.socket.destroy();
-        }
-      });
-
-      // Note: Node.js doesn't expose low-level socket options like TCP_USER_TIMEOUT
-      // or TCP_KEEPIDLE directly. The above methods provide equivalent functionality.
-    } catch (error) {
-      rnsLog(
-        `Error setting socket timeouts: ${(error as Error).message}`,
-        LogLevel.ERROR
-      );
     }
   }
 
@@ -1032,20 +994,20 @@ export class I2PInterfacePeer extends Interface {
   }
 
   /**
-   * CHECKED: Detaches the interface and closes socket
+   * CHECKED: Detaches the interface and closes connection
    * @returns {Promise<void>}
    */
   async detach(): Promise<void> {
     rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
 
-    if (this.socket) {
+    if (this.connection) {
       try {
         this.detached = true;
-        await this.shutdownSocket(this.socket);
-        this.socket = undefined;
+        await this.connection.close();
+        this.connection = undefined;
       } catch (error) {
         rnsLog(
-          `Error closing socket for ${this}: ${(error as Error).message}`,
+          `Error closing connection for ${this}: ${(error as Error).message}`,
           LogLevel.ERROR
         );
       }
@@ -1068,31 +1030,19 @@ export class I2PInterfacePeer extends Interface {
         LogLevel.VERBOSE
       );
 
-      // Create socket and connect
-      this.socket = net.createConnection({
+      // Create TCPConnection and connect
+      const config: TCPConfig = {
         host: this.targetIp,
-        port: this.targetPort
-      });
+        port: this.targetPort,
+        timeout: 5000,
+        keepAlive: true
+      };
 
-      // Wait for connection to establish
-      await new Promise<void>((resolve, reject) => {
-        const onConnect = () => {
-          this.socket?.removeListener('error', onError);
-          resolve();
-        };
-
-        const onError = (err: Error) => {
-          this.socket?.removeListener('connect', onConnect);
-          reject(err);
-        };
-
-        this.socket?.once('connect', onConnect);
-        this.socket?.once('error', onError);
-      });
+      this.connection = new TCPConnection(config);
+      await this.connection.open();
 
       rnsLog(`Connected to I2P tunnel via ${this.targetIp}:${this.targetPort}`, LogLevel.INFO);
 
-      this.setSocketTimeouts();
       this.online = true;
       this.writing = false;
       this.neverConnected = false;
@@ -1164,7 +1114,7 @@ export class I2PInterfacePeer extends Interface {
           }
 
           this.reconnecting = false;
-          this.setupSocketHandlers();
+          this.setupConnectionHandlers();
 
           if (!this.kissFraming && this.wantsTunnel) {
             this.transport.synthesizeTunnel(this);
@@ -1204,7 +1154,7 @@ export class I2PInterfacePeer extends Interface {
    * @returns {Promise<void>}
    */
   async processOutgoing(data: Buffer): Promise<void> {
-    if (!this.online) return;
+    if (!this.online || !this.connection) return;
 
     while (this.writing) {
       await sleep(0.001);
@@ -1230,9 +1180,7 @@ export class I2PInterfacePeer extends Interface {
         ]);
       }
 
-      if (this.socket) {
-        this.socket.write(frameData);
-      }
+      await this.connection.write(frameData);
 
       this.writing = false;
       this.txb += frameData.length;
@@ -1284,8 +1232,8 @@ export class I2PInterfacePeer extends Interface {
         // Send keepalive if no recent writes
         if (now - this.lastWrite > I2PInterfacePeer.I2P_PROBE_AFTER) {
           try {
-            if (this.socket) {
-              this.socket.write(Buffer.from([HDLC.FLAG, HDLC.FLAG]));
+            if (this.connection) {
+              await this.connection.write(Buffer.from([HDLC.FLAG, HDLC.FLAG]));
               this.lastWrite = Date.now() / 1000;
             }
           } catch (error) {
@@ -1293,8 +1241,8 @@ export class I2PInterfacePeer extends Interface {
               `An error occurred while sending I2P keepalive: ${(error as Error).message}`,
               LogLevel.ERROR
             );
-            if (this.socket) {
-              await this.shutdownSocket(this.socket);
+            if (this.connection) {
+              await this.connection.close();
             }
             shouldRun = false;
           }
@@ -1303,8 +1251,8 @@ export class I2PInterfacePeer extends Interface {
         // Check for read timeout
         if (timeSinceLastRead > I2PInterfacePeer.I2P_READ_TIMEOUT) {
           rnsLog('I2P socket is unresponsive, restarting...', LogLevel.WARNING);
-          if (this.socket) {
-            await this.shutdownSocket(this.socket);
+          if (this.connection) {
+            await this.connection.close();
           }
           shouldRun = false;
         }
@@ -1315,11 +1263,15 @@ export class I2PInterfacePeer extends Interface {
   }
 
   /**
-   * CHECKED: Sets up socket event handlers for processing incoming data
-   * Node.js sockets are event-driven, not blocking loops like Python
+   * CHECKED: Sets up connection event handlers for processing incoming data
    * @returns {void}
    */
-  setupSocketHandlers(): void {
+  setupConnectionHandlers(): void {
+    if (!this.connection) {
+      rnsLog('Cannot setup handlers: connection not initialized', LogLevel.ERROR);
+      return;
+    }
+
     try {
       this.lastRead = Date.now() / 1000;
       this.lastWrite = Date.now() / 1000;
@@ -1334,11 +1286,8 @@ export class I2PInterfacePeer extends Interface {
       let dataBuffer = Buffer.alloc(0);
       let command = KISS.CMD_UNKNOWN;
 
-      if (!this.socket) {
-        return;
-      }
-
-      this.socket.on('data', (dataIn: Buffer) => {
+      // Handle incoming data with framing
+      this.connection.on('data', (dataIn: Buffer) => {
         if (dataIn.length > 0) {
           let pointer = 0;
           this.lastRead = Date.now() / 1000;
@@ -1406,7 +1355,8 @@ export class I2PInterfacePeer extends Interface {
         }
       });
 
-      this.socket.on('close', () => {
+      // Handle connection close
+      this.connection.on('disconnect', () => {
         this.online = false;
         this.wdReset = true;
 
@@ -1416,7 +1366,7 @@ export class I2PInterfacePeer extends Interface {
 
         if (this.initiator && !this.detached) {
           rnsLog(
-            `Socket for ${this} was closed, attempting to reconnect...`,
+            `Connection for ${this} was closed, attempting to reconnect...`,
             LogLevel.WARNING
           );
           this.reconnect().catch((error) => {
@@ -1426,14 +1376,15 @@ export class I2PInterfacePeer extends Interface {
             );
           });
         } else {
-          rnsLog(`Socket for remote client ${this} was closed.`, LogLevel.VERBOSE);
+          rnsLog(`Connection for remote client ${this} was closed.`, LogLevel.VERBOSE);
           this.teardown().catch((error) => {
             rnsLog(`Teardown error: ${(error as Error).message}`, LogLevel.ERROR);
           });
         }
       });
 
-      this.socket.on('error', (error: Error) => {
+      // Handle connection errors
+      this.connection.on('error', (error: Error) => {
         this.online = false;
         rnsLog(
           `An interface error occurred for ${this}, the contained exception was: ${error.message}`,
@@ -1489,16 +1440,17 @@ export class I2PInterfacePeer extends Interface {
     // Stop background watchdog
     this.wdReset = true;
 
-    // Close socket
-    if (this.socket) {
-      // Remove all event listeners to prevent memory leaks and race conditions
-      this.socket.removeAllListeners('data');
-      this.socket.removeAllListeners('close');
-      this.socket.removeAllListeners('error');
-      this.socket.removeAllListeners('timeout');
-      
-      await this.shutdownSocket(this.socket);
-      this.socket = undefined;
+    // Close connection
+    if (this.connection) {
+      try {
+        await this.connection.close();
+      } catch (error) {
+        rnsLog(
+          `Error closing connection during teardown for ${this}: ${(error as Error).message}`,
+          LogLevel.DEBUG
+        );
+      }
+      this.connection = undefined;
     }
 
     this.online = false;
@@ -1791,8 +1743,8 @@ export class I2PInterface extends Interface {
       this.transport.interfaces.push(spawnedInterface);
     }
 
-    // Start processing socket data
-    spawnedInterface.setupSocketHandlers();
+    // Start processing connection data
+    spawnedInterface.setupConnectionHandlers();
   }
 
   /**

@@ -33,10 +33,8 @@
 
 import { Interface } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
-import { ConfigObj } from '../vendor/config_object';
-import { validateConfig, RNodeInterfaceSchema, RNodeMultiInterfaceSchema, ValidatedConfig } from '../ConfigSchema';
-import { SerialPort } from 'serialport';
-import * as net from 'net';
+import { ValidatedConfig } from '../ConfigSchema';
+import { PhysicalConnection, SerialConnection, SerialConfig, TCPConnection, TCPConfig, BLEConnection, BLEConfig } from './PhysicalConnection';
 
 /**
  * KISS protocol constants for RNode communication.
@@ -100,18 +98,33 @@ export class KISS {
   
   /** Radio on state value (0x01) */
   static readonly RADIO_STATE_ON = 0x01;
-}
-
-/**
- * Connection types supported by RNode interface.
- */
-enum ConnectionType {
-  /** Serial port connection (USB/UART) */
-  SERIAL = 'serial',
-  /** TCP network connection */
-  TCP = 'tcp',
-  /** Bluetooth Low Energy connection */
-  BLE = 'ble'
+  
+  /** Select sub-interface command (0x10) - used in multi-interface mode */
+  static readonly CMD_SEL_INT = 0x10;
+  
+  /**
+   * Escapes special KISS bytes in data for transmission.
+   * 
+   * Replaces:
+   * - FESC (0xDB) → FESC + TFESC (0xDB 0xDD)
+   * - FEND (0xC0) → FESC + TFEND (0xDB 0xDC)
+   * 
+   * @param {Buffer} data - Raw data to escape
+   * @returns {Buffer} Escaped data ready for KISS framing
+   */
+  static escape(data: Buffer): Buffer {
+    const result: number[] = [];
+    for (const byte of data) {
+      if (byte === KISS.FESC) {
+        result.push(KISS.FESC, KISS.TFESC);
+      } else if (byte === KISS.FEND) {
+        result.push(KISS.FESC, KISS.TFEND);
+      } else {
+        result.push(byte);
+      }
+    }
+    return Buffer.from(result);
+  }
 }
 
 /**
@@ -225,8 +238,14 @@ export class RNodeInterface extends Interface {
   /** Original port string before parsing */
   private portOriginal!: string;
   
-  /** Connection type determined from port string */
-  private connectionType: ConnectionType = ConnectionType.SERIAL;
+  /** Parsed port string (with protocol prefix removed) */
+  private parsedPort: string = '';
+  
+  /** Carrier type determined from port string ('serial', 'tcp', or 'ble') */
+  private carrierType: 'serial' | 'tcp' | 'ble' = 'serial';
+  
+  /** PhysicalConnection for the physical layer (Serial, TCP, or BLE) */
+  connection?: PhysicalConnection;
   
   /** LoRa operating frequency in Hz (default: 867 MHz EU ISM band) */
   frequency: number = 867_000_000;
@@ -243,32 +262,14 @@ export class RNodeInterface extends Interface {
   /** Coding rate denominator 5-8 (default: 5 - 4/5 coding rate, least redundancy) */
   cr: number = 5;
   
-  /** Serial port object for USB/UART connection (undefined until port opened) */
-  serial: SerialPort | undefined = undefined;
+  /** Flag to control automatic reconnection (false when interface is being detached) */
+  private shouldReconnect: boolean = true;
   
-  /** TCP socket for network connection (undefined for non-TCP connections) */
-  private tcp: net.Socket | undefined = undefined;
+  /** Flag indicating if reconnection attempt is currently in progress */
+  private reconnecting: boolean = false;
   
-  /** TCP host and port (parsed from tcp:// URI) */
-  private tcpHost: string | undefined = undefined;
-  
-  /** TCP receive buffer for accumulating data */
-  private tcpRxQueue: Buffer = Buffer.alloc(0);
-  
-  /** BLE device name (parsed from ble:// URI) */
-  private bleName: string | undefined = undefined;
-  
-  /** BLE device address (parsed from ble:// URI with MAC format) */
-  private bleAddr: string | undefined = undefined;
-  
-  /** BLE connection object (TODO: requires BLE library integration) */
-  private ble: any = undefined;
-  
-  /** BLE receive buffer for accumulating data */
-  private bleRxQueue: Buffer = Buffer.alloc(0);
-  
-  /** Buffer for accumulating incomplete KISS frames during reception */
-  private frameBuffer: Buffer = Buffer.alloc(0);
+  /** Buffer for accumulating incomplete KISS frames during reception (as array for efficiency) */
+  private frameBuffer: number[] = [];
   
   /** Flag indicating if we're currently inside a KISS frame */
   private inFrame: boolean = false;
@@ -310,190 +311,301 @@ export class RNodeInterface extends Interface {
 
     this.name = config.name;
     this.port = config.port;
+    this.portOriginal = config.port;
     this.frequency = config.frequency;
     this.bandwidth = config.bandwidth;
     this.txpower = config.txpower;
     this.sf = config.sf;
     this.cr = config.cr;
 
+    // Detect carrier type from port string
+    this.detectCarrierType();
+    
     this.openPort();
   }
 
   /**
-   * Opens the serial port connection to the RNode device.
+   * Detects the carrier type (serial, TCP, or BLE) from the port string.
    * 
-   * Opens USB serial connection at 115200 baud (standard for RNode firmware).
-   * After successful connection, triggers device configuration sequence.
+   * Port string formats:
+   * - Serial: Plain path (e.g., "/dev/ttyUSB0", "COM3")
+   * - TCP: "tcp://host:port" (e.g., "tcp://192.168.1.100:4242")
+   * - BLE: "ble://name" or "ble://address" (e.g., "ble://RNode-A1B2" or "ble://00:11:22:33:44:55")
    * 
-   * Serial port settings:
-   * - Baud rate: 115200 (RNode firmware default)
-   * - Data bits: 8
-   * - Parity: None
-   * - Stop bits: 1
-   * - Flow control: None
-   * 
-   * Initialization sequence:
-   * 1. Open serial port with correct parameters
-   * 2. Wait for port ready (DTR/RTS handshake)
-   * 3. Flush any buffered data from previous sessions
-   * 4. Begin device configuration (configureDevice)
+   * Extracts the connection details and stores them in parsedPort while preserving
+   * the original port string for logging purposes.
    * 
    * @returns {void}
-   * @throws {Error} If port path is invalid
-   * @throws {Error} If port is already in use
-   * @throws {Error} If device is not an RNode
    * @private
    */
-  private openPort(): void {
+  private detectCarrierType(): void {
+    const portLower = this.port.toLowerCase();
+    
+    if (portLower.startsWith('tcp://')) {
+      this.carrierType = 'tcp';
+      // Extract host:port from tcp://host:port
+      this.parsedPort = this.port.substring(6); // Remove 'tcp://' prefix
+    } else if (portLower.startsWith('ble://')) {
+      this.carrierType = 'ble';
+      // Extract device name or address from ble://name or ble://address
+      this.parsedPort = this.port.substring(6); // Remove 'ble://' prefix
+    } else {
+      // Default to serial for plain paths
+      this.carrierType = 'serial';
+      this.parsedPort = this.port; // Use as-is
+    }
+    
+    rnsLog(`Detected carrier type: ${this.carrierType} for RNode ${this.name}`, LogLevel.DEBUG);
+  }
+
+  /**
+   * Opens the connection to the RNode device based on detected carrier type.
+   * 
+   * Creates appropriate PhysicalConnection subclass (Serial, TCP, or BLE) and
+   * opens the connection. After successful connection, triggers device configuration.
+   * 
+   * @returns {Promise<void>}  
+   * @throws {Error} If connection cannot be opened
+   * @private
+   */
+  private async openPort(): Promise<void> {
     try {
-      switch (this.connectionType) {
-        case ConnectionType.SERIAL:
-          this.openSerialPort();
+      switch (this.carrierType) {
+        case 'serial':
+          await this.openSerialConnection();
           break;
-        case ConnectionType.TCP:
-          this.openTCPConnection();
+        case 'tcp':
+          await this.openTCPConnection();
           break;
-        case ConnectionType.BLE:
-          this.openBLEConnection();
+        case 'ble':
+          await this.openBLEConnection();
           break;
       }
     } catch (e) {
       rnsLog(`Error opening RNode: ${(e as Error).message}`, LogLevel.ERROR);
       this.online = false;
+      throw e;
     }
   }
 
   /**
-   * Opens a serial port connection to the RNode.
+   * Opens a serial port connection to the RNode using SerialConnection.
    * 
-   * Creates SerialPort instance with RNode standard settings (115200 8N1).
-   * Sets up error, close, and data event handlers.
+   * Creates SerialConnection instance with RNode standard settings (115200 8N1).
+   * Sets up event handlers and opens the connection.
    * 
-   * @returns {void}
+   * @returns {Promise<void>}
    * @throws {Error} If serial port cannot be opened
    * @private
    */
-  private openSerialPort(): void {
-    rnsLog(`Opening RNode on serial port ${this.port}...`, LogLevel.VERBOSE);
+  private async openSerialConnection(): Promise<void> {
+    rnsLog(`Opening RNode on serial port ${this.parsedPort}...`, LogLevel.VERBOSE);
     
-    // Create SerialPort instance with RNode standard settings
-    this.serial = new SerialPort({
-      path: this.port,
+    const config: SerialConfig = {
+      path: this.parsedPort,
       baudRate: 115200,  // RNode firmware default
       dataBits: 8,
       parity: 'none',
-      stopBits: 1,
-      autoOpen: true
-    });
-
-    // Set up error handler
-    this.serial.on('error', (err) => {
-      rnsLog(`RNode serial port error: ${err.message}`, LogLevel.ERROR);
-      this.online = false;
-    });
-
-    // Set up close handler
-    this.serial.on('close', () => {
-      rnsLog(`RNode serial port ${this.port} closed`, LogLevel.VERBOSE);
-      this.online = false;
-    });
-
-    // Set up data handler for incoming KISS frames
-    this.serial.on('data', (data: Buffer) => {
-      this.parseKISSData(data);
-    });
-
-    // Wait briefly for port to be ready, then configure
-    setTimeout(() => {
-      this.configureDevice();
-    }, 100);
+      stopBits: 1
+    };
     
-    rnsLog(`RNode serial port ${this.port} opened`, LogLevel.VERBOSE);
+    this.connection = new SerialConnection(config);
+    this.setupConnectionHandlers();
+    
+    try {
+      // Open connection and configure device
+      await this.connection.open();
+      rnsLog(`RNode serial port ${this.parsedPort} opened`, LogLevel.VERBOSE);
+      
+      // Wait briefly for port to stabilize, then configure
+      await new Promise(resolve => setTimeout(resolve, 100));
+      this.configureDevice();
+    } catch (err) {
+      rnsLog(`Failed to open RNode serial port: ${(err as Error).message}`, LogLevel.ERROR);
+      this.online = false;
+      throw err;
+    }
   }
 
   /**
-   * Opens a TCP connection to a remote RNode or gateway.
+   * Opens a TCP connection to a remote RNode or gateway using TCPConnection.
    * 
-   * Creates TCP socket and connects to specified host:port.
-   * Sets up connect, data, error, and close event handlers.
+   * Creates TCPConnection and connects to specified host:port.
+   * Sets up event handlers and opens the connection.
    * 
-   * @returns {void}
+   * @returns {Promise<void>}
    * @throws {Error} If TCP connection cannot be established
    * @private
    */
-  private openTCPConnection(): void {
-    if (!this.tcpHost) {
-      throw new Error('No TCP host specified for RNode');
-    }
+  private async openTCPConnection(): Promise<void> {
+    rnsLog(`Opening TCP connection to ${this.parsedPort}...`, LogLevel.VERBOSE);
     
-    rnsLog(`Opening TCP connection to ${this.tcpHost}...`, LogLevel.VERBOSE);
-    
-    // Parse host:port
-    const parts = this.tcpHost.split(':');
+    // Parse host:port from port string
+    const parts = this.parsedPort.split(':');
     const host = parts[0];
     const port = parts.length > 1 ? parseInt(parts[1]) : 4242;  // Default RNode TCP port
     
-    // Create TCP socket
-    this.tcp = new net.Socket();
+    const config: TCPConfig = {
+      host,
+      port,
+      timeout: 5000,
+      keepAlive: true
+    };
     
-    // Set up connect handler
-    this.tcp.on('connect', () => {
-      rnsLog(`TCP connection to ${this.tcpHost} established`, LogLevel.VERBOSE);
+    this.connection = new TCPConnection(config);
+    this.setupConnectionHandlers();
+    
+    try {
+      // Open connection and configure device
+      await this.connection.open();
+      rnsLog(`TCP connection to ${this.parsedPort} established`, LogLevel.VERBOSE);
+      
       // Wait a bit longer for TCP connection to stabilize
-      setTimeout(() => {
-        this.configureDevice();
-      }, 200);
-    });
-    
-    // Set up data handler
-    this.tcp.on('data', (data: Buffer) => {
-      // TCP data arrives in chunks, accumulate in rx queue
-      this.tcpRxQueue = Buffer.concat([this.tcpRxQueue, data]);
-      this.parseKISSData(this.tcpRxQueue);
-      // Clear processed data (parseKISSData should handle this better)
-      this.tcpRxQueue = Buffer.alloc(0);
-    });
-    
-    // Set up error handler
-    this.tcp.on('error', (err) => {
-      rnsLog(`RNode TCP error: ${err.message}`, LogLevel.ERROR);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      this.configureDevice();
+    } catch (err) {
+      rnsLog(`Failed to open RNode TCP connection: ${(err as Error).message}`, LogLevel.ERROR);
       this.online = false;
-    });
-    
-    // Set up close handler
-    this.tcp.on('close', () => {
-      rnsLog(`RNode TCP connection to ${this.tcpHost} closed`, LogLevel.VERBOSE);
-      this.online = false;
-    });
-    
-    // Connect to host
-    this.tcp.connect(port, host);
+      throw err;
+    }
   }
 
   /**
-   * Opens a Bluetooth Low Energy connection to the RNode.
+   * Opens a Bluetooth Low Energy connection to the RNode using BLEConnection.
    * 
-   * NOTE: BLE support requires additional libraries (e.g., noble for Node.js).
-   * This is a placeholder implementation that logs the attempt.
+   * Creates BLEConnection for Nordic UART Service communication.
+   * Sets up event handlers and opens the connection.
    * 
-   * @returns {void}
-   * @throws {Error} Always - BLE not yet implemented
+   * @returns {Promise<void>}
+   * @throws {Error} If BLE connection cannot be established or noble not available
    * @private
    */
-  private openBLEConnection(): void {
-    const target = this.bleAddr || this.bleName || 'any RNode';
-    rnsLog(`Opening BLE connection to ${target}...`, LogLevel.VERBOSE);
+  private async openBLEConnection(): Promise<void> {
+    rnsLog(`Opening BLE connection to ${this.parsedPort}...`, LogLevel.VERBOSE);
     
-    // TODO: Implement BLE connection using noble or similar library
-    // BLE connection would:
-    // 1. Scan for devices matching name/address
-    // 2. Connect to device
-    // 3. Discover UART service and characteristics
-    // 4. Subscribe to RX characteristic for incoming data
-    // 5. Write to TX characteristic for outgoing data
-    // 6. Set up data handler similar to serial/TCP
+    // Determine if port is a device name or MAC address
+    const isMacAddress = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(this.parsedPort);
     
-    throw new Error('BLE connection not yet implemented in TypeScript. Use serial or TCP connection.');
+    const config: BLEConfig = {
+      name: isMacAddress ? undefined : this.parsedPort,
+      address: isMacAddress ? this.parsedPort : undefined,
+      // Note: BLEConnection will use Nordic UART Service by default
+      timeout: 5000
+    };
+    
+    this.connection = new BLEConnection(config);
+    this.setupConnectionHandlers();
+    
+    try {
+      // Open connection and configure device
+      await this.connection.open();
+      rnsLog(`BLE connection to ${this.parsedPort} established`, LogLevel.VERBOSE);
+      
+      // Wait for BLE connection to stabilize
+      await new Promise(resolve => setTimeout(resolve, 200));
+      this.configureDevice();
+    } catch (err) {
+      rnsLog(`Failed to open RNode BLE connection: ${(err as Error).message}`, LogLevel.ERROR);
+      this.online = false;
+      throw err;
+    }
+  }
+
+  /**
+   * Sets up event handlers for the PhysicalConnection.
+   * 
+   * Registers handlers for data, disconnect, error, and connect events.
+   * Data handler processes incoming KISS frames. Disconnect handler triggers
+   * reconnection if shouldReconnect is true.
+   * 
+   * @returns {void}
+   * @private
+   */
+  private setupConnectionHandlers(): void {
+    if (!this.connection) return;
+    
+    // Remove any existing handlers to prevent duplicates
+    this.connection.removeAllListeners('data');
+    this.connection.removeAllListeners('disconnect');
+    this.connection.removeAllListeners('error');
+    this.connection.removeAllListeners('connect');
+    
+    // Handle incoming data - parse KISS frames
+    this.connection.on('data', (data: Buffer) => {
+      this.parseKISSData(data);
+    });
+    
+    // Handle disconnect - trigger reconnection if not intentional
+    this.connection.on('disconnect', () => {
+      rnsLog(`RNode connection ${this.portOriginal} disconnected`, LogLevel.WARNING);
+      this.online = false;
+      
+      if (this.shouldReconnect && !this.reconnecting) {
+        rnsLog(`Attempting to reconnect RNode ${this.name}...`, LogLevel.INFO);
+        this.reconnect().catch(e => {
+          rnsLog(`Failed to reconnect: ${(e as Error).message}`, LogLevel.ERROR);
+        });
+      }
+    });
+    
+    // Handle connection errors
+    this.connection.on('error', (err: Error) => {
+      rnsLog(`RNode connection error for ${this.portOriginal}: ${err.message}`, LogLevel.ERROR);
+      this.online = false;
+    });
+    
+    // Handle successful connection
+    this.connection.on('connect', () => {
+      rnsLog(`RNode ${this.name} connected on ${this.portOriginal}`, LogLevel.VERBOSE);
+    });
+  }
+
+  /**
+   * Attempts to reconnect to the RNode after connection loss.
+   * 
+   * Implements reconnection with delay to avoid rapid reconnect loops.
+   * Continues attempting until connection is restored or interface is detached.
+   * 
+   * @returns {Promise<void>}
+   * @private
+   */
+  private async reconnect(): Promise<void> {
+    // Prevent concurrent reconnection attempts
+    if (this.reconnecting) {
+      return;
+    }
+    
+    this.reconnecting = true;
+    const RECONNECT_DELAY = 5000; // 5 seconds
+    const MAX_ATTEMPTS = 100;
+    let attempts = 0;
+    
+    while (!this.online && this.shouldReconnect && attempts < MAX_ATTEMPTS) {
+      try {
+        await new Promise(resolve => setTimeout(resolve, RECONNECT_DELAY));
+        
+        attempts++;
+        rnsLog(`Reconnecting RNode ${this.name} on ${this.portOriginal} (attempt ${attempts})...`, LogLevel.VERBOSE);
+        
+        if (this.connection) {
+          await this.connection.open();
+          // Connection opened successfully, wait then configure
+          setTimeout(() => {
+            this.configureDevice();
+          }, 200);
+        }
+      } catch (e) {
+        rnsLog(`Reconnect attempt failed for ${this.name}: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
+    }
+    
+    if (this.online) {
+      rnsLog(`Successfully reconnected RNode ${this.name}`, LogLevel.INFO);
+    } else if (attempts >= MAX_ATTEMPTS) {
+      rnsLog(`Failed to reconnect ${this.name} after ${MAX_ATTEMPTS} attempts. Giving up.`, LogLevel.ERROR);
+    }
+    
+    this.reconnecting = false;
   }
 
   /**
@@ -522,23 +634,24 @@ export class RNodeInterface extends Interface {
       if (byte === KISS.FEND) {
         if (this.inFrame && this.frameBuffer.length > 0) {
           // End of frame - process it
-          this.processKISSFrame(this.frameBuffer);
-          this.frameBuffer = Buffer.alloc(0);
+          this.processKISSFrame(Buffer.from(this.frameBuffer));
+          this.frameBuffer.length = 0; // Clear array
         }
         // Start new frame
         this.inFrame = true;
         this.escape = false;
-        this.frameBuffer = Buffer.alloc(0);
+        this.frameBuffer.length = 0; // Clear array
       } else if (this.inFrame) {
         if (this.escape) {
           // Unescape byte
           if (byte === KISS.TFEND) {
-            this.frameBuffer = Buffer.concat([this.frameBuffer, Buffer.from([KISS.FEND])]);
+            this.frameBuffer.push(KISS.FEND);
           } else if (byte === KISS.TFESC) {
-            this.frameBuffer = Buffer.concat([this.frameBuffer, Buffer.from([KISS.FESC])]);
+            this.frameBuffer.push(KISS.FESC);
           } else {
-            // Invalid escape sequence - ignore
+            // Invalid escape sequence - log and skip
             rnsLog(`Invalid KISS escape sequence: 0x${byte.toString(16)}`, LogLevel.WARNING);
+            // Don't add the byte - skip it
           }
           this.escape = false;
         } else if (byte === KISS.FESC) {
@@ -546,7 +659,7 @@ export class RNodeInterface extends Interface {
           this.escape = true;
         } else {
           // Regular data byte
-          this.frameBuffer = Buffer.concat([this.frameBuffer, Buffer.from([byte])]);
+          this.frameBuffer.push(byte);
         }
       }
     }
@@ -656,9 +769,9 @@ export class RNodeInterface extends Interface {
    * @throws {Error} If firmware version check fails
    * @private
    */
-  private configureDevice(): void {
-    if (!this.serial) {
-      rnsLog('Cannot configure RNode: serial port not open', LogLevel.ERROR);
+  private async configureDevice(): Promise<void> {
+    if (!this.connection || !this.connection.isConnected()) {
+      rnsLog('Cannot configure RNode: connection not open', LogLevel.ERROR);
       return;
     }
 
@@ -669,20 +782,25 @@ export class RNodeInterface extends Interface {
       const freqBytes = Buffer.alloc(4);
       freqBytes.writeUInt32BE(this.frequency, 0);
       this.sendKISSCommand(KISS.CMD_FREQUENCY, freqBytes);
+      await new Promise(resolve => setTimeout(resolve, 10));
       
       // Send bandwidth (4 bytes, big-endian)
       const bwBytes = Buffer.alloc(4);
       bwBytes.writeUInt32BE(this.bandwidth, 0);
       this.sendKISSCommand(KISS.CMD_BANDWIDTH, bwBytes);
+      await new Promise(resolve => setTimeout(resolve, 10));
       
       // Send TX power (1 byte)
       this.sendKISSCommand(KISS.CMD_TXPOWER, Buffer.from([this.txpower]));
+      await new Promise(resolve => setTimeout(resolve, 10));
       
       // Send spreading factor (1 byte)
       this.sendKISSCommand(KISS.CMD_SF, Buffer.from([this.sf]));
+      await new Promise(resolve => setTimeout(resolve, 10));
       
       // Send coding rate (1 byte)
       this.sendKISSCommand(KISS.CMD_CR, Buffer.from([this.cr]));
+      await new Promise(resolve => setTimeout(resolve, 10));
       
       // Enable radio
       this.sendKISSCommand(KISS.CMD_RADIO_STATE, Buffer.from([KISS.RADIO_STATE_ON]));
@@ -715,20 +833,11 @@ export class RNodeInterface extends Interface {
       Buffer.from([KISS.FEND])
     ]);
     
-    // Write frame to appropriate connection type
-    switch (this.connectionType) {
-      case ConnectionType.SERIAL:
-        if (this.serial) this.serial.write(frame);
-        break;
-      case ConnectionType.TCP:
-        if (this.tcp) this.tcp.write(frame);
-        break;
-      case ConnectionType.BLE:
-        if (this.ble) {
-          // TODO: Write to BLE TX characteristic
-          rnsLog('BLE write not yet implemented', LogLevel.ERROR);
-        }
-        break;
+    // Write frame to connection
+    if (this.connection && this.connection.isConnected()) {
+      this.connection.write(frame).catch(err => {
+        rnsLog(`Error writing KISS command to ${this.name}: ${err.message}`, LogLevel.ERROR);
+      });
     }
   }
 
@@ -785,15 +894,7 @@ export class RNodeInterface extends Interface {
    * @returns {void}
    */
   processOutgoing(data: Buffer): void {
-    if (!this.online) return;
-    
-    // Check if connection is available
-    const hasConnection = 
-      (this.connectionType === ConnectionType.SERIAL && this.serial) ||
-      (this.connectionType === ConnectionType.TCP && this.tcp) ||
-      (this.connectionType === ConnectionType.BLE && this.ble);
-    
-    if (!hasConnection) return;
+    if (!this.online || !this.connection || !this.connection.isConnected()) return;
 
     try {
       // Build KISS data frame: FEND + CMD_DATA + escaped_payload + FEND
@@ -805,25 +906,39 @@ export class RNodeInterface extends Interface {
         Buffer.from([KISS.FEND])
       ]);
       
-      // Write to appropriate connection
-      switch (this.connectionType) {
-        case ConnectionType.SERIAL:
-          if (this.serial) this.serial.write(frame);
-          break;
-        case ConnectionType.TCP:
-          if (this.tcp) this.tcp.write(frame);
-          break;
-        case ConnectionType.BLE:
-          if (this.ble) {
-            // TODO: Write to BLE TX characteristic
-            rnsLog('BLE write not yet implemented', LogLevel.ERROR);
-          }
-          break;
-      }
+      // Write to connection
+      this.connection.write(frame).catch(err => {
+        rnsLog(`Error transmitting via RNode ${this.name}: ${err.message}`, LogLevel.ERROR);
+        this.online = false;  // Mark interface offline on write error
+      });
       
       this.txb += data.length;  // Count original data bytes, not frame overhead
     } catch (e) {
       rnsLog(`Error transmitting via RNode: ${(e as Error).message}`, LogLevel.ERROR);
+      this.online = false;  // Mark interface offline on error
+    }
+  }
+
+  /**
+   * Detaches the interface and closes the connection.
+   * 
+   * Disables automatic reconnection and closes the PhysicalConnection.
+   * Should be called when interface is being removed or system is shutting down.
+   * 
+   * @returns {Promise<void>}
+   */
+  async detach(): Promise<void> {
+    this.shouldReconnect = false;
+    this.online = false;
+    
+    if (this.connection) {
+      try {
+        rnsLog(`Detaching RNode ${this.name}`, LogLevel.DEBUG);
+        await this.connection.close();
+        this.connection = undefined;
+      } catch (e) {
+        rnsLog(`Error while closing connection for ${this.name}: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
     }
   }
 
@@ -836,8 +951,7 @@ export class RNodeInterface extends Interface {
    * @returns {string} Human-readable interface identifier
    */
   toString(): string {
-    const connStr = this.portOriginal || this.tcpHost || this.bleName || this.bleAddr || 'unknown';
-    return `RNodeInterface[${this.name}:${connStr}]`;
+    return `RNodeInterface[${this.name}:${this.portOriginal}]`;
   }
 }
 
@@ -897,6 +1011,18 @@ export class RNodeMultiInterface extends Interface {
   /** Serial port device path for the physical RNode device */
   port: string;
   
+  /** Original port string before parsing */
+  private portOriginal!: string;
+  
+  /** Parsed port string (with protocol prefix removed) */
+  private parsedPort: string = '';
+  
+  /** Carrier type determined from port string ('serial', 'tcp', or 'ble') */
+  private carrierType: 'serial' | 'tcp' | 'ble' = 'serial';
+  
+  /** PhysicalConnection for the physical layer (Serial, TCP, or BLE) */
+  connection?: PhysicalConnection;
+  
   /** Array of logical sub-interfaces managed by this multi-interface */
   subinterfaces: RNodeSubInterface[] = [];
   
@@ -951,9 +1077,48 @@ export class RNodeMultiInterface extends Interface {
     this.name = config.name;
     this.port = config.port;
 
-    // TODO: Parse configuration for multiple sub-interfaces
+    // Parse configuration for multiple sub-interfaces
+    // Configuration should have sub-interface definitions like:
+    // [[RNode Multi sub1]]
+    // [[RNode Multi sub2]]
+    // Each with their own frequency, bandwidth, txpower, sf, cr parameters
+    
+    let subInterfaceIndex = 0;
+    
+    // In TypeScript, we expect config to have subinterfaces array
+    // This is a placeholder - actual parsing depends on config structure
+    // For now, initialize empty subinterfaces array
+    // Real implementation needs config.subinterfaces array populated by ConfigSchema
+    
+    if (config.subinterfaces && Array.isArray(config.subinterfaces)) {
+      for (const subConfig of config.subinterfaces) {
+        if (subInterfaceIndex >= RNodeMultiInterface.MAX_SUBINTERFACES) {
+          rnsLog(
+            `RNodeMultiInterface ${this.name} exceeded max ${RNodeMultiInterface.MAX_SUBINTERFACES} sub-interfaces`,
+            LogLevel.ERROR
+          );
+          break;
+        }
+        
+        // Create RNodeSubInterface instance with current constructor signature
+        const subInterface = new RNodeSubInterface(
+          this, // parent
+          subConfig.name || `${this.name}_sub${subInterfaceIndex}`,
+          subInterfaceIndex, // index
+          subConfig.frequency,
+          subConfig.bandwidth,
+          subConfig.txpower,
+          subConfig.sf,
+          subConfig.cr
+        );
+        
+        this.subinterfaces.push(subInterface);
+        subInterfaceIndex++;
+      }
+    }
+    
     rnsLog(
-      `Created RNodeMultiInterface with ${this.subinterfaces.length} sub-interfaces`,
+      `Created RNodeMultiInterface ${this.name} with ${this.subinterfaces.length} sub-interfaces`,
       LogLevel.INFO
     );
   }
@@ -982,9 +1147,58 @@ export class RNodeMultiInterface extends Interface {
    * @returns {void}
    */
   processIncoming(data: Buffer): void {
-    this.rxb += data.length;
-    // TODO: Parse KISS frame header to extract sub-interface index
-    // Route to appropriate subinterface: this.subinterfaces[index].processIncoming(payload)
+    // Parse KISS frame to extract sub-interface index
+    // Frame format: FEND + (CMD_DATA | index) + payload + FEND
+    // The command byte combines CMD_DATA (0x00) with sub-interface index in bits 3-0
+    
+    if (data.length < 3) {
+      rnsLog(
+        `RNodeMultiInterface ${this.name} received invalid frame (too short: ${data.length} bytes)`,
+        LogLevel.WARNING
+      );
+      return;
+    }
+    
+    // First byte should be FEND
+    if (data[0] !== KISS.FEND) {
+      rnsLog(
+        `RNodeMultiInterface ${this.name} received frame without FEND header`,
+        LogLevel.WARNING
+      );
+      return;
+    }
+    
+    // Second byte is command with index encoded
+    const commandByte = data[1];
+    const command = commandByte & 0xF0; // Upper nibble
+    const subInterfaceIndex = commandByte & 0x0F; // Lower nibble
+    
+    // Verify it's a data command
+    if (command !== KISS.CMD_DATA) {
+      rnsLog(
+        `RNodeMultiInterface ${this.name} received non-data command: 0x${commandByte.toString(16)}`,
+        LogLevel.DEBUG
+      );
+      return;
+    }
+    
+    // Validate sub-interface index
+    if (subInterfaceIndex >= this.subinterfaces.length) {
+      rnsLog(
+        `RNodeMultiInterface ${this.name} received frame for invalid sub-interface ${subInterfaceIndex} (have ${this.subinterfaces.length})`,
+        LogLevel.WARNING
+      );
+      return;
+    }
+    
+    // Extract payload (between command byte and final FEND)
+    const lastByte = data[data.length - 1];
+    const payloadEnd = lastByte === KISS.FEND ? data.length - 1 : data.length;
+    const payload = data.subarray(2, payloadEnd);
+    
+    // Route to sub-interface
+    this.rxb += payload.length;
+    this.subinterfaces[subInterfaceIndex].processIncoming(payload);
   }
 
   /**
@@ -1007,10 +1221,83 @@ export class RNodeMultiInterface extends Interface {
    * @param {Buffer} data - The packet data to transmit
    * @returns {void}
    */
-  processOutgoing(data: Buffer): void {
-    // TODO: Determine source sub-interface (requires tracking in call stack)
-    // Build KISS frame with sub-interface index in command byte
-    // Write to serial port
+  processOutgoing(data: Buffer, sourceSubInterface?: RNodeSubInterface): void {
+    // Called by RNodeSubInterface with source reference
+    // Build KISS frame with sub-interface index encoded in command byte
+    
+    if (!sourceSubInterface) {
+      rnsLog(
+        `RNodeMultiInterface ${this.name} processOutgoing called without source sub-interface`,
+        LogLevel.ERROR
+      );
+      return;
+    }
+    
+    // Verify sub-interface belongs to this parent
+    if (sourceSubInterface.parentInterface !== this) {
+      rnsLog(
+        `RNodeMultiInterface ${this.name} received data from foreign sub-interface`,
+        LogLevel.ERROR
+      );
+      return;
+    }
+    
+    if (!this.online) {
+      rnsLog(
+        `RNodeMultiInterface ${this.name} cannot send - interface offline`,
+        LogLevel.WARNING
+      );
+      return;
+    }
+    
+    // Build command byte: CMD_DATA | sub-interface index
+    const commandByte = KISS.CMD_DATA | (sourceSubInterface.index & 0x0F);
+    
+    // Escape payload data
+    const escapedData = KISS.escape(data);
+    
+    // Build KISS frame:
+    // FEND + CMD_SEL_INT + index + FEND + FEND + command_byte + escaped_payload + FEND
+    // Python uses CMD_SEL_INT to select interface, then sends data
+    const frame = Buffer.concat([
+      Buffer.from([KISS.FEND, KISS.CMD_SEL_INT, sourceSubInterface.index, KISS.FEND]),
+      Buffer.from([KISS.FEND, commandByte]),
+      escapedData,
+      Buffer.from([KISS.FEND])
+    ]);
+    
+    try {
+      // Write to physical connection (serial/TCP/BLE)
+      if (!this.connection || !this.connection.isConnected()) {
+        rnsLog(
+          `RNodeMultiInterface ${this.name} connection not available`,
+          LogLevel.WARNING
+        );
+        this.online = false;
+        return;
+      }
+      
+      this.connection.write(frame).catch(err => {
+        rnsLog(
+          `RNodeMultiInterface ${this.name} transmit error: ${err.message}`,
+          LogLevel.ERROR
+        );
+        this.online = false;
+      });
+      
+      this.txb += data.length;
+      
+      rnsLog(
+        `RNodeMultiInterface ${this.name} sub-interface ${sourceSubInterface.index} transmitted ${data.length} bytes`,
+        LogLevel.VERBOSE
+      );
+    } catch (error) {
+      rnsLog(
+        `RNodeMultiInterface ${this.name} transmit error: ${error}`,
+        LogLevel.ERROR
+      );
+      this.online = false;
+    }
   }
 
   /**
@@ -1172,7 +1459,8 @@ export class RNodeSubInterface extends Interface {
    */
   processOutgoing(data: Buffer): void {
     // Delegate to parent for multiplexed transmission
-    this.parent.processOutgoing(data);
+    // Pass 'this' reference so parent knows which sub-interface is sending
+    this.parent.processOutgoing(data, this);
     this.txb += data.length;
   }
 

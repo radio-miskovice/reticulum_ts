@@ -89,12 +89,6 @@ export class PipeInterface extends Interface {
   /** Full command line to execute (executable + arguments) */
   command: string;
   
-  /** Buffer for accumulating incomplete HDLC frames during reception (currently unused - parsing is stateful) */
-  framebuffer: Buffer = Buffer.alloc(0);
-  
-  /** Timeout in milliseconds for pipe operations (currently unused) */
-  timeout: number = 100;
-  
   /** Flag indicating if the subprocess pipe is currently open and operational */
   pipeIsOpen: boolean = false;
   
@@ -106,6 +100,9 @@ export class PipeInterface extends Interface {
   
   /** Flag to control automatic reconnection (false when interface is being detached) */
   shouldReconnect: boolean = true;
+  
+  /** Flag indicating if reconnection is currently in progress */
+  private isReconnecting: boolean = false;
 
   /**
    * Creates a PipeInterface instance.
@@ -194,9 +191,11 @@ export class PipeInterface extends Interface {
         this.online = false;
         this.pipeIsOpen = false;
         
-        // Automatically respawn unless interface is being detached
-        if (this.shouldReconnect) {
-          this.reconnectPipe();
+        // Automatically respawn unless interface is being detached or already reconnecting
+        if (this.shouldReconnect && !this.isReconnecting) {
+          this.reconnectPipe().catch(e => {
+            rnsLog(`Reconnection failed for ${this}: ${(e as Error).message}`, LogLevel.ERROR);
+          });
         }
       });
 
@@ -207,10 +206,10 @@ export class PipeInterface extends Interface {
   }
 
   /**
-   * Configures the pipe and starts the read loop after brief initialization delay.
+   * Configures the pipe and sets up stdout event handlers after brief initialization delay.
    * 
-   * Waits 10ms to allow subprocess to initialize its stdio streams, then starts
-   * the HDLC frame parser on stdout and marks interface online.
+   * Waits 10ms to allow subprocess to initialize its stdio streams, then sets up
+   * event-driven HDLC frame parser on stdout and marks interface online.
    * 
    * @returns {void}
    * @private
@@ -218,7 +217,82 @@ export class PipeInterface extends Interface {
   private configurePipe(): void {
     // Give the process a brief moment to initialize its stdio streams
     setTimeout(() => {
-      this.readLoop();
+      // Check process is still alive before setting up handlers
+      if (!this.pipeIsOpen || !this.process || this.process.killed || !this.process.stdout) {
+        rnsLog(`Subprocess died before configuration completed for ${this}`, LogLevel.WARNING);
+        return;
+      }
+
+      // Remove any existing handlers to prevent duplicates
+      this.process.stdout.removeAllListeners('data');
+      this.process.stdout.removeAllListeners('end');
+      this.process.stdout.removeAllListeners('error');
+
+      // State machine variables (persisted across chunks via closure)
+      let inFrame = false;       // True when inside a frame (between FLAGs)
+      let escape = false;        // True when next byte should be unescaped
+      const dataBuffer: number[] = [];  // Accumulated frame data as array for efficiency
+
+      // Set up event-driven HDLC parser on stdout
+      this.process.stdout.on('data', (chunk: Buffer) => {
+        try {
+          // Parse chunk byte-by-byte using HDLC state machine
+          for (let i = 0; i < chunk.length; i++) {
+            const byte = chunk[i];
+
+            if (inFrame && byte === HDLC.FLAG) {
+              // End of frame (second FLAG encountered)
+              inFrame = false;
+              if (dataBuffer.length > 0) {
+                this.processIncoming(Buffer.from(dataBuffer));
+                dataBuffer.length = 0; // Clear array
+              }
+            } else if (byte === HDLC.FLAG) {
+              // Start of frame (first FLAG encountered)
+              inFrame = true;
+              dataBuffer.length = 0; // Clear array
+              escape = false;
+            } else if (inFrame && dataBuffer.length < this.hwMtu) {
+              // Process data byte within frame (with MTU enforcement)
+              if (byte === HDLC.ESC) {
+                // Escape sequence start - next byte will be unescaped
+                escape = true;
+              } else {
+                let actualByte = byte;
+                if (escape) {
+                  // Unescape byte using XOR with ESC_MASK (mutually exclusive)
+                  if (byte === (HDLC.FLAG ^ HDLC.ESC_MASK)) {
+                    actualByte = HDLC.FLAG;
+                  } else if (byte === (HDLC.ESC ^ HDLC.ESC_MASK)) {
+                    actualByte = HDLC.ESC;
+                  }
+                  escape = false;
+                }
+                dataBuffer.push(actualByte);
+              }
+            }
+            // Note: Bytes beyond hwMtu are silently discarded
+          }
+        } catch (e) {
+          rnsLog(`Error parsing HDLC data: ${(e as Error).message}`, LogLevel.ERROR);
+          this.online = false;
+        }
+      });
+
+      // Handle stdout end (EOF) - subprocess has closed stdout
+      this.process.stdout.on('end', () => {
+        rnsLog(`Subprocess stdout ended on ${this}`, LogLevel.VERBOSE);
+        this.online = false;
+        this.pipeIsOpen = false;
+      });
+
+      // Handle stdout errors
+      this.process.stdout.on('error', (err) => {
+        rnsLog(`Pipe stdout error: ${err.message}`, LogLevel.ERROR);
+        this.online = false;
+        this.pipeIsOpen = false;
+      });
+
       this.online = true;
       rnsLog(`Subprocess pipe for ${this} is now connected`, LogLevel.VERBOSE);
     }, 10);
@@ -228,7 +302,7 @@ export class PipeInterface extends Interface {
    * Processes incoming data packet from subprocess.
    * 
    * Updates receive byte counter and forwards the packet to Transport layer
-   * for routing. Data has already been HDLC-decoded by readLoop.
+   * for routing. Data has already been HDLC-decoded by stdout event handler.
    * 
    * @param {Buffer} data - The received packet data (already HDLC-decoded)
    * @returns {void}
@@ -277,100 +351,6 @@ export class PipeInterface extends Interface {
   }
 
   /**
-   * Main read loop for parsing HDLC frames from subprocess stdout.
-   * 
-   * Sets up event-driven data handler that processes stdout chunks byte-by-byte,
-   * extracting HDLC frames using state machine:
-   * 
-   * HDLC Frame Format: FLAG (0x7E) + escaped_data + FLAG (0x7E)
-   * 
-   * State machine:
-   * 1. Wait for FLAG byte (frame start)
-   * 2. Accumulate data bytes, handling escape sequences
-   * 3. On next FLAG (frame end), process complete frame
-   * 4. MTU enforcement: discard frames exceeding hwMtu
-   * 
-   * Escape sequences:
-   * - ESC + (FLAG ^ ESC_MASK) → FLAG
-   * - ESC + (ESC ^ ESC_MASK) → ESC
-   * 
-   * @returns {void}
-   * @private
-   */
-  private readLoop(): void {
-    if (!this.process?.stdout) {
-      rnsLog(`Cannot start read loop: stdout not available`, LogLevel.ERROR);
-      return;
-    }
-
-    // State machine variables (persisted across chunks via closure)
-    let inFrame = false;       // True when inside a frame (between FLAGs)
-    let escape = false;        // True when next byte should be unescaped
-    let dataBuffer = Buffer.alloc(0);  // Accumulated frame data
-
-    // Process data chunks from subprocess stdout
-    this.process.stdout.on('data', (chunk: Buffer) => {
-      try {
-        // Parse chunk byte-by-byte using HDLC state machine
-        for (let i = 0; i < chunk.length; i++) {
-          const byte = chunk[i];
-
-          if (inFrame && byte === HDLC.FLAG) {
-            // End of frame (second FLAG encountered)
-            inFrame = false;
-            if (dataBuffer.length > 0) {
-              this.processIncoming(dataBuffer);
-              dataBuffer = Buffer.alloc(0);
-            }
-          } else if (byte === HDLC.FLAG) {
-            // Start of frame (first FLAG encountered)
-            inFrame = true;
-            dataBuffer = Buffer.alloc(0);
-            escape = false;
-          } else if (inFrame && dataBuffer.length < this.hwMtu) {
-            // Process data byte within frame (with MTU enforcement)
-            if (byte === HDLC.ESC) {
-              // Escape sequence start - next byte will be unescaped
-              escape = true;
-            } else {
-              let actualByte = byte;
-              if (escape) {
-                // Unescape byte using XOR with ESC_MASK
-                if (byte === (HDLC.FLAG ^ HDLC.ESC_MASK)) {
-                  actualByte = HDLC.FLAG;
-                }
-                if (byte === (HDLC.ESC ^ HDLC.ESC_MASK)) {
-                  actualByte = HDLC.ESC;
-                }
-                escape = false;
-              }
-              dataBuffer = Buffer.concat([dataBuffer, Buffer.from([actualByte])]);
-            }
-          }
-          // Note: Bytes beyond hwMtu are silently discarded
-        }
-      } catch (e) {
-        rnsLog(`Error in read loop: ${(e as Error).message}`, LogLevel.ERROR);
-        this.online = false;
-      }
-    });
-
-    // Handle stdout end (EOF) - subprocess has closed stdout
-    this.process.stdout.on('end', () => {
-      rnsLog(`Subprocess stdout ended on ${this}`, LogLevel.VERBOSE);
-      this.online = false;
-      this.pipeIsOpen = false;
-    });
-
-    // Handle stdout errors
-    this.process.stdout.on('error', (err) => {
-      rnsLog(`Pipe stdout error: ${err.message}`, LogLevel.ERROR);
-      this.online = false;
-      this.pipeIsOpen = false;
-    });
-  }
-
-  /**
    * Attempts to reconnect the pipe by respawning subprocess after delay.
    * 
    * Continuously retries spawning until successful:
@@ -383,13 +363,23 @@ export class PipeInterface extends Interface {
    * @private
    */
   private async reconnectPipe(): Promise<void> {
-    // Keep trying until subprocess is back online
-    while (!this.online) {
+    // Prevent concurrent reconnection attempts
+    if (this.isReconnecting) {
+      return;
+    }
+    
+    this.isReconnecting = true;
+    const maxAttempts = 100;
+    let attempts = 0;
+    
+    // Keep trying until subprocess is back online or max attempts reached
+    while (!this.online && attempts < maxAttempts && this.shouldReconnect) {
       try {
         // Wait before respawn attempt to avoid rapid spawn/crash loops
         await new Promise(resolve => setTimeout(resolve, this.respawnDelay));
         
-        rnsLog(`Attempting to respawn subprocess for ${this}...`, LogLevel.VERBOSE);
+        attempts++;
+        rnsLog(`Attempting to respawn subprocess for ${this} (attempt ${attempts})...`, LogLevel.VERBOSE);
         this.openPipe();
         
         // Configure and start reading if spawn succeeded
@@ -401,7 +391,14 @@ export class PipeInterface extends Interface {
         // Loop will retry after next delay
       }
     }
-    rnsLog(`Reconnected pipe for ${this}`, LogLevel.INFO);
+    
+    if (this.online) {
+      rnsLog(`Reconnected pipe for ${this}`, LogLevel.INFO);
+    } else if (attempts >= maxAttempts) {
+      rnsLog(`Failed to reconnect ${this} after ${maxAttempts} attempts. Giving up.`, LogLevel.ERROR);
+    }
+    
+    this.isReconnecting = false;
   }
 
   /**
@@ -446,9 +443,22 @@ export class PipeInterface extends Interface {
     this.online = false;
     this.pipeIsOpen = false;
 
-    // Terminate subprocess
+    // Clean up event handlers to prevent memory leaks
     if (this.process) {
       try {
+        // Remove all event listeners
+        this.process.removeAllListeners();
+        if (this.process.stdout) {
+          this.process.stdout.removeAllListeners();
+        }
+        if (this.process.stdin) {
+          this.process.stdin.removeAllListeners();
+        }
+        if (this.process.stderr) {
+          this.process.stderr.removeAllListeners();
+        }
+        
+        // Terminate subprocess
         this.process.kill(); // Sends SIGTERM
       } catch (e) {
         rnsLog(`Error killing subprocess: ${(e as Error).message}`, LogLevel.ERROR);

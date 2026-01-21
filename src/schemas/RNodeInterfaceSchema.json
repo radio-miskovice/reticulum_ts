@@ -4,7 +4,7 @@
     "required": false,
     "default": "/dev/ttyUSB0",
     "target": "port",
-    "description": "Serial port device path"
+    "description": "Connection string: serial path (/dev/ttyUSB0), tcp://host:port, or ble://name/address"
   },
   "frequency": {
     "type": "integer",

@@ -34,6 +34,7 @@ import { Interface, IFMode, HDLC } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import * as net from 'net';
 import { ValidatedConfig } from '../ConfigSchema';
+import { TCPConnection, TCPConfig } from './PhysicalConnection';
 
 /**
  * TCP client interface for network connectivity.
@@ -63,17 +64,20 @@ export class TCPClientInterface extends Interface {
   static readonly DEFAULT_IFAC_SIZE = 16;
   static readonly RECONNECT_WAIT = 5;
 
-  socket: net.Socket | undefined = undefined;
+  connection: TCPConnection | undefined = undefined;
   targetHost: string;
   targetPort: number;
   framebuffer: Buffer = Buffer.alloc(0);
   transmitBuffer: Buffer = Buffer.alloc(0);
   interfaceReady: boolean = true;
+  private shouldReconnect: boolean = true;
+  private reconnecting: boolean = false;
+  private isSpawnedFromServer: boolean = false;
 
   /**
    * Creates a TCPClientInterface instance
    * @param config Validated configuration object
-   * @param connectedSocket Already connected socket
+   * @param connectedSocket Already connected socket (from server)
    */
   constructor(config: ValidatedConfig, connectedSocket?: net.Socket) {
     super();
@@ -83,20 +87,25 @@ export class TCPClientInterface extends Interface {
     this.bitrate = TCPClientInterface.BITRATE_GUESS;
 
     if (connectedSocket) {
-      this.socket = connectedSocket;
-      this.targetHost = 'unknown';
-      this.targetPort = 0;
-      // TODO: Get actual peer address
+      // Spawned from server - wrap existing socket
+      this.connection = new TCPConnection(connectedSocket);
+      this.targetHost = connectedSocket.remoteAddress || 'unknown';
+      this.targetPort = connectedSocket.remotePort || 0;
+      this.isSpawnedFromServer = true;
+      this.setupConnectionHandlers();
+      this.online = true;
     } else {
+      // Client initiating connection
       this.name = config.name;
       this.targetHost = config.host;
       this.targetPort = config.port;
+      this.isSpawnedFromServer = false;
       
       // Note: Connection is started in finalInit() to avoid race conditions
       // where data arrives before the interface is fully registered with Transport
     }
 
-    this.online = this.socket ? true : false;
+    this.online = connectedSocket ? true : false;
   }
 
   /**
@@ -104,43 +113,34 @@ export class TCPClientInterface extends Interface {
    * Called after interface is registered with Transport
    */
   finalInit(): void {
-    if (!this.socket) {
+    if (!this.connection) {
       this.connect();
     }
   }
 
   /**
-   * Connects to the remote TCP server
+   * Connects to the remote TCP server using TCPConnection
    */
   connect(): void {
     try {
       rnsLog(`Connecting to TCP server at ${this.targetHost}:${this.targetPort}...`, LogLevel.VERBOSE);
 
-      this.socket = net.createConnection({
+      const config: TCPConfig = {
         host: this.targetHost,
-        port: this.targetPort
-      });
+        port: this.targetPort,
+        timeout: 5000,
+        keepAlive: true
+      };
 
-      this.socket.on('connect', () => {
+      this.connection = new TCPConnection(config);
+      this.setupConnectionHandlers();
+
+      // Open connection
+      this.connection.open().then(() => {
         rnsLog(`Connected to ${this.targetHost}:${this.targetPort}`, LogLevel.INFO);
         this.online = true;
-        // this is not needed with event-based data handling
-        // kept only for reference
-        // this.startReadLoop();
-      });
-
-      this.socket.on('data', (data) => {
-        this.handleData(data); // this event replaces read loop
-      });
-
-      this.socket.on('close', () => {
-        rnsLog(`Connection closed to ${this.targetHost}:${this.targetPort}`, LogLevel.WARNING);
-        this.online = false;
-        this.reconnect();
-      });
-
-      this.socket.on('error', (err) => {
-        rnsLog(`Socket error: ${err.message}`, LogLevel.ERROR);
+      }).catch(err => {
+        rnsLog(`Failed to connect: ${err.message}`, LogLevel.ERROR);
         this.online = false;
       });
     } catch (e) {
@@ -149,14 +149,70 @@ export class TCPClientInterface extends Interface {
   }
 
   /**
-   * Attempts to reconnect
+   * Sets up event handlers for the TCPConnection
+   * @private
+   */
+  private setupConnectionHandlers(): void {
+    if (!this.connection) return;
+
+    // Handle incoming data - process HDLC frames
+    this.connection.on('data', (data: Buffer) => {
+      this.handleData(data);
+    });
+
+    // Handle disconnect - trigger reconnection if not spawned from server
+    this.connection.on('disconnect', () => {
+      rnsLog(`Connection closed to ${this.targetHost}:${this.targetPort}`, LogLevel.WARNING);
+      this.online = false;
+
+      if (!this.isSpawnedFromServer && this.shouldReconnect && !this.reconnecting) {
+        this.reconnect();
+      }
+    });
+
+    // Handle connection errors
+    this.connection.on('error', (err: Error) => {
+      rnsLog(`Socket error: ${err.message}`, LogLevel.ERROR);
+      this.online = false;
+    });
+
+    // Handle successful connection
+    this.connection.on('connect', () => {
+      rnsLog(`TCP connection established to ${this.targetHost}:${this.targetPort}`, LogLevel.VERBOSE);
+    });
+  }
+
+  /**
+   * Attempts to reconnect to the TCP server
+   * @private
    */
   private async reconnect(): Promise<void> {
-    if (this.online) return;
+    if (this.reconnecting) return;
 
-    await new Promise(resolve => setTimeout(resolve, TCPClientInterface.RECONNECT_WAIT * 1000));
-    rnsLog(`Attempting to reconnect to ${this.targetHost}:${this.targetPort}...`, LogLevel.VERBOSE);
-    this.connect();
+    this.reconnecting = true;
+
+    while (!this.online && this.shouldReconnect) {
+      await new Promise(resolve => setTimeout(resolve, TCPClientInterface.RECONNECT_WAIT * 1000));
+      
+      rnsLog(`Attempting to reconnect to ${this.targetHost}:${this.targetPort}...`, LogLevel.VERBOSE);
+      
+      try {
+        if (this.connection) {
+          await this.connection.open();
+          this.online = true;
+        } else {
+          this.connect();
+        }
+      } catch (e) {
+        rnsLog(`Reconnect attempt failed: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
+    }
+
+    this.reconnecting = false;
+
+    if (this.online) {
+      rnsLog(`Successfully reconnected to ${this.targetHost}:${this.targetPort}`, LogLevel.INFO);
+    }
   }
 
   /**
@@ -235,7 +291,7 @@ export class TCPClientInterface extends Interface {
    * @param data The data to transmit
    */
   processOutgoing(data: Buffer): void {
-    if (!this.online || !this.socket) return;
+    if (!this.online || !this.connection || !this.connection.isConnected()) return;
 
     try {
       // Frame data with HDLC flags and escaping
@@ -246,11 +302,34 @@ export class TCPClientInterface extends Interface {
         Buffer.from([HDLC.FLAG])
       ]);
       
-      this.socket.write(framed);
+      this.connection.write(framed).catch(err => {
+        rnsLog(`Error sending data: ${err.message}`, LogLevel.ERROR);
+        this.online = false;
+      });
+      
       this.txb += data.length;
     } catch (e) {
       rnsLog(`Error sending data: ${(e as Error).message}`, LogLevel.ERROR);
       this.online = false;
+    }
+  }
+
+  /**
+   * Detaches the interface and closes the connection
+   * @returns {Promise<void>}
+   */
+  async detach(): Promise<void> {
+    this.shouldReconnect = false;
+    this.online = false;
+
+    if (this.connection) {
+      try {
+        rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
+        await this.connection.close();
+        this.connection = undefined;
+      } catch (e) {
+        rnsLog(`Error while closing connection for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
     }
   }
 

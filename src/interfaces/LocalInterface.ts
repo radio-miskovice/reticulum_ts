@@ -34,27 +34,33 @@ import { Interface, IFMode, HDLC } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import { BackboneInterfaceHelpers } from './BackboneInterface';
 import { HEADER_MINSIZE } from '../Constants';
-import { TCPConnection, TCPConfig } from './PhysicalConnection';
+import { PhysicalConnection, TCPConnection, TCPConfig, UnixSocketConnection, UnixSocketConfig } from './PhysicalConnection';
 import * as net from 'net';
 
 /**
- * Local client interface for connecting to a shared Reticulum instance over TCP.
+ * Local client interface for connecting to a shared Reticulum instance.
  * 
  * This interface enables communication with a centralized Reticulum instance running on the same
- * machine. It connects via TCP (localhost) for inter-process communication.
- * All data is framed using HDLC protocol for reliable packet delimiting.
+ * machine. It supports two transport mechanisms:
+ * - TCP (localhost) - Cross-platform, configurable port
+ * - Unix domain sockets - Lower overhead, Unix/Linux/macOS only
+ * - Windows named pipes - Efficient IPC on Windows
  * 
- * Note: Unix socket support is not yet implemented.
+ * All data is framed using HDLC protocol for reliable packet delimiting.
  * 
  * Key features:
  * - Automatic reconnection on connection loss
  * - HDLC framing for data integrity
- * - TCP transport using TCPConnection
+ * - TCP or Unix socket transport using PhysicalConnection
  * - Bitrate simulation for testing
  * 
  * @example
  * // Connect via TCP port
  * const iface = new LocalClientInterface('local', 37428);
+ * 
+ * @example
+ * // Connect via Unix socket path
+ * const iface = new LocalClientInterface('local', undefined, undefined, '/tmp/reticulum.sock');
  */
 export class LocalClientInterface extends Interface {
   /** Number of seconds to wait between reconnection attempts */
@@ -69,8 +75,8 @@ export class LocalClientInterface extends Interface {
   /** Whether the interface is currently online and operational */
   online: boolean = false;
   
-  /** TCPConnection for the physical layer */
-  connection?: TCPConnection;
+  /** PhysicalConnection for the physical layer (TCP or Unix socket) */
+  connection?: PhysicalConnection;
   
   /** Target IP address when connecting via TCP (typically 127.0.0.1) */
   targetIp?: string;
@@ -78,8 +84,14 @@ export class LocalClientInterface extends Interface {
   /** Target TCP port number when connecting via TCP */
   targetPort?: number;
   
+  /** Target Unix socket path when connecting via Unix socket */
+  targetSocketPath?: string;
+  
   /** Flag indicating if reconnection attempt is currently in progress */
   reconnecting: boolean = false;
+  
+  /** Flag indicating if connection attempt is currently in progress */
+  isConnecting: boolean = false;
   
   /** Flag indicating if this interface has never successfully connected */
   neverConnected: boolean = true;
@@ -96,8 +108,11 @@ export class LocalClientInterface extends Interface {
   /** Whether to simulate bitrate by adding artificial delays to transmissions */
   forcebitrate: boolean = false;
   
-  /** Lock object for bitrate simulation timing control */
-  sendLock: any = undefined;
+  /** Promise queue for serializing outgoing transmissions with bitrate simulation */
+  private sendQueue: Promise<void> = Promise.resolve();
+  
+  /** Flag indicating if connection event handlers have been set up */
+  private handlersSetup: boolean = false;
   
   /** True if this interface initiated the connection (as opposed to being spawned from server) */
   isConnectedToSharedInstance: boolean = false;
@@ -105,19 +120,22 @@ export class LocalClientInterface extends Interface {
   /**
    * Creates a LocalClientInterface instance.
    * 
-   * Can be constructed in two ways:
+   * Can be constructed in multiple ways:
    * 1. With targetPort: Creates initiating client that connects to TCP port
-   * 2. With connectedSocket: Creates spawned client from server's accepted connection
+   * 2. With targetSocketPath: Creates initiating client that connects to Unix socket
+   * 3. With connectedSocket: Creates spawned client from server's accepted connection
    * 
    * @param {string} name - Unique identifier for this interface
-   * @param {number} [targetPort] - TCP port to connect to (for client mode)
+   * @param {number} [targetPort] - TCP port to connect to (for TCP client mode)
    * @param {net.Socket} [connectedSocket] - Pre-connected socket from server accept (for server-spawned mode)
+   * @param {string} [targetSocketPath] - Unix socket path to connect to (for Unix socket client mode)
    * @throws {Error} If invalid parameter combination is provided
    */
   constructor(
     name: string,
     targetPort?: number,
-    connectedSocket?: net.Socket
+    connectedSocket?: net.Socket,
+    targetSocketPath?: string
   ) {
     super();
 
@@ -132,20 +150,34 @@ export class LocalClientInterface extends Interface {
     // Determine connection type and initiate if needed
     if (connectedSocket) {
       // Case 1: Spawned from server - socket is already connected
-      this.connection = new TCPConnection(connectedSocket);
-      this.targetIp = connectedSocket.remoteAddress;
-      this.targetPort = connectedSocket.remotePort;
+      // Detect if this is a Unix socket or TCP connection
+      if (connectedSocket.remoteAddress === undefined || connectedSocket.remoteAddress === '') {
+        // Unix domain socket (no remote address)
+        this.connection = new UnixSocketConnection(connectedSocket);
+        this.targetSocketPath = 'client';
+      } else {
+        // TCP connection - wrap the connected socket
+        this.connection = new TCPConnection(connectedSocket);
+        this.targetIp = connectedSocket.remoteAddress;
+        this.targetPort = connectedSocket.remotePort;
+      }
       this.isConnectedToSharedInstance = false; // Not initiating connection
-      this.setupConnectionHandlers();
       this.online = true;
+      this.neverConnected = false;
+      this.setupConnectionHandlers();
+    } else if (targetSocketPath) {
+      // Case 2: Client initiating via Unix socket
+      this.targetSocketPath = targetSocketPath;
+      this.isConnectedToSharedInstance = true;
+      this.connect();
     } else if (targetPort) {
-      // Case 2: Client initiating via TCP
+      // Case 3: Client initiating via TCP
       this.targetIp = '127.0.0.1';
       this.targetPort = targetPort;
       this.isConnectedToSharedInstance = true;
       this.connect();
     } else {
-      throw new Error('LocalClientInterface requires either targetPort or connectedSocket');
+      throw new Error('LocalClientInterface requires either targetPort, targetSocketPath, or connectedSocket');
     }
 
     // Set high bitrate for local connections (1 Gbps)
@@ -167,41 +199,86 @@ export class LocalClientInterface extends Interface {
   /**
    * Establishes connection to the remote Reticulum instance.
    * 
-   * Creates a TCPConnection and sets up event handlers for data, disconnect, and errors.
+   * Creates either a TCPConnection or UnixSocketConnection based on configuration,
+   * and sets up event handlers for data, disconnect, and errors.
    * 
    * @returns {Promise<void>}
    * @throws {Error} If connection fails
    */
   async connect(): Promise<void> {
+    // Prevent concurrent connection attempts
+    if (this.isConnecting || this.online) {
+      return;
+    }
+    
+    this.isConnecting = true;
+    
     try {
-      const config: TCPConfig = {
-        host: this.targetIp || '127.0.0.1',
-        port: this.targetPort!,
-        timeout: 5000,
-        keepAlive: true
-      };
+      if (this.targetSocketPath) {
+        // Connect via Unix socket
+        const config: UnixSocketConfig = {
+          path: this.targetSocketPath,
+          timeout: 5000
+        };
+        
+        this.connection = new UnixSocketConnection(config);
+        this.setupConnectionHandlers();
+        
+        await this.connection.open();
+        
+        this.online = true;
+        this.neverConnected = false;
+        
+        rnsLog(`Connected to shared Reticulum instance at ${this.targetSocketPath}`, LogLevel.VERBOSE);
+      } else if (this.targetPort) {
+        // Connect via TCP
+        const config: TCPConfig = {
+          host: this.targetIp || '127.0.0.1',
+          port: this.targetPort,
+          timeout: 5000,
+          keepAlive: true
+        };
+        
+        this.connection = new TCPConnection(config);
+        this.setupConnectionHandlers();
+        
+        await this.connection.open();
+        
+        this.online = true;
+        this.neverConnected = false;
+        
+        rnsLog(`Connected to shared Reticulum instance at ${this.targetIp}:${this.targetPort}`, LogLevel.VERBOSE);
+      } else {
+        throw new Error('No target port or socket path specified');
+      }
       
-      this.connection = new TCPConnection(config);
-      this.setupConnectionHandlers();
-      
-      await this.connection.open();
-      
-      this.online = true;
-      this.neverConnected = false;
-      
-      rnsLog(`Connected to shared Reticulum instance at ${this.targetIp}:${this.targetPort}`, LogLevel.VERBOSE);
+      this.isConnecting = false;
     } catch (e) {
       this.online = false;
+      this.isConnecting = false;
       throw e;
     }
   }
   
   /**
-   * Sets up event handlers for the TCPConnection
+   * Sets up event handlers for the PhysicalConnection.
+   * This should only be called once per connection lifecycle.
    * @private
    */
   private setupConnectionHandlers(): void {
     if (!this.connection) return;
+    
+    // Warn if handlers are being set up multiple times
+    if (this.handlersSetup) {
+      rnsLog(
+        `Warning: setupConnectionHandlers() called multiple times on ${this}. This may indicate a logic error.`,
+        LogLevel.WARNING
+      );
+    }
+    
+    // Prevent duplicate handler registration
+    this.connection.removeAllListeners();
+    this.handlersSetup = true;
     
     this.connection.on('data', (data: Buffer) => {
       this.handleHdlc(data);
@@ -263,18 +340,22 @@ export class LocalClientInterface extends Interface {
 
     this.reconnecting = true;
     let attempts = 0;
+    const maxAttempts = 100; // Limit reconnection attempts
+    const wasNeverConnected = this.neverConnected;
 
-    // Keep trying until connection succeeds
-    while (!this.online) {
-      // Wait before next attempt
-      await new Promise(resolve => setTimeout(resolve, LocalClientInterface.RECONNECT_WAIT * 1000));
+    // Keep trying until connection succeeds or max attempts reached
+    while (!this.online && attempts < maxAttempts) {
+      // Wait before next attempt (but not before first attempt)
+      if (attempts > 0) {
+        await new Promise(resolve => setTimeout(resolve, LocalClientInterface.RECONNECT_WAIT * 1000));
+      }
       attempts++;
 
       try {
-        if (this.connection) {
+        if (this.connection && !this.isConnecting) {
           await this.connection.open();
           this.online = true;
-        } else {
+        } else if (!this.isConnecting) {
           await this.connect();
         }
       } catch (e) {
@@ -286,16 +367,26 @@ export class LocalClientInterface extends Interface {
     }
 
     // Log successful reconnection (but not first connection)
-    if (!this.neverConnected) {
+    if (this.online && !wasNeverConnected) {
       rnsLog(`Reconnected to shared instance for ${this}.`, LogLevel.INFO);
+    }
+    
+    // Log failure if max attempts reached
+    if (!this.online && attempts >= maxAttempts) {
+      rnsLog(
+        `Failed to reconnect ${this} after ${maxAttempts} attempts. Giving up.`,
+        LogLevel.ERROR
+      );
     }
 
     this.reconnecting = false;
 
-    // Notify Transport after a delay to allow stabilization
-    setTimeout(() => {
-      this.transport.sharedConnectionReappeared();
-    }, (LocalClientInterface.RECONNECT_WAIT + 2) * 1000);
+    // Notify Transport after a delay to allow stabilization (only if reconnected)
+    if (this.online) {
+      setTimeout(() => {
+        this.transport.sharedConnectionReappeared();
+      }, (LocalClientInterface.RECONNECT_WAIT + 2) * 1000);
+    }
   }
 
   /**
@@ -328,57 +419,68 @@ export class LocalClientInterface extends Interface {
    * Processes outgoing data packet for transmission.
    * 
    * Frames the data using HDLC protocol (FLAG + escaped data + FLAG) and transmits
-   * over the TCP connection.
+   * over the TCP connection. If bitrate simulation is enabled, adds artificial delay
+   * based on configured bitrate and serializes transmissions to prevent overlap.
    * 
    * @param {Buffer} data - The packet data to transmit
    * @returns {void}
    */
   processOutgoing(data: Buffer): void {
-    // Don't send if interface is offline
-    if (!this.online || !this.connection) return;
+    // Don't send if interface is offline or no connection
+    if (!this.online || !this.connection || !this.connection.isConnected()) {
+      return;
+    }
 
-    try {
-      this.writing = true;
+    // Chain this transmission onto the queue to ensure serialization
+    this.sendQueue = this.sendQueue.then(async () => {
+      try {
+        this.writing = true;
 
-      if (this.forcebitrate) {
-        // Simulate realistic bitrate by adding transmission delay
-        const byteLatency = 8 / this.bitrate; // Time per byte in seconds
-        const delayMs = byteLatency * data.length * 1000;
-        // TODO: Implement proper delay using async/await and sendLock
-      }
+        // Frame the data using HDLC protocol: FLAG + escaped_data + FLAG
+        let frameData = Buffer.concat([Buffer.from([HDLC.FLAG])]);
+        frameData = Buffer.concat([frameData, HDLC.escape(data)]);
+        frameData = Buffer.concat([frameData, Buffer.from([HDLC.FLAG])]);
 
-      // Frame the data using HDLC protocol: FLAG + escaped_data + FLAG
-      let frameData = Buffer.concat([Buffer.from([HDLC.FLAG])]);
-      frameData = Buffer.concat([frameData, HDLC.escape(data)]);
-      frameData = Buffer.concat([frameData, Buffer.from([HDLC.FLAG])]);
+        if (this.forcebitrate) {
+          // Simulate realistic bitrate by adding transmission delay
+          // Calculate time to transmit at configured bitrate (bits per second)
+          const byteLatency = 8 / this.bitrate; // Time per byte in seconds (8 bits per byte)
+          const delayMs = byteLatency * frameData.length * 1000; // Convert to milliseconds
+          
+          if (delayMs > 0.001) { // Only delay if meaningful (> 1 microsecond)
+            await new Promise(resolve => setTimeout(resolve, delayMs));
+          }
+        }
 
-      // Transmit via TCP connection
-      this.connection.write(frameData).catch(e => {
+        // Transmit via connection
+        if (this.connection) {
+          await this.connection.write(frameData);
+        } else {
+          throw new Error('Connection lost during transmission');
+        }
+        
+        this.writing = false;
+        
+        // Update transmit byte counters
+        this.txb += frameData.length;
+        if (this.parentInterface) {
+          this.parentInterface.txb += frameData.length;
+        }
+      } catch (e) {
+        this.writing = false;
         rnsLog(
           `Error writing to ${this}: ${(e as Error).message}`,
           LogLevel.ERROR
         );
         this.teardown();
-      });
-      
-      this.writing = false;
-      
-      // Update transmit byte counters
-      this.txb += frameData.length;
-      if (this.parentInterface) {
-        this.parentInterface.txb += frameData.length;
       }
-    } catch (e) {
+    }).catch(e => {
+      // Catch any unhandled errors in the queue chain
       rnsLog(
-        `Exception occurred while transmitting via ${this}, tearing down interface`,
+        `Exception in send queue for ${this}: ${(e as Error).message}`,
         LogLevel.ERROR
       );
-      rnsLog(
-        `The contained exception was: ${(e as Error).message}`,
-        LogLevel.ERROR
-      );
-      this.teardown();
-    }
+    });
   }
 
   /**
@@ -415,22 +517,44 @@ export class LocalClientInterface extends Interface {
           // Extract frame data between FLAGs (excluding the FLAGs themselves)
           let frame = this.frameBuffer.subarray(frameStart + 1, frameEnd);
           
-          // Reverse HDLC escape sequences
-          frame = HDLC.unescape(frame);
-
-          // Only process frames large enough to contain a valid packet header
+          // Early size check: skip frames that are too small even when escaped
+          // Escaped data is always >= unescaped data, so this is a valid optimization
           if (frame.length > HEADER_MINSIZE) {
-            this.processIncoming(frame);
+            try {
+              // Reverse HDLC escape sequences
+              frame = HDLC.unescape(frame);
+
+              // Validate unescaped frame size
+              if (frame.length > HEADER_MINSIZE) {
+                this.processIncoming(frame);
+              }
+            } catch (e) {
+              rnsLog(
+                `Invalid HDLC frame received on ${this}: ${(e as Error).message}`,
+                LogLevel.WARNING
+              );
+            }
           }
 
-          // Remove processed frame from buffer (keep end FLAG for next frame start)
-          this.frameBuffer = this.frameBuffer.subarray(frameEnd);
+          // Remove processed frame from buffer (use slice to release memory)
+          this.frameBuffer = Buffer.from(this.frameBuffer.subarray(frameEnd));
         } else {
           // No end FLAG yet - wait for more data
+          // Prevent unbounded buffer growth by limiting size
+          if (this.frameBuffer.length > 1048576) { // 1MB limit
+            rnsLog(
+              `Frame buffer exceeded 1MB on ${this}, discarding data`,
+              LogLevel.WARNING
+            );
+            this.frameBuffer = Buffer.alloc(0);
+          }
           flagsRemaining = false;
         }
       } else {
-        // No start FLAG - discard invalid data
+        // No start FLAG - discard invalid data and reset buffer
+        if (frameStart === -1 && this.frameBuffer.length > 0) {
+          this.frameBuffer = Buffer.alloc(0);
+        }
         flagsRemaining = false;
       }
     }
@@ -442,21 +566,19 @@ export class LocalClientInterface extends Interface {
    * Marks interface as detached (preventing reconnection attempts) and
    * closes the TCP connection. Errors during closure are logged but ignored.
    * 
-   * @returns {void}
+   * @returns {Promise<void>}
    */
-  detach(): void {
+  async detach(): Promise<void> {
     if (this.connection) {
       try {
         rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
         this.detached = true;
 
-        this.connection.close().catch(e => {
-          rnsLog(`Error while closing connection for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);
-        });
-
+        await this.connection.close();
         this.connection = undefined;
+        this.handlersSetup = false;
       } catch (e) {
-        rnsLog(`Error in detach: ${(e as Error).message}`, LogLevel.DEBUG);
+        rnsLog(`Error while closing connection for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);
       }
     }
   }
@@ -465,17 +587,23 @@ export class LocalClientInterface extends Interface {
    * Tears down the interface and removes it from Transport layer.
    * 
    * Cleanup process:
-   * 1. Mark interface offline and disable I/O
-   * 2. Remove from transport.interfaces array
-   * 3. Remove from transport.localClientInterfaces array
-   * 4. Decrement parent server's client count if applicable
-   * 5. Log error unless noWarning is true
-   * 6. Exit process if connection to shared instance is lost permanently
+   * 1. Close connection gracefully (async)
+   * 2. Mark interface offline and disable I/O
+   * 3. Remove from transport.interfaces array
+   * 4. Remove from transport.localClientInterfaces array
+   * 5. Decrement parent server's client count if applicable
+   * 6. Log error unless noWarning is true
+   * 7. Exit process if connection to shared instance is lost permanently
    * 
    * @param {boolean} [noWarning=false] - If true, suppress error logging (for graceful shutdowns)
-   * @returns {void}
+   * @returns {Promise<void>}
    */
-  teardown(noWarning: boolean = false): void {
+  async teardown(noWarning: boolean = false): Promise<void> {
+    // Close connection first to ensure cleanup
+    if (this.connection) {
+      await this.detach();
+    }
+    
     // Disable interface I/O
     this.online = false;
     this.OUT = false;
@@ -518,6 +646,9 @@ export class LocalClientInterface extends Interface {
    * String representation of the interface
    */
   toString(): string {
+    if (this.targetSocketPath) {
+      return `LocalInterface[${this.targetSocketPath}]`;
+    }
     return `LocalInterface[${this.targetIp}:${this.targetPort}]`;
   }
 }
@@ -530,10 +661,13 @@ export class LocalClientInterface extends Interface {
  * LocalClientInterface for each accepted connection, enabling multiple processes
  * to share a single Reticulum transport layer.
  * 
- * Note: Unix socket support is not yet implemented.
+ * Supports two transport mechanisms:
+ * - TCP sockets - Cross-platform, configurable port
+ * - Unix domain sockets - Lower overhead on Unix/Linux/macOS
+ * - Windows named pipes - Efficient IPC on Windows
  * 
  * Key features:
- * - Accepts TCP connections
+ * - Accepts TCP or Unix socket connections
  * - Spawns LocalClientInterface for each client
  * - Tracks number of connected clients
  * - Automatically registers spawned interfaces with Transport
@@ -544,6 +678,10 @@ export class LocalClientInterface extends Interface {
  * @example
  * // Create TCP server on port 37428
  * const server = new LocalServerInterface(37428);
+ * 
+ * @example
+ * // Create Unix socket server
+ * const server = new LocalServerInterface(undefined, '/tmp/reticulum.sock');
  */
 export class LocalServerInterface extends Interface {
   /** Whether to automatically configure MTU based on connections */
@@ -553,12 +691,15 @@ export class LocalServerInterface extends Interface {
   bindIp: string = '127.0.0.1';
   
   /** TCP port number to bind to */
-  bindPort: number;
+  bindPort?: number;
+  
+  /** Unix socket path to bind to */
+  bindSocketPath?: string;
   
   /** Current number of connected clients */
   clientsConnected: number = 0;
   
-  /** Node.js TCP server object */
+  /** Node.js TCP/Unix server object */
   server?: net.Server;
   
   /** Flag indicating this is a shared instance server (always true for LocalServerInterface) */
@@ -579,19 +720,21 @@ export class LocalServerInterface extends Interface {
   /**
    * Creates a LocalServerInterface instance that listens for client connections.
    * 
-   * Creates a TCP server listening on localhost:bindPort. The server automatically
-   * spawns LocalClientInterface instances for each accepted connection and registers
-   * them with Transport.
+   * Creates either a TCP server or Unix socket server based on parameters.
+   * The server automatically spawns LocalClientInterface instances for each
+   * accepted connection and registers them with Transport.
    * 
-   * @param {number} bindPort - TCP port to bind to
-   * @throws {Error} If server creation fails
+   * @param {number} [bindPort] - TCP port to bind to (for TCP mode)
+   * @param {string} [bindSocketPath] - Unix socket path to bind to (for Unix socket mode)
+   * @throws {Error} If server creation fails or invalid parameters
    */
-  constructor(bindPort: number) {
+  constructor(bindPort?: number, bindSocketPath?: string) {
     super();
 
     this.online = false;
     this.clientsConnected = 0;
     this.bindPort = bindPort;
+    this.bindSocketPath = bindSocketPath;
 
     // Configure as ingress-only interface (server doesn't send directly)
     this.IN = true;
@@ -602,20 +745,47 @@ export class LocalServerInterface extends Interface {
     // Mark as shared instance server
     this.isLocalSharedInstance = true;
 
-    // Create TCP server
+    // Create server (TCP or Unix socket)
     this.server = net.createServer((socket: net.Socket) => {
       this.incomingConnection(socket);
     });
 
-    this.server.listen(this.bindPort, this.bindIp, () => {
-      rnsLog(`Local server listening on ${this.bindIp}:${this.bindPort}`, LogLevel.INFO);
-      this.online = true;
-    });
-
+    // Set up error handler before listen to catch bind failures
     this.server.on('error', (err: Error) => {
       rnsLog(`Server error: ${err.message}`, LogLevel.ERROR);
       this.online = false;
+      
+      // Handle specific error cases
+      if ((err as any).code === 'EADDRINUSE') {
+        const target = bindSocketPath || `${this.bindIp}:${bindPort}`;
+        rnsLog(
+          `Address ${target} is already in use. Another Reticulum instance may be running.`,
+          LogLevel.CRITICAL
+        );
+      } else if ((err as any).code === 'EACCES') {
+        const target = bindSocketPath || `${this.bindIp}:${bindPort}`;
+        rnsLog(
+          `Permission denied to bind to ${target}. Try using a different port or running with elevated privileges.`,
+          LogLevel.CRITICAL
+        );
+      }
     });
+
+    if (bindSocketPath) {
+      // Unix socket server
+      this.server.listen(bindSocketPath, () => {
+        rnsLog(`Local server listening on ${bindSocketPath}`, LogLevel.INFO);
+        this.online = true;
+      });
+    } else if (bindPort) {
+      // TCP server
+      this.server.listen(bindPort, this.bindIp, () => {
+        rnsLog(`Local server listening on ${this.bindIp}:${bindPort}`, LogLevel.INFO);
+        this.online = true;
+      });
+    } else {
+      throw new Error('LocalServerInterface requires either bindPort or bindSocketPath');
+    }
 
     // Set high bitrate for local connections (1 Gbps)
     this.bitrate = 1_000_000_000;
@@ -686,6 +856,9 @@ export class LocalServerInterface extends Interface {
    * @returns {string} Human-readable server identifier
    */
   toString(): string {
+    if (this.bindSocketPath) {
+      return `Shared Instance[${this.bindSocketPath}]`;
+    }
     return `Shared Instance[${this.bindIp}:${this.bindPort}]`;
   }
 }

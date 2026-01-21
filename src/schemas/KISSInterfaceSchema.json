@@ -1,37 +1,55 @@
 {
+  "carrier": {
+    "type": "string",
+    "required": false,
+    "enum": ["serial", "tcp"],
+    "target": "carrier",
+    "description": "Physical carrier type (serial or tcp). Auto-detected if not specified."
+  },
+  "serialport": {
+    "type": "string",
+    "required": false,
+    "target": "serialport",
+    "description": "Serial port device path (e.g., /dev/ttyUSB0, COM3). Implies carrier=serial."
+  },
+  "host": {
+    "type": "string",
+    "required": false,
+    "target": "host",
+    "description": "TCP host address for TCP carrier. Implies carrier=tcp."
+  },
   "port": {
     "type": "string",
-    "required": true,
+    "required": false,
     "target": "port",
-    "description": "Serial port device path (e.g., /dev/ttyUSB0, COM3)"
+    "description": "Port number (TCP) or serial device path. Can be numeric (TCP) or device path (serial)."
   },
   "speed": {
     "type": "integer",
     "required": false,
-    "default": 9600,
     "target": "speed",
-    "description": "Serial port baud rate in bits per second"
+    "description": "Connection speed. For serial: baud rate (implies carrier=serial). For TCP: not used."
   },
   "databits": {
     "type": "integer",
     "required": false,
     "default": 8,
     "target": "databits",
-    "description": "Number of data bits (5, 6, 7, or 8)"
+    "description": "Number of data bits for serial connection (5, 6, 7, or 8)"
   },
   "parity": {
     "type": "string",
     "required": false,
     "default": "N",
     "target": "parity",
-    "description": "Parity checking (N=none, E=even, O=odd)"
+    "description": "Parity checking for serial connection (N=none, E=even, O=odd)"
   },
   "stopbits": {
     "type": "integer",
     "required": false,
     "default": 1,
     "target": "stopbits",
-    "description": "Number of stop bits (1 or 2)"
+    "description": "Number of stop bits for serial connection (1 or 2)"
   },
   "preamble": {
     "type": "integer",

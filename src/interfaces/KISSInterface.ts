@@ -744,7 +744,7 @@ export class KISSInterface extends Interface {
    * Detaches the interface and closes the serial port
    * @returns {void}
    */
-  detach(): void {
+  async detach(): Promise<void> {
     this.detached = true;
     this.online = false;
     this.reconnecting = false;
@@ -768,10 +768,12 @@ export class KISSInterface extends Interface {
     }
     
     if (this.connection) {
-      this.connection.close().catch(e => {
+      try {
+        await this.connection.close();
+        this.connection = undefined;
+      } catch (e) {
         rnsLog(`Error closing ${this.carrier} connection during detach: ${(e as Error).message}`, LogLevel.ERROR);
-      });
-      this.connection = undefined;
+      }
     }
   }
 
