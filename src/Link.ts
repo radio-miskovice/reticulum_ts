@@ -46,7 +46,7 @@ import { Resource, ResourceAdvertisement, ResourceStatus } from "./Resource";
 import { Transport } from "./Transport";
 import { Reticulum } from "./Reticulum";
 import { Channel, LinkChannelOutlet } from "./Channel";
-import { Token, hkdf, exportPublicBytes, publicKeyFromBytes, truncatedHash as cryptoTruncatedHash, TOKEN_OVERHEAD, AES128_BLOCKSIZE, HASHLENGTH } from "./Cryptography";
+import { Token, hkdf, exportPublicBytes, publicKeyFromBytes, truncatedHash as cryptoTruncatedHash, TOKEN_OVERHEAD, AES128_BLOCKSIZE, HASHLENGTH, HASH_BYTES, SIG_BYTES } from "./Cryptography";
 import { rnsLog, LogLevel, prettyHexrep } from "./RNS";
 import { MTU } from "./Constants";
 import { Interface } from "./interfaces/Interface";
@@ -413,12 +413,12 @@ export class Link extends EventEmitter {
    */
   static mtuFromLpPacket(packet: Packet): number | undefined {
     const expectedLen =
-      Math.floor(Identity.SIGLENGTH / 8) +
+      SIG_BYTES +
       Math.floor(Link.ECPUBSIZE / 2) +
       Link.LINK_MTU_SIZE;
     if (packet.data.length === expectedLen) {
       const offset =
-        Math.floor(Identity.SIGLENGTH / 8) + Math.floor(Link.ECPUBSIZE / 2);
+        SIG_BYTES + Math.floor(Link.ECPUBSIZE / 2);
       const mtuBytes = packet.data.subarray(
         offset,
         offset + Link.LINK_MTU_SIZE
@@ -462,7 +462,7 @@ export class Link extends EventEmitter {
    */
   static modeFromLpPacket(packet: Packet): number {
     const offset =
-      Math.floor(Identity.SIGLENGTH / 8) + Math.floor(Link.ECPUBSIZE / 2);
+      SIG_BYTES + Math.floor(Link.ECPUBSIZE / 2);
     if (packet.data.length > offset) {
       return packet.data[offset] >> 5;
     }
@@ -729,7 +729,7 @@ export class Link extends EventEmitter {
           );
         }
 
-        const sigLen = Math.floor(Identity.SIGLENGTH / 8);
+        const sigLen = SIG_BYTES;
         const ecHalf = Math.floor(Link.ECPUBSIZE / 2);
 
         // Check if peer included MTU negotiation in proof (extra Link.LINK_MTU_SIZE bytes after signature+pubkey)
@@ -1854,10 +1854,10 @@ export class Link extends EventEmitter {
       if (plaintext[0] === Resource.HASHMAP_IS_EXHAUSTED) {
         resourceHash = plaintext.subarray(
           1 + Resource.MAPHASH_LEN,
-          HASHLENGTH / 8 + 1 + Resource.MAPHASH_LEN
+          HASH_BYTES + 1 + Resource.MAPHASH_LEN
         );
       } else {
-        resourceHash = plaintext.subarray(1, HASHLENGTH / 8 + 1);
+        resourceHash = plaintext.subarray(1, HASH_BYTES + 1);
       }
 
       for (const resource of this.outgoingResources) {
@@ -1884,7 +1884,7 @@ export class Link extends EventEmitter {
     const plaintext = this.decrypt(packet.data);
     if (plaintext !== undefined) {
       this.updatePhysicalStats(packet, true);
-      const resourceHash = plaintext.subarray(0, HASHLENGTH / 8);
+      const resourceHash = plaintext.subarray(0, HASH_BYTES);
       for (const resource of this.incomingResources) {
         if (resourceHash.equals(resource.hash!)) {
           resource.hashmapUpdatePacket(plaintext);
@@ -1902,13 +1902,13 @@ export class Link extends EventEmitter {
     if (plaintext !== undefined) {
       if (
         !this.initiator &&
-        plaintext.length === Identity.KEYSIZE_BYTES + Identity.SIGLENGTH / 8
+        plaintext.length === Identity.KEYSIZE_BYTES + SIG_BYTES
       ) {
         const publicKey = plaintext.subarray(0, Identity.KEYSIZE_BYTES);
         const signedData = Buffer.concat([this.linkId, publicKey]);
         const signature = plaintext.subarray(
           Identity.KEYSIZE_BYTES,
-          Identity.KEYSIZE_BYTES + Identity.SIGLENGTH / 8
+          Identity.KEYSIZE_BYTES + SIG_BYTES
         );
 
         const identity = new Identity(false);
@@ -1942,7 +1942,7 @@ export class Link extends EventEmitter {
     const plaintext = this.decrypt(packet.data);
     if (plaintext !== undefined) {
       this.updatePhysicalStats(packet);
-      const resourceHash = plaintext.subarray(0, HASHLENGTH / 8);
+      const resourceHash = plaintext.subarray(0, HASH_BYTES);
       for (const resource of this.incomingResources) {
         if (resourceHash.equals(resource.hash!)) {
           resource.cancel();
@@ -1959,7 +1959,7 @@ export class Link extends EventEmitter {
     const plaintext = this.decrypt(packet.data);
     if (plaintext !== undefined) {
       this.updatePhysicalStats(packet);
-      const resourceHash = plaintext.subarray(0, HASHLENGTH / 8);
+      const resourceHash = plaintext.subarray(0, HASH_BYTES);
       for (const resource of this.outgoingResources) {
         if (resourceHash.equals(resource.hash!)) {
           resource._rejected();
@@ -1990,7 +1990,7 @@ export class Link extends EventEmitter {
    * @param {Packet} packet - The PROOF packet containing resource proof
    */
   private handleResourcePrf(packet: Packet): void {
-    const resourceHash = packet.data.subarray(0, HASHLENGTH / 8);
+    const resourceHash = packet.data.subarray(0, HASH_BYTES);
     for (const resource of this.outgoingResources) {
       if (resourceHash.equals(resource.hash!)) {
         resource.validateProof(packet.data);

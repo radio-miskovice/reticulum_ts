@@ -1,7 +1,3 @@
-import * as os from "os";
-import * as path from "path";
-import * as fs from "fs";
-
 /**
  * Reticulum License
  *
@@ -36,15 +32,21 @@ import * as fs from "fs";
 
 // TypeScript implementation of the original Reticulum.py from Reticulum
 
-import { Transport, PathTableIndex } from "./Transport";
+import * as os from "os";
+import * as path from "path";
+import * as fs from "fs";
+
 import { Identity } from "./Identity";
+import { Transport, PathTableIndex } from "./Transport";
 import * as Cryptography from "./Cryptography";
 import { Interface, IFMode } from "./interfaces/Interface";
-import * as RNS from "./RNS";
+// import * as RNS from "./RNS";
 import { ConfigObj } from "./vendor/config_object";
-import { LogLevel, rnsLog } from "./RNS";
+import { LogLevel, rnsLog, setLoglevel } from "./RNS";
 import { ValidateSection, LoggingSchema, ReticulumSchema, InterfaceSchemas, CommonInterfaceSchema, validateConfig, ValidatedConfig } from "./ConfigSchema";
 import { IFAC_SALT, IFAC_MIN_SIZE } from "./Constants";
+
+/** Interfaces **/
 import { AutoInterface } from "./interfaces/AutoInterface";
 import { TCPClientInterface, TCPServerInterface } from "./interfaces/TCPInterface";
 import { UDPInterface } from "./interfaces/UDPInterface";
@@ -211,38 +213,50 @@ export class Reticulum {
   private lastDataPersist = Date.now() / 1000;
   private lastCacheClean = 0;
   private rpcAddr?: any;
-  private transportInstance!: Transport;
   // static panicOnInterfaceError: any;
 
   // Static Methods
 
-  static exitHandler(): void {
+  /**
+   * Gracefully shuts down the Reticulum instance and exits the process.
+   * 
+   * @param exitCode - The exit code to return to the OS (default: 0)
+   */
+  static async exit(exitCode: number = 0): Promise<void> {
+    await Reticulum.exitHandler();
+    process.exit(exitCode);
+  }
+
+  /**
+   * Internal cleanup handler called during shutdown.
+   * Detaches interfaces, persists data, and cleans up resources.
+   */
+  static async exitHandler(): Promise<void> {
     if (!Reticulum.__exitHandlerRan) {
       Reticulum.__exitHandlerRan = true;
-      // Cleanup operations would go here
+      rnsLog("Reticulum is shutting down...", LogLevel.NOTICE);
+      
       if (!Reticulum.__interfaceDetachRan) {
         Reticulum.__interfaceDetachRan = true;
-        // Detach interfaces here
-        const instance = Reticulum.getInstance();
-        if (instance) {
-          instance.transportInstance.detachInterfaces();
+        const transport = Transport.getInstance();
+        if (transport) {
+          await transport.detachInterfaces();
         }
       }
-      const instance = Reticulum.getInstance();
-      if (instance) {
-        instance.transportInstance.exitHandler();
+      
+      const transport = Transport.getInstance();
+      if (transport) {
+        await transport.exitHandler();
       }
-      Identity.exit_handler();
+      
+      await Identity.exit_handler();
+      rnsLog("Reticulum shutdown complete", LogLevel.NOTICE);
     }
   }
 
-  static signalHandler(signal: string): void {
-    const instance = Reticulum.getInstance();
-    if (instance) {
-      instance.transportInstance.detachInterfaces();
-    }
-    Reticulum.__interfaceDetachRan = true;
-    RNS.exit(0);
+  static async signalHandler(signal: string): Promise<void> {
+    rnsLog(`Received ${signal}, shutting down...`, LogLevel.NOTICE);
+    await Reticulum.exit(0);
   }
 
   /**
@@ -304,11 +318,7 @@ export class Reticulum {
     }
 
     Reticulum.__instance = this;
-    this.transportInstance = Transport.getInstance();
     Transport.start(this);
-
-    // Register exit handler with RNS module to avoid circular dependency
-    RNS.setExitHandler(() => Reticulum.exitHandler());
 
     if (options.configdir) {
       Reticulum.configdir = options.configdir;
@@ -339,12 +349,23 @@ export class Reticulum {
     this.__ensureDirectories();
     this.__loadConfig();
     this.__applyConfig();
-    this.__startLocalInterface();
-    this.__bringUpInterfaces();
+    
+    // Start async initialization
+    this.__startLocalInterface().catch(error => {
+      rnsLog(`Failed to start local interface: ${(error as Error).message}`, LogLevel.ERROR);
+      if (Reticulum.panicOnInterfaceError) {
+        throw error;
+      }
+    });
 
     process.on("SIGINT", () => Reticulum.signalHandler("SIGINT"));
     process.on("SIGTERM", () => Reticulum.signalHandler("SIGTERM"));
-    process.on("exit", () => Reticulum.exitHandler());
+    // Use beforeExit for async cleanup operations - exit is synchronous only
+    process.on("beforeExit", () => {
+      Reticulum.exitHandler().catch((e) => {
+        rnsLog(`Error during exit handler: ${(e as Error).message}`, LogLevel.ERROR);
+      });
+    });
   }
 
   private __ensureDirectories(): void {
@@ -421,7 +442,7 @@ loglevel = 4
             loglevel = 7;
           }
           // Update RNS module's loglevel to avoid circular dependency
-          RNS.setLoglevel(loglevel);
+          setLoglevel(loglevel);
         }
       } catch (error) {
         rnsLog(`Configuration validation error in [logging]: ${(error as Error).message}`, LogLevel.ERROR);
@@ -477,12 +498,13 @@ loglevel = 4
             }
             try {
               const allowedHash = Buffer.from(hexhash, "hex");
+              const transport = Transport.getInstance();
               if (
-                !this.transportInstance.remoteManagementAllowed.some((h) =>
+                !transport.remoteManagementAllowed.some((h) =>
                   h.equals(allowedHash)
                 )
               ) {
-                this.transportInstance.remoteManagementAllowed.push(allowedHash);
+                transport.remoteManagementAllowed.push(allowedHash);
               }
             } catch (e) {
               throw new Error(
@@ -584,7 +606,44 @@ loglevel = 4
     }
   }
 
-  private __startLocalInterface(): void {
+  /**
+   * Normalizes interface type name to match InterfaceSchemas Map keys.
+   * Handles case-insensitive lookup by mapping known types.
+   * 
+   * Examples:
+   * - "rnodeinterface" -> "RNodeInterface"
+   * - "tcpclientinterface" -> "TCPClientInterface" 
+   * - "RNodeInterface" -> "RNodeInterface" (unchanged)
+   * 
+   * @param type - The interface type string from config file
+   * @returns Normalized type name that matches InterfaceSchemas key
+   * @private
+   */
+  private __normalizeInterfaceType(type: string): string {
+    // Map of lowercase type names to correct PascalCase names
+    const typeMap: { [key: string]: string } = {
+      'autointerface': 'AutoInterface',
+      'ax25kissinterface': 'AX25KISSInterface',
+      'kissinterface': 'KISSInterface',
+      'localclientinterface': 'LocalClientInterface',
+      'localserverinterface': 'LocalServerInterface',
+      'tcpclientinterface': 'TCPClientInterface',
+      'tcpserverinterface': 'TCPServerInterface',
+      'backboneinterface': 'BackboneInterface',
+      'backboneclientinterface': 'BackboneClientInterface',
+      'serialinterface': 'SerialInterface',
+      'rnodeinterface': 'RNodeInterface',
+      'rnodemultiinterface': 'RNodeMultiInterface',
+      'pipeinterface': 'PipeInterface',
+      'udpinterface': 'UDPInterface',
+      'i2pinterface': 'I2PInterface',
+    };
+    
+    const lower = type.toLowerCase();
+    return typeMap[lower] || type; // Return mapped value or original if not found
+  }
+
+  private async __startLocalInterface(): Promise<void> {
     if (this.shareInstance) {
       try {
         if (this.useAFUnix) {
@@ -614,7 +673,7 @@ loglevel = 4
           `Local shared instance interface started successfully`,
           LogLevel.VERBOSE
         );
-        this.__startJobs();
+        await this.__startJobs();
       } catch (e) {
         rnsLog(
           `Could not start shared instance interface (${(e as Error).message}), attempting to connect to existing instance...`,
@@ -651,25 +710,25 @@ loglevel = 4
               `Could not connect to shared instance, and shared instance is required. Exiting.`,
               LogLevel.CRITICAL
             );
-            RNS.exit(1);
+            Reticulum.exit(1);
           } else {
             rnsLog(
               `Could not connect to shared instance (${(connectError as Error).message}), running as standalone instance`,
               LogLevel.WARNING
             );
             this.isStandaloneInstance = true;
-            this.__startJobs();
+            await this.__startJobs();
           }
         }
       }
     } else {
       this.isStandaloneInstance = true;
       rnsLog(`Running as standalone instance`, LogLevel.VERBOSE);
-      this.__startJobs();
+      await this.__startJobs();
     }
   }
 
-  private __bringUpInterfaces(): void {
+  private async __bringUpInterfaces(): Promise<void> {
     if (this.isSharedInstance || this.isStandaloneInstance) {
       rnsLog("Bringing up system interfaces...", LogLevel.VERBOSE);
       const interfacesSection = Reticulum.config?.getSection("interfaces");
@@ -688,6 +747,9 @@ loglevel = 4
               throw new Error(`Interface '${name}' missing required 'type' field`);
             }
 
+            // Normalize type to handle case-insensitive lookups
+            const normalizedType = this.__normalizeInterfaceType(interfaceType);
+
             // 3. Check if interface is enabled
             const enabled = interfaceConfig.get("enabled") ?? false;
             if (enabled === false) {
@@ -696,9 +758,9 @@ loglevel = 4
             }
 
             // 4. Load the appropriate schema for the type from InterfaceSchemas
-            const interfaceSpecificSchema = InterfaceSchemas.get(interfaceType);
+            const interfaceSpecificSchema = InterfaceSchemas.get(normalizedType);
             if (!interfaceSpecificSchema) {
-              throw new Error(`Unknown interface type '${interfaceType}' for interface '${name}'`);
+              throw new Error(`Unknown interface type '${interfaceType}' (normalized: '${normalizedType}') for interface '${name}'`);
             }
 
             // 5. Merge CommonInterfaceSchema with interface-specific schema
@@ -714,26 +776,39 @@ loglevel = 4
             // 7. Add interface name to config
             validatedConfig.name = name;
 
-            // 8. Instantiate the interface based on type
-            const interfaceInstance = this.__createInterface(interfaceType, validatedConfig);
+            // 8. Instantiate the interface based on type (use normalized type)
+            const interfaceInstance = this.__createInterface(normalizedType, validatedConfig);
             
             if (interfaceInstance) {
-              // 9. Add interface to transport and complete initialization
-              this._addInterface(
-                interfaceInstance,
-                validatedConfig.mode,
-                validatedConfig.configured_bitrate,
-                validatedConfig.ifac_size,
-                validatedConfig.ifac_netname,
-                validatedConfig.ifac_netkey,
-                validatedConfig.announce_cap,
-                validatedConfig.announce_rate_target,
-                validatedConfig.announce_rate_grace,
-                validatedConfig.announce_rate_penalty
-              );
-              rnsLog(`Started interface: ${name} (${interfaceType})`, LogLevel.VERBOSE);
+              // 9. Initialize the interface asynchronously
+              try {
+                await interfaceInstance.initialize();
+                
+                // 10. Add interface to transport after successful initialization
+                this._addInterface(
+                  interfaceInstance,
+                  validatedConfig.mode,
+                  validatedConfig.configured_bitrate,
+                  validatedConfig.ifac_size,
+                  validatedConfig.ifac_netname,
+                  validatedConfig.ifac_netkey,
+                  validatedConfig.announce_cap,
+                  validatedConfig.announce_rate_target,
+                  validatedConfig.announce_rate_grace,
+                  validatedConfig.announce_rate_penalty
+                );
+                rnsLog(`Started interface: ${name} (${normalizedType})`, LogLevel.VERBOSE);
+              } catch (initError) {
+                rnsLog(
+                  `Failed to initialize interface ${name} (${normalizedType}): ${(initError as Error).message}`,
+                  LogLevel.ERROR
+                );
+                if (Reticulum.panicOnInterfaceError) {
+                  throw initError;
+                }
+              }
             } else {
-              rnsLog(`Failed to create interface: ${name} (${interfaceType})`, LogLevel.ERROR);
+              rnsLog(`Failed to create interface: ${name} (${normalizedType})`, LogLevel.ERROR);
             }
           } catch (error) {
             rnsLog(
@@ -749,13 +824,14 @@ loglevel = 4
     }
   }
 
-  private __startJobs(): void {
+  private async __startJobs(): Promise<void> {
     if (this.jobsThread === undefined) {
       this.jobsThread = setInterval(
         () => this.__jobs(),
         Reticulum.JOB_INTERVAL * 1000
       );
     }
+    await this.__bringUpInterfaces();
   }
 
   private __jobs(): void {
@@ -849,13 +925,13 @@ loglevel = 4
           );
 
           iface.ifacIdentity = Identity.fromBytes(iface.ifacKey);
-          iface.ifacSignature = iface.ifacIdentity.sign(
-            Cryptography.fullHash(iface.ifacKey)
-          );
+          if (iface.ifacIdentity) {
+            iface.ifacSignature = iface.ifacIdentity.sign(
+              Cryptography.fullHash(iface.ifacKey)
+            );
+          }
         }
-
-        this.transportInstance.interfaces.push(iface);
-        iface.finalInit();
+        Transport.getInstance().interfaces.push(iface);
       }
     }
   }
@@ -898,7 +974,8 @@ loglevel = 4
       return undefined;
     } else {
       const interfaces: InterfaceStats[] = [];
-      for (const iface of this.transportInstance.interfaces) {
+      const transport = Transport.getInstance();
+      for (const iface of transport.interfaces) {
         const ifstats: InterfaceStats = {
 
         name: String(iface),
@@ -923,18 +1000,18 @@ loglevel = 4
 
       const stats: TransportStats = {
         interfaces: interfaces,
-        rxb: this.transportInstance.trafficRxb,
-        txb: this.transportInstance.trafficTxb,
-        rxs: this.transportInstance.speedRx,
-        txs: this.transportInstance.speedTx,
+        rxb: transport.trafficRxb,
+        txb: transport.trafficTxb,
+        rxs: transport.speedRx,
+        txs: transport.speedTx,
       };
 
       if (Reticulum.transportEnabled()) {
-        stats.transport_id = this.transportInstance.identity.hash;
+        stats.transport_id = transport.identity.hash;
         stats.transport_uptime =
-          this.transportInstance.startTime == undefined ? 0 : Date.now() / 1000 - this.transportInstance.startTime;
+          transport.startTime == undefined ? 0 : Date.now() / 1000 - transport.startTime;
         if (Reticulum.probeDestinationEnabled()) {
-          stats.probe_responder = this.transportInstance.probeDestination?.hash || undefined;
+          stats.probe_responder = transport.probeDestination?.hash || undefined;
         } else {
           stats.probe_responder = undefined;
         }
@@ -954,7 +1031,8 @@ loglevel = 4
       return [];
     } else {
       const pathTable: PathTableEntry[] = [];
-      for (const [dstHash, pathEntry] of this.transportInstance.pathTable) {
+      const transport = Transport.getInstance();
+      for (const [dstHash, pathEntry] of transport.pathTable) {
         const pathHops = pathEntry[PathTableIndex.HOPS];
         if (maxHops === undefined || pathHops <= maxHops) {
           const entry = {
@@ -982,7 +1060,8 @@ loglevel = 4
       return [];
     } else {
       const rateTable: RateTableEntry[] = [];
-      for (const [dstHash, record] of this.transportInstance.announceRateTable.entries()) {
+      const transport = Transport.getInstance();
+      for (const [dstHash, record] of transport.announceRateTable.entries()) {
         const entry = {
           hash: dstHash,
           last: record.last,
@@ -1005,7 +1084,7 @@ loglevel = 4
       }
       return false;
     } else {
-      return this.transportInstance.expirePath(destination);
+      return Transport.getInstance().expirePath(destination);
     }
   }
 
@@ -1022,9 +1101,10 @@ loglevel = 4
       return 0;
     } else {
       let droppedCount = 0;
-      for (const [destinationHash, pathEntry] of this.transportInstance.pathTable) {
+      const transport = Transport.getInstance();
+      for (const [destinationHash, pathEntry] of transport.pathTable) {
         if (pathEntry[PathTableIndex.NEXT_HOP].equals(transportHash)) {
-          this.transportInstance.expirePath(Buffer.from(destinationHash));
+          transport.expirePath(Buffer.from(destinationHash));
           droppedCount++;
         }
       }
@@ -1041,7 +1121,7 @@ loglevel = 4
       }
       return 0;
     } else {
-      return this.transportInstance.dropAnnounceQueues();
+      return Transport.getInstance().dropAnnounceQueues();
     }
   }
 
@@ -1057,7 +1137,7 @@ loglevel = 4
       }
       return "";
     } else {
-      return String(this.transportInstance.nextHopInterface(destination));
+      return String(Transport.getInstance().nextHopInterface(destination));
     }
   }
 
@@ -1097,7 +1177,7 @@ loglevel = 4
       }
       return Reticulum.DEFAULT_PER_HOP_TIMEOUT;
     } else {
-      return this.transportInstance.firstHopTimeout(destination);
+      return Transport.getInstance().firstHopTimeout(destination);
     }
   }
 
@@ -1110,7 +1190,7 @@ loglevel = 4
       }
       return undefined;
     } else {
-      return this.transportInstance.nextHop(destination);
+      return Transport.getInstance().nextHop(destination);
     }
   }
 
@@ -1123,7 +1203,7 @@ loglevel = 4
       }
       return 0;
     } else {
-      return Object.keys(this.transportInstance.linkTable).length;
+      return Object.keys(Transport.getInstance().linkTable).length;
     }
   }
 
@@ -1136,7 +1216,7 @@ loglevel = 4
       }
       return undefined;
     } else {
-      for (const entry of this.transportInstance.localClientRssiCache) {
+      for (const entry of Transport.getInstance().localClientRssiCache) {
         if (entry[0].equals(packetHash)) {
           return entry[1];
         }
@@ -1154,7 +1234,7 @@ loglevel = 4
       }
       return undefined;
     } else {
-      for (const entry of this.transportInstance.localClientSnrCache) {
+      for (const entry of Transport.getInstance().localClientSnrCache) {
         if (entry[0].equals(packetHash)) {
           return entry[1];
         }
@@ -1172,7 +1252,7 @@ loglevel = 4
       }
       return undefined;
     } else {
-      for (const entry of this.transportInstance.localClientQCache) {
+      for (const entry of Transport.getInstance().localClientQCache) {
         if (entry[0].equals(packetHash)) {
           return entry[1];
         }

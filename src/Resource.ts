@@ -34,16 +34,15 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import * as msgpack from './msgpack_wrapper';
+import { encode, decode } from '@msgpack/msgpack';
 import * as bzip2 from 'seek-bzip';
 import { Packet, PacketContext, PacketType } from './Packet';
 import type { Link } from './Link';
 import { LinkState } from './Link';
 import { Transport } from './Transport';
-import {  } from './Constants';
 import { rnsLog, LogLevel } from './RNS';
 import * as Cryptography from './Cryptography';
-import { HASHLENGTH, TRUNCATED_HASH_BYTES } from "./Cryptography";
+import { HASH_BYTES, TRUNCATED_HASH_BYTES } from "./Cryptography";
 
 /**
  * The Resource class allows transferring arbitrary amounts
@@ -460,7 +459,7 @@ export class Resource {
     // Handle metadata
     if (metadata !== undefined) {
       // Serialize metadata using msgpack for compact binary representation
-      const packed_metadata = msgpack.encode(metadata);
+      const packed_metadata = encode(metadata);
       const metadata_size = packed_metadata.length;
       
       if (metadata_size > Resource.METADATA_MAX_SIZE) {
@@ -694,8 +693,8 @@ export class Resource {
       this.lastActivity = Date.now() / 1000;
       this.retriesLeft = this.maxRetries;
       
-      const hashLength = HASHLENGTH / 8;
-      const update = msgpack.decode(plaintext.subarray(hashLength)) as any[];
+      const hashLength = HASH_BYTES;
+      const update = decode(plaintext.subarray(hashLength)) as any[];
       this.hashmapUpdate(update[0], update[1]);
     }
   }
@@ -1174,7 +1173,7 @@ export class Resource {
   validateProof(proof_data: Buffer): void {
     if (this.status === ResourceStatus.FAILED) return;
     
-    const hashLength = HASHLENGTH / 8;
+    const hashLength = HASH_BYTES;
     if (proof_data.length === hashLength * 2) {
       const proof = proof_data.subarray(hashLength);
       if (proof.equals(this.expectedProof!)) {
@@ -1467,7 +1466,7 @@ export class Resource {
     const wantsMoreHashmap = requestData[0] === Resource.HASHMAP_IS_EXHAUSTED;
     const pad = wantsMoreHashmap ? 1 + Resource.MAPHASH_LEN : 1; // Skip flag and optional last map hash
 
-    const hashLength = HASHLENGTH / 8;
+    const hashLength = HASH_BYTES;
     const requestedHashes = requestData.subarray(pad + hashLength); // Extract requested part hashes
 
     // Define search scope to avoid re-scanning old parts
@@ -1565,7 +1564,7 @@ export class Resource {
         // Package hashmap update: [resource_hash][msgpack([segment_index, hashmap_bytes])]
         const hmu = Buffer.concat([
           this.hash!,
-          Buffer.from(msgpack.encode([segment, hashmap]))
+          Buffer.from(encode([segment, hashmap]))
         ]);
         if (!this.link) {
           throw new Error('Cannot send HMU packet: link is undefined');
@@ -2006,7 +2005,7 @@ export class ResourceAdvertisement {
       m: hashmap
     };
 
-    return Buffer.from(msgpack.encode(dictionary));
+    return Buffer.from(encode(dictionary));
   }
 
   /**
@@ -2015,7 +2014,7 @@ export class ResourceAdvertisement {
    * @returns {ResourceAdvertisement} The unpacked advertisement
    */
   static unpack(data: Buffer): ResourceAdvertisement {
-    const dictionary = msgpack.decode(data) as any;
+    const dictionary = decode(data) as any;
     
     const adv = new ResourceAdvertisement();
     adv.t = dictionary.t;

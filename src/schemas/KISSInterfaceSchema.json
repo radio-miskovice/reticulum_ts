@@ -35,21 +35,21 @@
     "required": false,
     "default": 8,
     "target": "databits",
-    "description": "Number of data bits for serial connection (5, 6, 7, or 8)"
+    "description": "Number of data bits (5, 6, 7, or 8)"
   },
   "parity": {
     "type": "string",
     "required": false,
     "default": "N",
     "target": "parity",
-    "description": "Parity checking for serial connection (N=none, E=even, O=odd)"
+    "description": "Parity checking (N=none, E=even, O=odd)"
   },
   "stopbits": {
     "type": "integer",
     "required": false,
     "default": 1,
     "target": "stopbits",
-    "description": "Number of stop bits for serial connection (1 or 2)"
+    "description": "Number of stop bits (1 or 2)"
   },
   "preamble": {
     "type": "integer",

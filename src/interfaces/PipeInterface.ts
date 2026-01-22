@@ -140,6 +140,18 @@ export class PipeInterface extends Interface {
   }
 
   /**
+   * Perform async initialization by spawning the subprocess
+   * @returns {Promise<void>}
+   * @override
+   * @protected
+   */
+  protected async performInitialization(): Promise<void> {
+    this.openPipe();
+    // Give subprocess time to start
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+
+  /**
    * Spawns the external subprocess and sets up pipe event handlers.
    * 
    * Creates a child process with stdin/stdout/stderr pipes and registers
@@ -399,30 +411,6 @@ export class PipeInterface extends Interface {
     }
     
     this.isReconnecting = false;
-  }
-
-  /**
-   * Initializes the pipe interface after Transport registration.
-   * 
-   * Called by Transport after interface is registered. Spawns the subprocess
-   * and starts the pipe communication.
-   * 
-   * @returns {void}
-   * @throws {Error} If subprocess spawning or pipe connection fails
-   */
-  finalInit(): void {
-    try {
-      this.openPipe();
-
-      if (!this.pipeIsOpen) {
-        throw new Error('Could not connect pipe');
-      }
-
-      this.configurePipe();
-    } catch (e) {
-      rnsLog(`Could not connect pipe for interface ${this}: ${(e as Error).message}`, LogLevel.ERROR);
-      throw e;
-    }
   }
 
   /**

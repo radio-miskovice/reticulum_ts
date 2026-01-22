@@ -2,7 +2,7 @@
   "address": {
     "type": "string",
     "required": false,
-    "target": "address",
+    "target": "bindAddress",
     "description": "IP address to bind to (overrides interface parameter)"
   },
   "interface": {
@@ -14,19 +14,19 @@
   "port": {
     "type": "integer",
     "required": true,
-    "target": "port",
+    "target": "bindPort",
     "description": "UDP port to listen on"
   },
   "forward_ip": {
     "type": "string",
     "required": true,
-    "target": "forward_ip",
+    "target": "forwardAddress",
     "description": "Broadcast or multicast IP address to send to"
   },
   "forward_port": {
     "type": "integer",
     "required": false,
-    "target": "forward_port",
+    "target": "forwardPort",
     "description": "UDP port to forward to (defaults to listen port)"
   }
 }

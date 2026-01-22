@@ -142,6 +142,23 @@ interface AnnouncePacket {
 }
 
 /**
+ * Interface lifecycle states
+ * Tracks the current initialization and operational state of an interface
+ */
+export enum InterfaceState {
+  /** Constructor completed, interface object created */
+  CREATED = 0,
+  /** Async initialization in progress (e.g., opening serial port, connecting to TCP) */
+  INITIALIZING = 1,
+  /** Ready to send and receive packets */
+  ONLINE = 2,
+  /** Temporarily offline but may recover */
+  OFFLINE = 3,
+  /** Initialization failed, interface cannot be used */
+  FAILED = 4
+}
+
+/**
  * Interface operation modes
  * Defines how an interface behaves in the network topology
  */
@@ -231,6 +248,8 @@ export class Interface {
   created: number;
   detached: boolean = false;
   online: boolean = false;
+  state: InterfaceState = InterfaceState.CREATED;
+  initializationError?: Error;
   transport: Transport;
   bitrate: number = 62500;
   hwMtu: number = MTU ; // use default MTU in base class to prevent `undefined` issues
@@ -560,12 +579,56 @@ export class Interface {
   }
 
   /**
-   * Perform final initialization after all configuration is complete
-   * Override in subclasses as needed
-   * @returns {void}
+   * Async initialization pattern for interfaces requiring async setup.
+   * Called after constructor to perform async operations like:
+   * - Opening serial ports
+   * - Establishing TCP connections
+   * - Connecting to I2P routers
+   * - BLE device pairing
+   * 
+   * This method handles state transitions and error handling.
+   * Subclasses should override performInitialization() instead.
+   * 
+   * @returns Promise that resolves when initialization completes
+   * @throws Error if initialization fails
    */
-  finalInit(): void {
-    // Override in subclasses
+  async initialize(): Promise<void> {
+    if (this.state !== InterfaceState.CREATED) {
+      throw new Error(`Cannot initialize interface ${this.name} - current state: ${this.state}`);
+    }
+
+    this.state = InterfaceState.INITIALIZING;
+    
+    try {
+      await this.performInitialization();
+      this.state = InterfaceState.ONLINE;
+      this.online = true;
+      rnsLog(`Interface ${this.name} initialized successfully`, LogLevel.VERBOSE);
+    } catch (e) {
+      this.state = InterfaceState.FAILED;
+      this.online = false;
+      this.initializationError = e as Error;
+      rnsLog(`Interface ${this.name} initialization failed: ${(e as Error).message}`, LogLevel.ERROR);
+      throw e;
+    }
+  }
+
+  /**
+   * Perform async initialization operations.
+   * Override in subclasses that require async setup.
+   * Default implementation is a no-op for synchronous interfaces.
+   * 
+   * Examples:
+   * - RNodeInterface: detectCarrierType(), openPort(), configureDevice()
+   * - TCPClientInterface: connect to remote host
+   * - I2PInterface: connect to I2P router
+   * 
+   * @returns Promise that resolves when initialization completes
+   * @protected
+   */
+  protected async performInitialization(): Promise<void> {
+    // Default: no-op for synchronous interfaces (UDP, LocalInterface, etc.)
+    // Override in subclasses that need async initialization
   }
 
   /**

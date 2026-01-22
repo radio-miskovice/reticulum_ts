@@ -169,19 +169,32 @@ export class LocalClientInterface extends Interface {
       // Case 2: Client initiating via Unix socket
       this.targetSocketPath = targetSocketPath;
       this.isConnectedToSharedInstance = true;
-      this.connect();
+      // Connection happens in performInitialization()
     } else if (targetPort) {
       // Case 3: Client initiating via TCP
       this.targetIp = '127.0.0.1';
       this.targetPort = targetPort;
       this.isConnectedToSharedInstance = true;
-      this.connect();
+      // Connection happens in performInitialization()
     } else {
       throw new Error('LocalClientInterface requires either targetPort, targetSocketPath, or connectedSocket');
     }
 
     // Set high bitrate for local connections (1 Gbps)
     this.bitrate = 1_000_000_000;
+  }
+
+  /**
+   * Perform async initialization by connecting to shared instance
+   * @returns {Promise<void>}
+   * @override
+   * @protected
+   */
+  protected async performInitialization(): Promise<void> {
+    // Only connect if this is a client initiating connection
+    if (this.isConnectedToSharedInstance && !this.connection) {
+      await this.connect();
+    }
   }
 
   /**
@@ -616,8 +629,8 @@ export class LocalClientInterface extends Interface {
     // Update parent server's client count if this was a spawned client
     if (this.parentInterface && this.parentInterface instanceof LocalServerInterface) {
       this.parentInterface.clientsConnected = Math.max(0, this.parentInterface.clientsConnected - 1);
-      if (this.transport.owner) {
-        // TODO: Trigger persistence check on owner (e.g., save state if no clients remain)
+      if (this.transport) {
+        // TODO: Trigger persistence check on transport (e.g., save state if no clients remain)
       }
     }
 

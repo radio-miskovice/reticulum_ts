@@ -100,17 +100,18 @@ export class UDPInterface extends Interface {
     this.bindPort = parseInt(configuration.port) || 4242;
     this.forwardAddress = configuration.forward_ip || this.getBroadcastForIf(configuration.interface || 'lo');
     this.forwardPort = parseInt(configuration.forward_port) || this.bindPort;
-
-    // Note: Socket is started in finalInit() to avoid race conditions
-    // where data arrives before the interface is fully registered with Transport
   }
 
   /**
-   * Complete initialization by starting the UDP socket
-   * Called after interface is registered with Transport
+   * Perform async initialization by starting the UDP socket
+   * @returns {Promise<void>}
+   * @override
+   * @protected
    */
-  finalInit(): void {
+  protected async performInitialization(): Promise<void> {
     this.startSocket();
+    // Give socket time to bind
+    await new Promise(resolve => setTimeout(resolve, 50));
   }
 
   /**

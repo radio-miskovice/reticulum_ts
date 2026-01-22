@@ -1,0 +1,125 @@
+@startuml architecture
+package "Transport Layer" {
+  [Transport Singleton] as Transport
+  
+  package "Routing Core" {
+    [Packet Router] as Router
+    [Path Discovery] as PathDisc
+    [Link Manager] as LinkMgr
+  }
+  
+  package "State Management" {
+    [Path Table] as PathTbl
+    [Link Table] as LinkTbl
+    [Announce Table] as AnnTbl
+    [Reverse Table] as RevTbl
+    [Tunnel Table] as TunnelTbl
+  }
+  
+  package "Background Services" {
+    [Maintenance Jobs] as Jobs
+    [Traffic Counter] as Traffic
+  }
+  
+  package "Remote Management" {
+    [Status Handler] as StatusH
+    [Path Handler] as PathH
+  }
+}
+
+package "Integration Layer" {
+  [Interfaces] as Ifaces
+  [Identity System] as Identity
+  [Destinations] as Dests
+}
+
+Transport --> Router
+Transport --> PathDisc
+Transport --> LinkMgr
+Transport --> Jobs
+Transport --> Traffic
+Transport --> StatusH
+Transport --> PathH
+
+Router --> PathTbl
+Router --> LinkTbl
+PathDisc --> AnnTbl
+Router --> RevTbl
+Router --> TunnelTbl
+
+Transport ..> Ifaces : uses
+Transport ..> Identity : uses
+Transport ..> Dests : manages
+
+@enduml
+
+@startuml packet_routing
+start
+:Receive Packet;
+if (Path Known?) then (yes)
+  if (Hops > 1?) then (yes)
+    :Add Transport Header;
+    :Forward to Next Hop;
+  else (no)
+    :Direct Transmission;
+  endif
+else (no)
+  :Broadcast on All Interfaces;
+endif
+stop
+@enduml
+
+@startuml announce_handling
+participant "Source Node" as Source
+participant "Transport A" as TA
+participant "Transport B" as TB
+participant "Destination" as Dest
+
+Source -> TA: ANNOUNCE packet
+TA -> TA: Validate signature
+TA -> TA: Check rate limits
+TA -> TA: Update path table
+TA -> TB: Retransmit announce
+TB -> TB: Process announce
+TB -> Dest: Forward announce
+note right
+  Each hop adds to path
+  Shorter paths preferred
+  Timebase validation
+end note
+@enduml
+
+@startuml link_transport
+[Node A] --> [Transport A] : LINKREQUEST
+[Transport A] --> [Link Table Entry] : Create entry
+[Transport A] --> [Node B] : Forward request
+[Node B] --> [Transport B] : Process
+[Transport B] --> [Destination] : Deliver
+[Destination] --> [Transport B] : PROOF (LRPROOF)
+[Transport B] --> [Node B] : Return proof
+[Node B] --> [Transport A] : Forward proof
+[Transport A] --> [Node A] : Deliver proof
+note bottom
+  Link table tracks:
+  - Next hop interface
+  - Hop counts
+  - Proof timeout
+  - Validation state
+end note
+@enduml
+
+@startuml receipt_proof
+actor Sender
+participant Transport
+participant Destination
+participant "Receipt" as Receipt
+
+Sender -> Transport: Send DATA packet\n(createReceipt=true)
+Transport -> Receipt: Create PacketReceipt
+Transport -> Transport: Add to receipts list
+Transport -> Destination: Forward packet
+Destination -> Destination: Process packet
+Destination -> Transport: Send PROOF packet
+Transport -> Receipt: Validate proof
+Receipt -> Sender: Notify delivery
+@enduml

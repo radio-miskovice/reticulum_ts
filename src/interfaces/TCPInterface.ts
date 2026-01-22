@@ -122,28 +122,29 @@ export class TCPClientInterface extends Interface {
       this.targetHost = config.host;
       this.targetPort = config.port;
       this.isSpawnedFromServer = false;
-      
-      // Note: Connection is started in finalInit() to avoid race conditions
-      // where data arrives before the interface is fully registered with Transport
     }
 
     this.online = connectedSocket ? true : false;
   }
 
   /**
-   * Complete initialization by connecting to server
-   * Called after interface is registered with Transport
+   * Perform async initialization by connecting to server
+   * @returns {Promise<void>}
+   * @override
+   * @protected
    */
-  finalInit(): void {
+  protected async performInitialization(): Promise<void> {
     if (!this.connection) {
-      this.connect();
+      await this.connectAsync();
     }
   }
 
   /**
-   * Connects to the remote TCP server using TCPConnection
+   * Connects to the remote TCP server using TCPConnection (async version)
+   * @returns {Promise<void>}
+   * @private
    */
-  connect(): void {
+  private async connectAsync(): Promise<void> {
     if (this.isConnecting) {
       rnsLog(`Connection already in progress to ${this.targetHost}:${this.targetPort}`, LogLevel.DEBUG);
       return;
@@ -165,19 +166,25 @@ export class TCPClientInterface extends Interface {
       this.setupConnectionHandlers();
 
       // Open connection
-      this.connection.open().then(() => {
-        rnsLog(`Connected to ${this.targetHost}:${this.targetPort}`, LogLevel.INFO);
-        this.online = true;
-        this.isConnecting = false;
-      }).catch(err => {
-        rnsLog(`Failed to connect: ${err.message}`, LogLevel.ERROR);
-        this.online = false;
-        this.isConnecting = false;
-      });
-    } catch (e) {
-      rnsLog(`Error connecting to TCP server: ${(e as Error).message}`, LogLevel.ERROR);
+      await this.connection.open();
+      rnsLog(`Connected to ${this.targetHost}:${this.targetPort}`, LogLevel.INFO);
+      this.online = true;
       this.isConnecting = false;
+    } catch (err) {
+      rnsLog(`Failed to connect: ${(err as Error).message}`, LogLevel.ERROR);
+      this.online = false;
+      this.isConnecting = false;
+      throw err;
     }
+  }
+
+  /**
+   * Connects to the remote TCP server using TCPConnection (legacy sync wrapper)
+   */
+  connect(): void {
+    this.connectAsync().catch(err => {
+      rnsLog(`Connection failed: ${err.message}`, LogLevel.ERROR);
+    });
   }
 
   /**

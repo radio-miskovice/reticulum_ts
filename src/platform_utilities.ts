@@ -66,6 +66,7 @@ export function isAndroid(): boolean {
   return platform === 'android';
 }
 
+//this function has no use in reticulum-ts, but is kept for parity with reticulum-python
 export function useEpoll(): boolean {
   return isLinux() || isAndroid();
 }

@@ -1,0 +1,335 @@
+@startuml transport_lifecycle
+!theme plain
+skinparam backgroundcolor transparent
+
+start
+:Application calls\nTransport.start(reticulum);
+:Create Transport\nsingleton instance;
+:Load stored data\n- Path table\n- Tunnel table\n- Packet hashlist;
+:Create control destinations\n- path_request\n- tunnel_synthesize\n- remote_management\n- probe (optional);
+:Start background services\n- jobs() loop\n- countTraffic() loop;
+note right
+  Self-scheduling pattern:
+  Each loop schedules itself
+  after completion
+end note
+:Transport ready;
+stop
+@enduml
+
+@startuml inbound_processing
+!theme plain
+skinparam backgroundcolor transparent
+
+partition "Packet Reception" {
+  :Interface receives\nraw packet data;
+  :Interface calls\nTransport.inbound(raw, iface);
+  :Add to inboundQueue;
+}
+
+partition "Queue Processing" {
+  if (Processing already active?) then (yes)
+    :Skip (already running);
+    stop
+  else (no)
+    :Set processingInbound flag;
+    while (Queue not empty?) is (yes)
+      :Dequeue packet;
+      :Call processInboundPacket();
+    endwhile (no)
+    :Clear processingInbound flag;
+  endif
+}
+@enduml
+
+@startuml packet_processing
+!theme plain
+skinparam backgroundcolor transparent
+
+start
+:Receive packet;
+
+if (Duplicate?) then (yes)
+  :Drop packet;
+  stop
+endif
+
+:Cache signal quality\n(RSSI, SNR, Q);
+
+if (For local destination?) then (yes)
+  :Deliver to destination;
+  stop
+endif
+
+if (Hop count > MAX_HOPS?) then (yes)
+  :Drop packet;
+  stop
+endif
+
+switch (Packet Type)
+  case (ANNOUNCE)
+    :Process announce;
+    :Update path table;
+    :Schedule retransmit;
+  case (LINKREQUEST)
+    :Forward via link table;
+  case (DATA)
+    :Route via path table;
+  case (PROOF)
+    :Deliver via reverse table;
+endswitch
+
+stop
+@enduml
+
+@startuml path_discovery
+!theme plain
+skinparam backgroundcolor transparent
+
+actor "Node A" as A
+participant "Transport A" as TA
+participant "Transport B" as TB
+participant "Node B" as B
+
+== Path Request ==
+A -> TA: requestPath(dest_hash)
+TA -> TA: Check rate limit
+TA -> TA: Add to pathRequests
+TA -> TB: Broadcast PATH_REQUEST
+note right
+  Contains:
+  - Destination hash
+  - Optional interface filter
+  - Optional tag
+end note
+
+== Path Response ==
+TB -> B: Check if destination known
+B -> TB: Destination has path
+TB -> TA: Send ANNOUNCE\n(path response)
+TA -> A: Call announce handlers
+note left
+  Announce includes:
+  - Public key
+  - App data
+  - Random blobs (timebase)
+  - Signature
+end note
+@enduml
+
+@startuml link_establishment
+!theme plain
+skinparam backgroundcolor transparent
+
+actor "Initiator" as I
+participant "Transport I" as TI
+participant "Transport R" as TR
+participant "Responder" as R
+
+I -> TI: Create Link(destination)
+TI -> TI: Generate link_id
+TI -> TI: Add to pendingLinks
+TI -> TR: Send LINKREQUEST
+note right
+  Contains:
+  - Destination hash
+  - Link ID
+  - Public key
+  - Signature
+end note
+
+TR -> TR: Create link table entry
+TR -> R: Deliver LINKREQUEST
+R -> R: Validate signature
+R -> R: Create Link instance
+R -> TR: Send PROOF (LRPROOF)
+TR -> TR: Update link table
+TR -> TI: Forward PROOF\n(via link table)
+TI -> I: Deliver PROOF
+I -> I: Link established
+TI -> TI: Move to activeLinks
+@enduml
+
+@startuml announce_propagation
+!theme plain
+skinparam backgroundcolor transparent
+
+participant "Source" as S
+participant "Node A" as NA
+participant "Node B" as NB
+participant "Node C" as NC
+
+S -> NA: ANNOUNCE
+NA -> NA: Validate signature
+NA -> NA: Check rate limits
+NA -> NA: Update pathTable
+
+alt Shorter path or first announce
+  NA -> NA: Add to announceTable
+  NA -> NB: Retransmit ANNOUNCE\n(after delay)
+  NB -> NB: Process announce
+  NB -> NB: Update pathTable
+  NB -> NC: Retransmit ANNOUNCE
+else Path worse than existing
+  NA -> NA: Drop announce
+end
+
+note over NA
+  Rate limiting per destination:
+  - Track announce timestamps
+  - Block if rate exceeds threshold
+  - Max LOCAL_REBROADCASTS_MAX hops
+end note
+@enduml
+
+@startuml table_structures
+!theme plain
+skinparam backgroundcolor transparent
+
+package "Routing Tables" {
+  
+  map pathTable {
+    dest_hash => [timestamp, next_hop, hops, expires, randblobs, interface, packet_hash]
+  }
+  
+  map linkTable {
+    link_id => [timestamp, next_hop_transport_id, next_hop_if, remaining_hops, rcvd_if, hops, dest_hash, validated, proof_timeout]
+  }
+  
+  map announceTable {
+    dest_hash => [timestamp, retrans_timeout, retries, rcvd_if, hops, packet, local_rebroadcast, block_rebroadcast, attached_if]
+  }
+  
+  map reverseTable {
+    packet_hash => [rcvd_if, outb_if, timestamp]
+  }
+  
+  map tunnels {
+    tunnel_id => [interface, paths_map, expires]
+  }
+}
+
+note right of pathTable
+  Primary routing table
+  Maps destination to next hop
+  Expires after 7 days (default)
+end note
+
+note right of linkTable
+  Multi-hop link routing
+  Tracks hop counts
+  Manages proof timeouts
+end note
+
+note right of announceTable
+  Pending retransmissions
+  Rate limiting enforcement
+  Local rebroadcast tracking
+end note
+
+note right of reverseTable
+  Return path for proofs
+  Short-lived (8 minutes)
+  Per-packet routing
+end note
+
+note right of tunnels
+  Active tunnel connections
+  Contains path maps
+  Auto-announces on creation
+end note
+@enduml
+
+@startuml remote_management
+!theme plain
+skinparam backgroundcolor transparent
+
+actor "Admin" as A
+participant "Remote\nManagement\nDestination" as RMD
+participant "Transport" as T
+
+== Authentication ==
+A -> RMD: Request with\nidentity hash
+RMD -> RMD: Check\nremoteManagementAllowed
+alt [Authorized]
+  RMD -> T: Process request
+else [Unauthorized]
+  RMD -> A: Access denied
+end
+== Status Request ==
+A -> RMD: "/status request"
+RMD -> T: "Gather interface stats"
+T -> RMD: "- Status, mode\n- RX/TX bytes\n- Bitrate\n- Announce frequencies\n- Held announces"
+RMD -> A: "Status response"
+
+== Path Table Request ==
+A -> RMD: "/path request\n(mode\: table)"
+RMD -> T: Read pathTable
+T -> RMD: "For each path\:\n- Hash, timestamp\n- Next hop, hops\n- Expires, interface\n- State"
+RMD -> A: Path table response
+
+== Announce Rate Request ==
+A -> RMD: "/path request\n(mode: rates)"
+RMD -> T: Read announceRateTable
+T -> RMD: "For each destination\:\n- Violations\n- Blocked until\n- Recent rate\n- Timestamps"
+RMD -> A: Rate table response
+
+@enduml
+
+@startuml maintenance_jobs
+!theme plain
+skinparam backgroundcolor transparent
+
+start
+
+:jobs() executes\n(every 250ms);
+
+partition "Link Management" {
+  if (Time for link check?) then (yes)
+    :Remove closed links\nfrom pendingLinks;
+    :Remove closed links\nfrom activeLinks;
+  endif
+}
+
+partition "Receipt Processing" {
+  if (Time for receipt check?) then (yes)
+    :Cull oldest receipts\nif > MAX_RECEIPTS;
+    :Remove completed/failed\nreceipts;
+  endif
+}
+
+partition "Announce Retransmission" {
+  if (Time for announce check?) then (yes)
+    while (For each announce in table) is (more)
+      if (Retries exceeded?) then (yes)
+        :Remove from table;
+      else (no)
+        if (Timeout reached?) then (yes)
+          :Retransmit announce;
+          :Update timeout with jitter;
+        endif
+      endif
+    endwhile (done)
+  endif
+}
+
+partition "Table Maintenance" {
+  if (Time for table cull?) then (yes)
+    :Remove expired\npath entries;
+    :Remove expired\nreverse entries;
+    :Remove expired\nlink entries;
+    :Remove expired\ntunnels;
+  endif
+}
+
+partition "Cache Cleanup" {
+  if (Time for cache clean?) then (yes)
+    :Clean announce cache;
+    :Cull packet hashlist;
+  endif
+}
+
+:Schedule next execution\n(self-scheduling);
+
+stop
+@enduml

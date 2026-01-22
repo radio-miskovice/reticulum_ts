@@ -1,3 +1,6 @@
 {
-  "workbench.colorTheme": "Default Light Modern"
+  "workbench.colorTheme": "Default Light Modern",
+  "chat.tools.terminal.autoApprove": {
+    "npx tsc": true
+  }
 }

@@ -95,29 +95,23 @@ export class SerialInterface extends Interface {
     this.bitrate = this.speed;
     this.online = false;
     this.panicOnInterfaceError = panicOnInterfaceError;
-
-    // Note: Port is opened in finalInit() to avoid race conditions
-    // where data arrives before the interface is fully registered with Transport
   }
 
   /**
-   * Complete initialization by opening the serial port
-   * Called after interface is registered with Transport
+   * Perform async initialization by opening the serial port
+   * @returns {Promise<void>}
+   * @override
+   * @protected
    */
-  async finalInit(): Promise<void> {
-    try {
-      await this.openPort();
-      // Wait for connection to be established
-      await new Promise(resolve => setTimeout(resolve, 100));
-      
-      if (this.connection?.isConnected()) {
-        this.configureDevice();
-      } else {
-        throw new Error('Could not open serial port');
-      }
-    } catch (e) {
-      rnsLog(`Could not open serial port for interface ${this}`, LogLevel.ERROR);
-      throw e;
+  protected async performInitialization(): Promise<void> {
+    await this.openPort();
+    // Wait for connection to be established
+    await new Promise(resolve => setTimeout(resolve, 100));
+    
+    if (this.connection?.isConnected()) {
+      this.configureDevice();
+    } else {
+      throw new Error('Could not open serial port');
     }
   }
 

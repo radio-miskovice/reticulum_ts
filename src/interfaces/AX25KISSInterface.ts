@@ -290,10 +290,12 @@ export class AX25KISSInterface extends Interface {
   }
 
   /**
-   * Initialize the interface after registration
+   * Perform async initialization by opening connection
    * @returns {Promise<void>}
+   * @override
+   * @protected
    */
-  async finalInit(): Promise<void> {
+  protected async performInitialization(): Promise<void> {
     await this.openConnection();
   }
 

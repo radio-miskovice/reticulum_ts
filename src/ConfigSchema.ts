@@ -22,6 +22,8 @@
 
 // Configuration schema definitions for all Reticulum configuration sections
 
+import * as fs from "fs";
+import * as path from "path";
 import { ConfigObj } from "./vendor/config_object";
 import { rnsLog, LogLevel } from "./RNS";
 
@@ -301,802 +303,125 @@ export function ValidateSection(
 }
 
 // ============================================================================
-// Logging Schema
+// Schema Loader
+// ============================================================================
+
+/**
+ * Load a schema from a JSON file
+ * @param {string} schemaName - Name of the schema file (without .json extension)
+ * @returns {ConfigSchema} The loaded schema
+ */
+function loadSchema(schemaName: string): ConfigSchema {
+  const schemaPath = path.join(__dirname, "schemas", `${schemaName}.json`);
+  try {
+    const schemaContent = fs.readFileSync(schemaPath, "utf-8");
+    return JSON.parse(schemaContent) as ConfigSchema;
+  } catch (error) {
+    rnsLog(
+      `Failed to load schema ${schemaName}: ${(error as Error).message}`,
+      LogLevel.ERROR
+    );
+    throw error;
+  }
+}
+
+// ============================================================================
+// Core Schemas (Logging & Reticulum)
 // ============================================================================
 
 /**
  * Logging section configuration schema
  */
-export const LoggingSchema: ConfigSchema = {
-  loglevel: {
-    type: "integer",
-    required: false,
-    default: 4,
-    target: "loglevel",
-    description:
-      "Log level (0=Critical, 1=Error, 2=Warning, 3=Notice, 4=Info, 5=Verbose, 6=Debug, 7=Extreme)",
-  },
-};
-
-// ============================================================================
-// Reticulum Section Schema
-// ============================================================================
+export const LoggingSchema: ConfigSchema = loadSchema("LoggingSchema");
 
 /**
  * Reticulum core configuration schema
  */
-export const ReticulumSchema: ConfigSchema = {
-  share_instance: {
-    type: "boolean",
-    required: false,
-    default: true,
-    target: "shareInstance",
-    description:
-      "Whether this instance should be available as a shared instance for other local processes",
-  },
-  instance_name: {
-    type: "string",
-    required: false,
-    default: "default",
-    target: "localSocketPath",
-    description:
-      "Name identifier for the instance socket path (Unix-like systems only)",
-  },
-  shared_instance_type: {
-    type: "string",
-    required: false,
-    target: "sharedInstanceType",
-    description:
-      "Transport mechanism for shared instance communication (tcp or unix)",
-  },
-  shared_instance_port: {
-    type: "integer",
-    required: false,
-    default: 37428,
-    target: "localInterfacePort",
-    description: "TCP port number for shared instance data interface",
-  },
-  instance_control_port: {
-    type: "integer",
-    required: false,
-    default: 37429,
-    target: "localControlPort",
-    description: "TCP port number for RPC control interface",
-  },
-  rpc_key: {
-    type: "string",
-    required: false,
-    target: "rpcKey",
-    description:
-      "Authentication key for RPC connections (hexadecimal string)",
-  },
-  enable_transport: {
-    type: "boolean",
-    required: false,
-    default: false,
-    target: "transportEnabled",
-    description: "Enable Transport mode to route traffic for other peers",
-  },
-  link_mtu_discovery: {
-    type: "boolean",
-    required: false,
-    default: true,
-    target: "linkMtuDiscovery",
-    description: "Enable automatic MTU discovery for links",
-  },
-  enable_remote_management: {
-    type: "boolean",
-    required: false,
-    default: false,
-    target: "remoteManagementEnabled",
-    description: "Allow remote management of this Reticulum instance",
-  },
-  remote_management_allowed: {
-    type: "array",
-    required: false,
-    arrayItemType: "string",
-    target: "remoteManagementAllowed",
-    description:
-      "Access Control List of identity hashes allowed to remotely manage this instance",
-  },
-  respond_to_probes: {
-    type: "boolean",
-    required: false,
-    default: false,
-    target: "allowProbes",
-    description: "Whether to respond to network probe requests",
-  },
-  force_shared_instance_bitrate: {
-    type: "integer",
-    required: false,
-    target: "forceSharedInstanceBitrate",
-    description:
-      "Override the bitrate reported by shared instance interface (testing/debugging)",
-  },
-  panic_on_interface_error: {
-    type: "boolean",
-    required: false,
-    default: false,
-    target: "panicOnInterfaceError",
-    description:
-      "Whether to terminate the entire Reticulum instance if any interface fails",
-  },
-  use_implicit_proof: {
-    type: "boolean",
-    required: false,
-    default: true,
-    target: "useImplicitProof",
-    description:
-      "Whether to use implicit proofs for packet delivery confirmation",
-  },
-};
+export const ReticulumSchema: ConfigSchema = loadSchema("ReticulumSchema");
 
 // ============================================================================
-// Interface Schemas
+// Common Interface Schema
 // ============================================================================
 
 /**
- * Common interface configuration schema
- * Properties that are applicable to all interface types
+ * Common interface configuration schema (shared by all interfaces)
  */
-export const CommonInterfaceSchema: ConfigSchema = {
-  name: {
-    type: "string",
-    required: false,
-    target: "name",
-    description: "Interface name",
-  },
-  type: {
-    type: "string",
-    required: true,
-    target: "type",
-    description: "Interface type",
-  },
-  enabled: {
-    type: "boolean",
-    required: false,
-    default: true,
-    target: "enabled",
-    description: "Whether the interface is enabled",
-  },
-  mode: {
-    type: "string",
-    required: false,
-    target: "mode",
-    description: "Interface mode (FULL, POINT_TO_POINT, ACCESS_POINT, etc.)",
-  },
-  outgoing: {
-    type: "boolean",
-    required: false,
-    target: "outgoing",
-    description: "Whether the interface handles outgoing traffic",
-  },
-  ifac_size: {
-    type: "integer",
-    required: false,
-    target: "ifacSize",
-    description: "Size of Interface Access Control authentication data",
-  },
-  network_name: {
-    type: "string",
-    required: false,
-    target: "ifacNetname",
-    description: "Network name for Interface Access Control (IFAC)",
-  },
-  passphrase: {
-    type: "string",
-    required: false,
-    target: "ifacNetkey",
-    description: "Passphrase for Interface Access Control (IFAC)",
-  },
-  pass_phrase: {
-    type: "string",
-    required: false,
-    target: "ifacNetkey",
-    description: "Passphrase for Interface Access Control (IFAC)",
-  },
-  bitrate: {
-    type: "integer",
-    required: false,
-    target: "configuredBitrate",
-    description: "Configured interface bitrate in bits per second",
-  },
-  announce_cap: {
-    type: "integer",
-    required: false,
-    target: "announceCap",
-    description: "Maximum number of announces to hold in the announce queue",
-  },
-  ingress_control: {
-    type: "boolean",
-    required: false,
-    default: true,
-    target: "ingressControl",
-    description: "Whether to enable ingress traffic control",
-  },
-  ic_max_held_announces: {
-    type: "integer",
-    required: false,
-    target: "icMaxHeldAnnounces",
-    description: "Maximum number of held announces",
-  },
-  ic_burst_hold: {
-    type: "integer",
-    required: false,
-    target: "icBurstHold",
-    description: "Time to hold announces during burst detection (seconds)",
-  },
-  ic_burst_freq_new: {
-    type: "integer",
-    required: false,
-    target: "icBurstFreqNew",
-    description: "Frequency threshold for new announce bursts",
-  },
-  ic_burst_freq: {
-    type: "integer",
-    required: false,
-    target: "icBurstFreq",
-    description: "Frequency threshold for announce bursts",
-  },
-  ic_new_time: {
-    type: "integer",
-    required: false,
-    target: "icNewTime",
-    description: 'Time window for considering an announce as "new" (seconds)',
-  },
-  ic_burst_penalty: {
-    type: "integer",
-    required: false,
-    target: "icBurstPenalty",
-    description: "Penalty time applied when burst is detected (seconds)",
-  },
-  ic_held_release_interval: {
-    type: "integer",
-    required: false,
-    target: "icHeldReleaseInterval",
-    description: "Interval at which held announces are released (seconds)",
-  },
-};
+export const CommonInterfaceSchema: ConfigSchema = loadSchema("CommonInterfaceSchema");
+
+// ============================================================================
+// Interface-Specific Schemas
+// ============================================================================
 
 /**
  * AutoInterface configuration schema
  */
-export const AutoInterfaceSchema: ConfigSchema = {
-  group_id: {
-    type: "string",
-    required: false,
-    default: "reticulum",
-    target: "groupId",
-    description: "Multicast group ID for peer discovery",
-  },
-  discovery_scope: {
-    type: "string",
-    required: false,
-    default: "link",
-    target: "discoveryScope",
-    description:
-      "IPv6 multicast scope (link, admin, site, organisation, global)",
-  },
-  discovery_port: {
-    type: "integer",
-    required: false,
-    target: "discoveryPort",
-    description: "UDP port for multicast peer discovery",
-  },
-  multicast_address_type: {
-    type: "string",
-    required: false,
-    default: "temporary",
-    target: "multicastAddressType",
-    description: "Multicast address type (permanent, temporary)",
-  },
-  data_port: {
-    type: "integer",
-    required: false,
-    target: "dataPort",
-    description: "UDP port for data transmission",
-  },
-  devices: {
-    type: "array",
-    required: false,
-    arrayItemType: "string",
-    target: "devices",
-    description: "List of allowed network interfaces",
-  },
-  ignored_devices: {
-    type: "array",
-    required: false,
-    arrayItemType: "string",
-    target: "ignoredDevices",
-    description: "List of network interfaces to ignore",
-  },
-  configured_bitrate: {
-    type: "integer",
-    required: false,
-    target: "configuredBitrate",
-    description: "Configured interface bitrate in bits per second",
-  },
-};
+export const AutoInterfaceSchema: ConfigSchema = loadSchema("AutoInterfaceSchema");
 
 /**
  * AX25KISSInterface configuration schema
  */
-export const AX25KISSInterfaceSchema: ConfigSchema = {
-  carrier: {
-    type: "string",
-    required: false,
-    enum: ["tcp", "serial"],
-    target: "carrier",
-    description: "Connection type: 'tcp' for network, 'serial' for USB/UART (auto-detected if not specified)",
-  },
-  preamble: {
-    type: "integer",
-    required: false,
-    default: 350,
-    target: "preamble",
-    description: "Transmit preamble (key-up) time in milliseconds",
-  },
-  txtail: {
-    type: "integer",
-    required: false,
-    default: 20,
-    target: "txtail",
-    description: "Transmit tail time in milliseconds",
-  },
-  persistence: {
-    type: "integer",
-    required: false,
-    default: 64,
-    target: "persistence",
-    description: "Carrier sense persistence parameter (0-255)",
-  },
-  slottime: {
-    type: "integer",
-    required: false,
-    default: 20,
-    target: "slottime",
-    description: "Slot time (inter-frame delay) in milliseconds",
-  },
-  flow_control: {
-    type: "boolean",
-    required: false,
-    default: false,
-    target: "flowControl",
-    description: "Enable flow control for TNC communication",
-  },
-  host: {
-    type: "string",
-    required: false,
-    default: "localhost",
-    target: "host",
-    description: "TCP hostname or IP address for KISS TNC connection (TCP mode)",
-  },
-  port: {
-    type: "integer",
-    required: false,
-    default: 8001,
-    target: "port",
-    description: "TCP port for KISS TNC connection (TCP mode)",
-  },
-  serialport: {
-    type: "string",
-    required: false,
-    target: "serialport",
-    description: "Serial port device path (Serial mode, e.g., /dev/ttyUSB0, COM3)",
-  },
-  speed: {
-    type: "integer",
-    required: false,
-    default: 115200,
-    target: "speed",
-    description: "Serial port baud rate (Serial mode)",
-  },
-  callsign: {
-    type: "string",
-    required: false,
-    default: "",
-    target: "callsign",
-    description:
-      "Amateur radio callsign for AX.25 source address (3-6 characters)",
-  },
-  ssid: {
-    type: "integer",
-    required: false,
-    default: -1,
-    target: "ssid",
-    description: "AX.25 SSID (Secondary Station Identifier, 0-15)",
-  },
-};
+export const AX25KISSInterfaceSchema: ConfigSchema = loadSchema("AX25KISSInterfaceSchema");
 
 /**
  * KISSInterface configuration schema
  */
-export const KISSInterfaceSchema: ConfigSchema = {
-  carrier: {
-    type: "string",
-    required: false,
-    enum: ["serial", "tcp"],
-    target: "carrier",
-    description: "Physical carrier type (serial or tcp). Auto-detected if not specified.",
-  },
-  serialport: {
-    type: "string",
-    required: false,
-    target: "serialport",
-    description: "Serial port device path (e.g., /dev/ttyUSB0, COM3). Implies carrier=serial.",
-  },
-  host: {
-    type: "string",
-    required: false,
-    target: "host",
-    description: "TCP host address for TCP carrier. Implies carrier=tcp.",
-  },
-  port: {
-    type: "string",
-    required: false,
-    target: "port",
-    description: "Port number (TCP) or serial device path. Can be numeric (TCP) or device path (serial).",
-  },
-  speed: {
-    type: "integer",
-    required: false,
-    target: "speed",
-    description: "Connection speed. For serial: baud rate (implies carrier=serial). For TCP: not used.",
-  },
-  databits: {
-    type: "integer",
-    required: false,
-    default: 8,
-    target: "databits",
-    description: "Number of data bits (5, 6, 7, or 8)",
-  },
-  parity: {
-    type: "string",
-    required: false,
-    default: "N",
-    target: "parity",
-    description: "Parity checking (N=none, E=even, O=odd)",
-  },
-  stopbits: {
-    type: "integer",
-    required: false,
-    default: 1,
-    target: "stopbits",
-    description: "Number of stop bits (1 or 2)",
-  },
-  preamble: {
-    type: "integer",
-    required: false,
-    default: 350,
-    target: "preamble",
-    description: "Transmit preamble (key-up) time in milliseconds",
-  },
-  txtail: {
-    type: "integer",
-    required: false,
-    default: 20,
-    target: "txtail",
-    description: "Transmit tail time in milliseconds",
-  },
-  persistence: {
-    type: "integer",
-    required: false,
-    default: 64,
-    target: "persistence",
-    description: "Carrier sense persistence parameter (0-255)",
-  },
-  slottime: {
-    type: "integer",
-    required: false,
-    default: 20,
-    target: "slottime",
-    description: "Slot time (inter-frame delay) in milliseconds",
-  },
-  flow_control: {
-    type: "boolean",
-    required: false,
-    default: false,
-    target: "flowControl",
-    description: "Enable flow control for TNC communication",
-  },
-  id_interval: {
-    type: "integer",
-    required: false,
-    target: "idInterval",
-    description: "Beacon interval in seconds for station identification",
-  },
-  id_callsign: {
-    type: "string",
-    required: false,
-    default: "",
-    target: "idCallsign",
-    description: "Callsign or identification data for periodic beacon",
-  },
-};
+export const KISSInterfaceSchema: ConfigSchema = loadSchema("KISSInterfaceSchema");
 
 /**
  * LocalClientInterface configuration schema
  */
-export const LocalClientInterfaceSchema: ConfigSchema = {
-  target_port: {
-    type: "integer",
-    required: false,
-    target: "targetPort",
-    description: "TCP port to connect to (for local connections)",
-  },
-  socket_path: {
-    type: "string",
-    required: false,
-    target: "socketPath",
-    description: "Unix socket path (if AF_UNIX is supported)",
-  },
-};
+export const LocalClientInterfaceSchema: ConfigSchema = loadSchema("LocalClientInterfaceSchema");
 
 /**
  * LocalServerInterface configuration schema
  */
-export const LocalServerInterfaceSchema: ConfigSchema = {
-  bind_port: {
-    type: "integer",
-    required: false,
-    target: "bindPort",
-    description: "TCP port to bind to for accepting client connections",
-  },
-  socket_path: {
-    type: "string",
-    required: false,
-    target: "socketPath",
-    description: "Unix socket path to bind to (if AF_UNIX is supported)",
-  },
-};
+export const LocalServerInterfaceSchema: ConfigSchema = loadSchema("LocalServerInterfaceSchema");
 
 /**
  * TCPClientInterface configuration schema
  */
-export const TCPClientInterfaceSchema: ConfigSchema = {
-  host: {
-    type: "string",
-    required: false,
-    default: "localhost",
-    target: "host",
-    description: "Target host to connect to",
-  },
-  port: {
-    type: "integer",
-    required: false,
-    default: 5000,
-    target: "port",
-    description: "Target port to connect to",
-  },
-};
+export const TCPClientInterfaceSchema: ConfigSchema = loadSchema("TCPClientInterfaceSchema");
 
 /**
  * TCPServerInterface configuration schema
  */
-export const TCPServerInterfaceSchema: ConfigSchema = {
-  address: {
-    type: "string",
-    required: false,
-    default: "0.0.0.0",
-    target: "address",
-    description: "Bind address",
-  },
-  port: {
-    type: "integer",
-    required: false,
-    default: 5000,
-    target: "port",
-    description: "Bind port",
-  },
-};
+export const TCPServerInterfaceSchema: ConfigSchema = loadSchema("TCPServerInterfaceSchema");
 
 /**
  * SerialInterface configuration schema
  */
-export const SerialInterfaceSchema: ConfigSchema = {
-  port: {
-    type: "string",
-    required: true,
-    target: "port",
-    description: "Serial port device path (e.g., /dev/ttyUSB0, COM1)",
-  },
-  speed: {
-    type: "integer",
-    required: false,
-    default: 9600,
-    target: "speed",
-    description: "Baud rate",
-  },
-  databits: {
-    type: "integer",
-    required: false,
-    default: 8,
-    target: "databits",
-    description: "Number of data bits",
-  },
-  parity: {
-    type: "string",
-    required: false,
-    default: "N",
-    target: "parity",
-    description: "Parity (N=none, E=even, O=odd)",
-  },
-  stopbits: {
-    type: "integer",
-    required: false,
-    default: 1,
-    target: "stopbits",
-    description: "Number of stop bits",
-  },
-};
+export const SerialInterfaceSchema: ConfigSchema = loadSchema("SerialInterfaceSchema");
 
 /**
  * RNodeInterface configuration schema
  */
-export const RNodeInterfaceSchema: ConfigSchema = {
-  port: {
-    type: "string",
-    required: false,
-    default: "/dev/ttyUSB0",
-    target: "port",
-    description: "Connection string: serial path (/dev/ttyUSB0), tcp://host:port, or ble://name/address",
-  },
-  frequency: {
-    type: "integer",
-    required: false,
-    default: 867000000,
-    target: "frequency",
-    description: "Operating frequency in Hz (137 MHz - 3 GHz)",
-  },
-  bandwidth: {
-    type: "integer",
-    required: false,
-    default: 125000,
-    target: "bandwidth",
-    description: "Bandwidth in Hz",
-  },
-  txpower: {
-    type: "integer",
-    required: false,
-    default: 14,
-    target: "txpower",
-    description: "TX power in dBm",
-  },
-  sf: {
-    type: "integer",
-    required: false,
-    default: 7,
-    target: "sf",
-    description: "Spreading factor (7-12)",
-  },
-  cr: {
-    type: "integer",
-    required: false,
-    default: 5,
-    target: "cr",
-    description: "Coding rate (5-8)",
-  },
-};
+export const RNodeInterfaceSchema: ConfigSchema = loadSchema("RNodeInterfaceSchema");
 
 /**
  * RNodeMultiInterface configuration schema
- * 
- * Note: Sub-interface configuration is expected as a nested array structure.
- * Each sub-interface should have: name, frequency, bandwidth, txpower, sf, cr, flowControl.
- * The actual parsing of sub-interface nested configurations should be handled
- * by the RNodeMultiInterface constructor, as ConfigSchema doesn't support
- * complex nested object validation for array items.
+ * Note: ConfigSchema doesn't support complex nested object validation for array items.
+ * The subinterfaces array structure is parsed manually in RNodeMultiInterface constructor.
  */
-export const RNodeMultiInterfaceSchema: ConfigSchema = {
-  port: {
-    type: "string",
-    required: false,
-    default: "/dev/ttyUSB0",
-    target: "port",
-    description: "Connection string: serial path (/dev/ttyUSB0), tcp://host:port, or ble://name/address",
-  },
-  // Note: subinterfaces configuration is parsed manually in constructor
-  // Expected format: config should contain nested sections for each sub-interface
-};
+export const RNodeMultiInterfaceSchema: ConfigSchema = loadSchema("RNodeMultiInterfaceSchema");
 
 /**
  * PipeInterface configuration schema
  */
-export const PipeInterfaceSchema: ConfigSchema = {
-  command: {
-    type: "string",
-    required: true,
-    target: "command",
-    description: "External command to pipe data to/from",
-  },
-  respawn_delay: {
-    type: "number",
-    required: false,
-    target: "respawn_delay",
-    description: "Delay in seconds before attempting to respawn a terminated subprocess",
-  },
-};
+export const PipeInterfaceSchema: ConfigSchema = loadSchema("PipeInterfaceSchema");
 
 /**
  * UDPInterface configuration schema
  */
-export const UDPInterfaceSchema: ConfigSchema = {
-  address: {
-    type: "string",
-    required: false,
-    target: "bindAddress",
-    description: "IP address to bind to (overrides interface parameter)",
-  },
-  interface: {
-    type: "string",
-    required: false,
-    target: "interface",
-    description: "Network interface name to use (e.g., 'eth0', 'wlan0')",
-  },
-  port: {
-    type: "integer",
-    required: true,
-    target: "bindPort",
-    description: "UDP port to listen on",
-  },
-  forward_ip: {
-    type: "string",
-    required: true,
-    target: "forwardAddress",
-    description: "Broadcast or multicast IP address to send to",
-  },
-  forward_port: {
-    type: "integer",
-    required: false,
-    target: "forwardPort",
-    description: "UDP port to forward to (defaults to listen port)",
-  },
-};
+export const UDPInterfaceSchema: ConfigSchema = loadSchema("UDPInterfaceSchema");
 
 /**
  * I2PInterface configuration schema
  */
-export const I2PInterfaceSchema: ConfigSchema = {
-  storagepath: {
-    type: "string",
-    required: false,
-    target: "storagepath",
-    description: "Path to RNS storage directory",
-  },
-  peers: {
-    type: "array",
-    required: false,
-    arrayItemType: "string",
-    target: "peers",
-    description: "List of I2P destination addresses to connect to",
-  },
-  connectable: {
-    type: "boolean",
-    required: false,
-    default: false,
-    target: "connectable",
-    description: "Whether to accept incoming I2P connections",
-  },
-  ifac_size: {
-    type: "integer",
-    required: false,
-    default: 16,
-    target: "ifacSize",
-    description: "Interface Access Control size",
-  },
-  ifac_netname: {
-    type: "string",
-    required: false,
-    target: "ifacNetname",
-    description: "Interface Access Control network name",
-  },
-  ifac_netkey: {
-    type: "string",
-    required: false,
-    target: "ifacNetkey",
-    description: "Interface Access Control network key",
-  },
-};
+export const I2PInterfaceSchema: ConfigSchema = loadSchema("I2PInterfaceSchema");
+
+// ============================================================================
+// Interface Schema Registry
+// ============================================================================
 
 /**
  * Map of interface types to their schemas

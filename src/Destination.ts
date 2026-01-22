@@ -31,17 +31,17 @@
 // TypeScript implementation of the original Destination.py from Reticulum
 
 import * as fs from 'fs';
-import * as RNS from './RNS';
 import { LogLevel, rnsLog } from './RNS';
-import { Token, fullHash as cryptoFullHash, truncatedHash as cryptoTruncatedHash, getRandomHash as cryptoGetRandomHash, NAME_HASH_LENGTH } from './Cryptography';
+import { Token, 
+  fullHash as cryptoFullHash, 
+  truncatedHash as cryptoTruncatedHash, 
+  getRandomHash as cryptoGetRandomHash, 
+  NAME_HASH_BYTES, TRUNCATED_HASH_BYTES} from './Cryptography';
 import { Identity } from './Identity';
 import { Transport } from './Transport';
 import { Packet, PacketType, ContextFlag } from './Packet';
 import { Link } from './Link';
-import * as msgpack from '@msgpack/msgpack';
-
-import { TRUNCATED_HASH_BYTES } from './Cryptography';
-
+import { encode, decode } from '@msgpack/msgpack';
 
 interface Callbacks {
   linkEstablished?: (link: Link) => void;
@@ -162,7 +162,7 @@ export class Destination {
   static hash(identity: Identity | Buffer | undefined, appName: string, ...aspects: string[]): Buffer {
     const nameHash = cryptoFullHash(
       Buffer.from(Destination.expandName(undefined, appName, ...aspects), 'utf-8')
-    ).subarray(0, NAME_HASH_LENGTH / 8);
+    ).subarray(0, NAME_HASH_BYTES);
 
     let addrHashMaterial = nameHash;
     if ( identity != undefined) {
@@ -255,7 +255,7 @@ export class Destination {
     // Used for path lookup and announce validation
     this.nameHash = cryptoFullHash(
       Buffer.from(Destination.expandName(undefined, appName, ...aspects), 'utf-8')
-    ).subarray(0, NAME_HASH_LENGTH / 8);
+    ).subarray(0, NAME_HASH_BYTES);
     this.hexhash = this.hash.toString('hex');
 
     Transport.getInstance().registerDestination(this);
@@ -288,7 +288,11 @@ export class Destination {
    * The data is also signed using the destination's identity to verify integrity
    * on subsequent loads, protecting against file tampering.
    * 
-   * Since Transport queues packets sequentially, no locking is needed.
+   * Note: Unlike Python's implementation, no file locking is needed because:
+   * 1. Node.js is single-threaded - no concurrent execution within the process
+   * 2. Transport queues packets sequentially, providing serialization
+   * 3. File operations are async but executed serially by the event loop
+   * 
    * @private
    */
   private _persistRatchets(): void {
@@ -297,13 +301,13 @@ export class Destination {
       const tempWritePath = this.ratchetsPath + '.tmp';
       
       // Pack ratchets and sign them to ensure integrity
-      const packedRatchets = Buffer.from(msgpack.encode(this.ratchets));
+      const packedRatchets = Buffer.from(encode(this.ratchets));
       const persistedData = {
         signature: this.sign(packedRatchets),
         ratchets: packedRatchets
       };
 
-      fs.writeFileSync(tempWritePath, Buffer.from(msgpack.encode(persistedData)));
+      fs.writeFileSync(tempWritePath, Buffer.from(encode(persistedData)));
       
       // Replace old file atomically
       if (fs.existsSync(this.ratchetsPath!)) {
@@ -341,7 +345,7 @@ export class Destination {
       
       // Only rotate if the configured interval has elapsed since last rotation
       if (now > this.latestRatchetTime! + this.ratchetInterval) {
-        RNS.rnsLog(`Rotating ratchets for ${this}`, LogLevel.DEBUG);
+        rnsLog(`Rotating ratchets for ${this}`, LogLevel.DEBUG);
         
         // Generate new ratchet and add to front of list (newest first)
         const newRatchet = Identity._generateRatchet();
@@ -428,7 +432,7 @@ export class Destination {
 
     // Check if we have a cached announce for this path response tag
     if (pathResponse && tag !== undefined && this.pathResponses.has(tagKey)) {
-      RNS.rnsLog(`Using cached announce data for answering path request with tag ${tag.toString('hex')}`, LogLevel.EXTREME);
+      rnsLog(`Using cached announce data for answering path request with tag ${tag.toString('hex')}`, LogLevel.EXTREME);
       announceData = this.pathResponses.get(tagKey)![1];
     } else {
       // Create new announce data with timestamp and random hash
@@ -582,9 +586,9 @@ export class Destination {
     if (!responseGenerator || typeof responseGenerator !== 'function') {
       throw new Error('Invalid response generator specified');
     }
-    if (responseGenerator.length !== 6) {
-      throw new Error('Response generator must accept exactly 6 parameters: (path, data, requestId, linkId, remoteIdentity, requestedAt)');
-    }
+    // Note: TypeScript's type system validates the function signature at compile time.
+    // No need for runtime .length check which would incorrectly reject valid functions
+    // with default parameters, rest parameters, or arrow functions.
     if (!REQUEST_POLICIES.includes(allow)) {
       throw new Error('Invalid request policy');
     }
@@ -642,7 +646,7 @@ export class Destination {
           try {
             this.callbacks.packet(plaintext, packet);
           } catch (e) {
-            RNS.rnsLog(`Error while executing receive callback from ${this}. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
+            rnsLog(`Error while executing receive callback from ${this}. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
           }
         }
       }
@@ -673,7 +677,11 @@ export class Destination {
    * 
    * If the file doesn't exist, initializes an empty ratchet list and persists it.
    * 
-   * Since Transport queues packets sequentially, no locking or retry delay is needed.
+   * Note: Unlike Python's implementation which uses file locking and retry logic:
+   * 1. No locking needed - Node.js single-threaded execution prevents race conditions
+   * 2. No retry logic needed - no I/O conflicts possible in single-threaded environment
+   * 3. Transport serialization provides additional ordering guarantee
+   * 
    * @private
    * @param ratchetsPath - The path to the ratchet data file
    * @throws Error if the file exists but is corrupted, has invalid signature, or cannot be read
@@ -682,13 +690,13 @@ export class Destination {
     if (fs.existsSync(ratchetsPath)) {
       try {
         const fileData = fs.readFileSync(ratchetsPath);
-        const persistedData = msgpack.decode(fileData) as any;
+        const persistedData = decode(fileData) as any;
 
         // Verify signature to ensure ratchet data hasn't been tampered with
         if (persistedData.signature && persistedData.ratchets) {
           if (this.identity!.validate(persistedData.signature, persistedData.ratchets)) {
             // Signature valid - unpack ratchet list
-            this.ratchets = msgpack.decode(persistedData.ratchets) as any[];
+            this.ratchets = decode(persistedData.ratchets) as any[];
             this.ratchetsPath = ratchetsPath;
           } else {
             throw new Error('Invalid ratchet file signature');
@@ -701,7 +709,7 @@ export class Destination {
       }
     } else {
       // No existing file - initialize empty ratchet list
-      RNS.rnsLog(`No existing ratchet data found, initialising new ratchet file for ${this}`, LogLevel.DEBUG);
+      rnsLog(`No existing ratchet data found, initialising new ratchet file for ${this}`, LogLevel.DEBUG);
       this.ratchets = [];
       this.ratchetsPath = ratchetsPath;
       this._persistRatchets();
@@ -730,7 +738,7 @@ export class Destination {
     if (ratchetsPath !== undefined) {
       this.latestRatchetTime = 0;
       this._reloadRatchets(ratchetsPath);
-      RNS.rnsLog(`Ratchets enabled on ${this}`, LogLevel.DEBUG);
+      rnsLog(`Ratchets enabled on ${this}`, LogLevel.DEBUG);
       return true;
     } else {
       throw new Error(`No ratchet file path specified for ${this}`);
@@ -756,7 +764,7 @@ export class Destination {
   enforceRatchets(): boolean {
     if (this.ratchets) {
       this.__enforceRatchets = true;
-      RNS.rnsLog(`Ratchets enforced on ${this}`, LogLevel.DEBUG);
+      rnsLog(`Ratchets enforced on ${this}`, LogLevel.DEBUG);
       return true;
     }
     return false;
@@ -913,8 +921,8 @@ export class Destination {
         try {
           return this.prv.encrypt(plaintext);
         } catch (e) {
-          RNS.rnsLog('The GROUP destination could not encrypt data', LogLevel.ERROR);
-          RNS.rnsLog(`The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
+          rnsLog('The GROUP destination could not encrypt data', LogLevel.ERROR);
+          rnsLog(`The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
           throw e;
         }
       } else {
@@ -972,16 +980,16 @@ export class Destination {
         // 3. Memory ratchet list is stale
         if (!decrypted) {
           try {
-            RNS.rnsLog(`Decryption with ratchets failed on ${this}, reloading ratchets from storage and retrying`, LogLevel.ERROR);
+            rnsLog(`Decryption with ratchets failed on ${this}, reloading ratchets from storage and retrying`, LogLevel.ERROR);
             this._reloadRatchets(this.ratchetsPath!); // Reload from disk (may have newer ratchets)
             decrypted = this.identity.decrypt(ciphertext, this.ratchets, this.__enforceRatchets, this); // Retry with fresh ratchets
           } catch (e) {
-            RNS.rnsLog(`Decryption still failing after ratchet reload. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
+            rnsLog(`Decryption still failing after ratchet reload. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
             throw e; // Rethrow - decryption truly failed
           }
 
           if (decrypted) {
-            RNS.rnsLog('Decryption succeeded after ratchet reload', LogLevel.NOTICE); // Ratchet reload fixed the issue
+            rnsLog('Decryption succeeded after ratchet reload', LogLevel.NOTICE); // Ratchet reload fixed the issue
           }
         }
 
@@ -998,15 +1006,14 @@ export class Destination {
         try {
           return this.prv.decrypt(ciphertext);
         } catch (e) {
-          RNS.rnsLog('The GROUP destination could not decrypt data', LogLevel.ERROR);
-          RNS.rnsLog(`The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
+          rnsLog('The GROUP destination could not decrypt data', LogLevel.ERROR);
+          rnsLog(`The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
           throw e;
         }
       } else {
         throw new Error('No private key held by GROUP destination. Did you create or load one?');
       }
     }
-
     return undefined;
   }
 

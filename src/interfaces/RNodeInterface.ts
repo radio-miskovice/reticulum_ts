@@ -320,8 +320,19 @@ export class RNodeInterface extends Interface {
 
     // Detect carrier type from port string
     this.detectCarrierType();
-    
-    this.openPort();
+  }
+
+  /**
+   * Performs async initialization by opening the port connection.
+   * Called by base class initialize() method.
+   * 
+   * @returns {Promise<void>}
+   * @throws {Error} If connection cannot be opened
+   * @override
+   * @protected
+   */
+  protected async performInitialization(): Promise<void> {
+    await this.openPort();
   }
 
   /**

@@ -208,7 +208,7 @@ class RawChannelReader {
             try {
               listener(this._buffer.length);
             } catch (ex) {
-              rnsLog(`Error calling RawChannelReader(${this._streamId}) callback: ${ex}`, LogLevel.ERROR);
+              rnsLog(`Error calling RawChannelReader(${this._streamId}) callback: ${(ex as Error).message}`, LogLevel.ERROR);
             }
           });
         }

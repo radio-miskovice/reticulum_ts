@@ -230,19 +230,7 @@ export class WeaveInterface extends Interface {
     );
 
     this.openPort();
-  }
-
-  /**
-   * Final initialization after device setup
-   */
-  finalInit(): void {
-    // TODO: Initialize WeaveDevice and WDCL connection
-    // this.device = new WeaveDevice(true, this);
-    // this.connection = new WDCL(this, this.device, this.port, true);
-    
-    // Start peer jobs
     this.startPeerJobs();
-    this.finalInitDone = true;
   }
 
   /**

@@ -551,6 +551,14 @@ export class Packet {
   }
 
   /**
+   * Generates a special destination that allows Reticulum to direct the proof back to the proved packet's sender.
+   * @returns {ProofDestination} A ProofDestination instance for this packet
+   */
+  generateProofDestination(): ProofDestination {
+    return new ProofDestination(this);
+  }
+
+  /**
    * Generates a proof for the packet using the destination's identity or link.
    * @param {Destination} [destination] - Optional destination to send the proof to
    * @returns {void}
@@ -568,31 +576,29 @@ export class Packet {
     }
   }
 
-  // The next two methods were copied from python codebase 
-  // but are actually never called anywhere in the TypeScript code.
-  // /**
-  //  * Validates a proof packet against this packet.
-  //  * @param {Packet} proofPacket - The proof packet to validate
-  //  * @returns {boolean} True if the proof is valid, false otherwise
-  //  */
-  // validateProofPacket(proofPacket: Packet): boolean {
-  //   if (this.receipt) {
-  //     return this.receipt.validateProofPacket(proofPacket);
-  //   }
-  //   return false;
-  // }
+  /**
+   * Validates a proof packet against this packet.
+   * @param {Packet} proofPacket - The proof packet to validate
+   * @returns {boolean} True if the proof is valid, false otherwise
+   */
+  validateProofPacket(proofPacket: Packet): boolean {
+    if (this.receipt) {
+      return this.receipt.validateProofPacket(proofPacket);
+    }
+    return false;
+  }
 
-  // /**
-  //  * Validates a raw proof buffer against this packet.
-  //  * @param {Buffer} proof - The raw proof data to validate
-  //  * @returns {boolean} True if the proof is valid, false otherwise
-  //  */
-  // validateProof(proof: Buffer): boolean {
-  //   if (this.receipt) {
-  //     return this.receipt.validateProof(proof);
-  //   }
-  //   return false;
-  // }
+  /**
+   * Validates a raw proof buffer against this packet.
+   * @param {Buffer} proof - The raw proof data to validate
+   * @returns {boolean} True if the proof is valid, false otherwise
+   */
+  validateProof(proof: Buffer): boolean {
+    if (this.receipt) {
+      return this.receipt.validateProof(proof);
+    }
+    return false;
+  }
 
   /**
    * Updates the packet hash by computing it from the packet data.

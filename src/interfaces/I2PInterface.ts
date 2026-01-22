@@ -1754,6 +1754,8 @@ export class I2PInterface extends Interface {
   i2pController: I2PController;
   /** Map of spawned peer connections (name -> peer interface) */
   spawnedInterfaces: Map<string, I2PInterfacePeer> = new Map();
+  /** Peers configured during construction, connected in performInitialization */
+  private configuredPeers?: string[];
   /** Base32-encoded I2P destination address */
   b32?: string;
   /** Whether this interface accepts incoming connections */
@@ -1804,13 +1806,21 @@ export class I2PInterface extends Interface {
     // Initialize I2P controller
     this.i2pController = new I2PController(rnsStoragePath);
 
-    // Start I2P controller asynchronously
-    this.i2pController.start().catch((error) => {
-      rnsLog(
-        `Failed to start I2PController: ${(error as Error).message}`,
-        LogLevel.ERROR
-      );
-    });
+    // Store peers for later connection in performInitialization()
+    this.configuredPeers = peers;
+
+    this.online = false;
+  }
+
+  /**
+   * Perform async initialization by starting I2P controller and connections
+   * @returns {Promise<void>}
+   * @override
+   * @protected
+   */
+  protected async performInitialization(): Promise<void> {
+    // Start I2P controller
+    await this.i2pController.start();
 
     // Setup server socket for accepting connections (allocates port)
     this.setupServer();
@@ -1821,11 +1831,10 @@ export class I2PInterface extends Interface {
     }
 
     // Connect to configured peers
-    if (peers) {
-      this.connectToPeers(peers);
+    if (this.configuredPeers) {
+      this.connectToPeers(this.configuredPeers);
     }
 
-    this.online = false;
     rnsLog('I2PInterface initialized', LogLevel.INFO);
   }
 

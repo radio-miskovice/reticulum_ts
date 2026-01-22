@@ -386,21 +386,21 @@ export function panic(): void {
 }
 
 let exitCalled = false;
-let exitHandlerCallback: (() => void) | undefined = undefined;
+let exitHandlerCallback: (() => void | Promise<void>) | undefined = undefined;
 
 /**
  * Register a callback to be called before process exit
  * Used by Reticulum to register cleanup handlers without creating circular dependency
  */
-export function setExitHandler(callback: () => void): void {
+export function setExitHandler(callback: () => void | Promise<void>): void {
   exitHandlerCallback = callback;
 }
 
-export function exit(code: number = 0): void {
+export async function exit(code: number = 0): Promise<void> {
   if (!exitCalled) {
     exitCalled = true;
     if (exitHandlerCallback) {
-      exitHandlerCallback();
+      await exitHandlerCallback();
     }
     process.exit(code);
   }

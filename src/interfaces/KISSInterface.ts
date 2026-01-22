@@ -232,16 +232,13 @@ export class KISSInterface extends Interface {
   }
 
   /**
-   * Initialize the interface after registration
+   * Perform async initialization by opening the port
    * @returns {Promise<void>}
+   * @override
+   * @protected
    */
-  async finalInit(): Promise<void> {
-    try {
-      await this.openPort();
-    } catch (e) {
-      rnsLog(`Could not initialize ${this.carrier} connection for interface ${this}: ${(e as Error).message}`, LogLevel.ERROR);
-      throw e;
-    }
+  protected async performInitialization(): Promise<void> {
+    await this.openPort();
   }
 
   /**

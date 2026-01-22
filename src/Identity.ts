@@ -34,10 +34,9 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as fsPromises from "fs/promises";
 import * as path from "path";
-import * as Cryptography from "./Cryptography";
-import * as msgpack from "@msgpack/msgpack";
+import { encode, decode } from '@msgpack/msgpack';
 import { Transport, TransportType } from "./Transport";
-import { Token, NAME_HASH_LENGTH, NAME_HASH_BYTES, DERIVED_KEY_LENGTH, loadX25519PrivateKey, TRUNCATED_HASH_BYTES, exportPrivateBytes, exportPublicBytes, fullHash, truncatedHash, loadEd25519PrivateKey, publicKeyFromBytes, hkdf } from "./Cryptography";
+import { Token, NAME_HASH_LENGTH, NAME_HASH_BYTES, DERIVED_KEY_LENGTH, loadX25519PrivateKey, TRUNCATED_HASH_BYTES, exportPrivateBytes, exportPublicBytes, fullHash, truncatedHash, loadEd25519PrivateKey, publicKeyFromBytes, hkdf, SIG_BYTES } from "./Cryptography";
 import { Reticulum } from "./Reticulum";
 import { LogLevel, prettyHexrep, rnsLog, traceException } from "./RNS";
 import { Packet, ProofDestination, PacketType, PacketHeader, PacketContext, ContextFlag } from "./Packet";
@@ -45,6 +44,12 @@ import { Destination } from "./Destination";
 
 type StoredDestinations = Map<string, [number, Buffer, Buffer, Buffer | undefined]>;
 // value is [timestamp (seconds), packet_hash (Buffer), public_key (Buffer), app_data (Buffer or undefined)]
+
+/** X.25519 ratchet key size in bits. */
+const RATCHETSIZE = 256;
+
+/** X.25519 ratchet key size in bytes. */
+const RATCHET_BYTES = RATCHETSIZE / 8;
 
 /**
  * This class is used to manage identities in Reticulum. It provides methods
@@ -59,13 +64,8 @@ export class Identity {
   static readonly KEYSIZE = 256 * 2;
   static readonly KEYSIZE_BYTES = Identity.KEYSIZE / 8;
 
-  /** X.25519 ratchet key size in bits. */
-  static readonly RATCHETSIZE = 256;
-
   /** The expiry time for received ratchets in seconds, defaults to 30 days. */
   static readonly RATCHET_EXPIRY = 60 * 60 * 24 * 30;
-
-  static readonly SIGLENGTH = Identity.KEYSIZE;
 
   // Static storage for known destinations and ratchets
   private static knownDestinations: StoredDestinations = new Map(); // Cached identities of known destinations
@@ -107,6 +107,11 @@ export class Identity {
         `Can't remember destination${prettyHexrep(
           destinationHash,
         )}, the public key size of ${publicKey.length} is not valid.`,
+      );
+    }
+    if (destinationHash.length !== TRUNCATED_HASH_BYTES) {
+      throw new TypeError(
+        `Can't remember destination, the destination hash size of ${destinationHash.length} is not valid. Expected ${TRUNCATED_HASH_BYTES} bytes.`,
       );
     }
     const key = destinationHash.toString("hex");
@@ -182,30 +187,37 @@ export class Identity {
   /**
    * Save data from known destinations instance property to disk.
    */
-  private static saveKnownDestinations() {
+  private static async saveKnownDestinations(): Promise<void> {
     // TODO: Improve the storage method so we don't have to
     // deserialize and serialize the entire table on every
     // save, but the only changes. It might be possible to
     // simply overwrite on exit now that every local client
     // disconnect triggers a data persist.
     if (Identity.savingKnownDestinations) {
+      rnsLog(
+        "Already saving known destinations, skipping concurrent save request.",
+        LogLevel.WARNING,
+      );
       return; // Avoid concurrent saves
     }
     Identity.savingKnownDestinations = true;
 
-    setImmediate(() => {
+    try {
+      const saveStart = Date.now();
+      const knownIdentitiesPath = path.join(
+        Reticulum.storagepath,
+        "known_destinations",
+      );
+      let storedDestinations: StoredDestinations = new Map();
+      
+      // Load existing known destinations file
       try {
-        const knownIdentitiesPath = path.join(
-          Reticulum.storagepath,
-          "known_destinations",
-        );
-        let storedDestinations: StoredDestinations = new Map();
-        // Load existing known destinations file
-        if (fs.statSync(knownIdentitiesPath).isFile()) {
+        const stat = await fs.promises.stat(knownIdentitiesPath);
+        if (stat.isFile()) {
           try {
-            const data = fs.readFileSync(knownIdentitiesPath);
+            const data = await fs.promises.readFile(knownIdentitiesPath);
             storedDestinations = new Map(
-              msgpack.decode(data) as [
+              decode(data) as [
                 string,
                 [number, Buffer, Buffer, Buffer | undefined],
               ][],
@@ -217,32 +229,45 @@ export class Identity {
             );
           }
         }
-        // Update stored destinations with known destinations
-        // NOTE: in the original python implementation there is try/except block
-        // around this loop, but it's not clear what exceptions are expected here.
-        for (const [key, value] of Identity.knownDestinations) {
-          if (!storedDestinations.has(key)) {
-            storedDestinations.set(key, value);
-          }
-        }
-        // the actual save
-        rnsLog(
-          `Saving ${storedDestinations.size} known destinations to storage...`,
-          LogLevel.DEBUG,
-        );
-        const encoded = msgpack.encode(
-          Array.from(storedDestinations.entries()),
-        );
-        fs.writeFileSync(knownIdentitiesPath, encoded);
-      } catch (error) {
-        rnsLog(
-          `Could not persist known destinations: ${(error as Error).message}`,
-          LogLevel.WARNING,
-        );
-      } finally {
-        Identity.savingKnownDestinations = false;
+      } catch {
+        // File doesn't exist yet, that's okay
       }
-    });
+      
+      // Update stored destinations with known destinations
+      // NOTE: in the original python implementation there is try/except block
+      // around this loop, but it's not clear what exceptions are expected here.
+      for (const [key, value] of Identity.knownDestinations) {
+        if (!storedDestinations.has(key)) {
+          storedDestinations.set(key, value);
+        }
+      }
+      
+      // the actual save
+      rnsLog(
+        `Saving ${storedDestinations.size} known destinations to storage...`,
+        LogLevel.DEBUG,
+      );
+      const encoded = encode(
+        Array.from(storedDestinations.entries()),
+      );
+      await fs.promises.writeFile(knownIdentitiesPath, encoded);
+      
+      const saveTime = (Date.now() - saveStart) / 1000;
+      const timeStr = saveTime < 1 
+        ? `${(saveTime * 1000).toFixed(2)}ms`
+        : `${saveTime.toFixed(2)}s`;
+      rnsLog(
+        `Saved known destinations to storage in ${timeStr}`,
+        LogLevel.DEBUG,
+      );
+    } catch (error) {
+      rnsLog(
+        `Could not persist known destinations: ${(error as Error).message}`,
+        LogLevel.WARNING,
+      );
+    } finally {
+      Identity.savingKnownDestinations = false;
+    }
   }
 
   /**
@@ -257,14 +282,21 @@ export class Identity {
       );
       if (fs.statSync(knownIdentitiesPath).isFile()) {
         const data = fs.readFileSync(knownIdentitiesPath);
-        Identity.knownDestinations = new Map(
-          msgpack.decode(data) as [
-            string,
-            [number, Buffer, Buffer, Buffer | undefined],
-          ][],
-        );
+        const loadedDestinations = decode(data) as [
+          string,
+          [number, Buffer, Buffer, Buffer | undefined],
+        ][];
+        
+        // Validate and filter destinations by hash length
+        Identity.knownDestinations = new Map();
+        for (const [hexHash, destData] of loadedDestinations) {
+          if (hexHash.length === TRUNCATED_HASH_BYTES * 2) { // hex string is 2x bytes
+            Identity.knownDestinations.set(hexHash, destData);
+          }
+        }
+        
         rnsLog(
-          `Loaded ${Identity.knownDestinations.size} known destinations from storage.`,
+          `Loaded ${Identity.knownDestinations.size} known destination from storage`,
           LogLevel.VERBOSE,
         );
       } else {
@@ -350,7 +382,7 @@ export class Identity {
       } else {
         const outpath = path.join(ratchetDir, hexhash + ".out");
         const finalPath = path.join(ratchetDir, hexhash);
-        await fsPromises.writeFile(outpath, msgpack.encode(ratchetData));
+        await fsPromises.writeFile(outpath, encode(ratchetData));
         await fsPromises.rename(outpath, finalPath);
       }
     } catch (error) {
@@ -389,7 +421,7 @@ export class Identity {
           )} for ${ratchetKey}`,
           LogLevel.EXTREME,
         );
-        if (!Transport.getInstance().owner.isConnectedToSharedInstance) {
+        if (!Transport.getInstance().isConnectedToSharedInstance) {
           setImmediate(async () => {
             await Identity._storeRatchet(destinationHash, ratchet);
           });
@@ -429,7 +461,7 @@ export class Identity {
 
             try {
               const data = fs.readFileSync(filePath);
-              const ratchetData = msgpack.decode(data) as {
+              const ratchetData = decode(data) as {
                 ratchet: Buffer;
                 received: number;
               };
@@ -489,18 +521,17 @@ export class Identity {
 
       if (fs.statSync(filePath).isFile()) {
         try {
-          const data = msgpack.decode(fs.readFileSync(filePath)) as {
+          const data = decode(fs.readFileSync(filePath)) as {
             ratchet: Buffer;
             received: number;
           };
           const now = Date.now() / 1000;
           if (
             now < data.received + Identity.RATCHET_EXPIRY &&
-            data.ratchet.length === Identity.RATCHETSIZE / 8
+            data.ratchet.length === RATCHET_BYTES
           ) {
             Identity.knownRatchets.set(key, data.ratchet);
             return data.ratchet;
-            return undefined;
           }
         } catch (error) {
           rnsLog(
@@ -533,9 +564,9 @@ export class Identity {
       // Import Packet type if needed - using 'any' for now to match Python's duck typing
       if (packet.packetType === PacketType.ANNOUNCE) {
         const keysize = Identity.KEYSIZE_BYTES;
-        const ratchetsize = Identity.RATCHETSIZE / 8;
+        const ratchetsize = RATCHET_BYTES;
         const nameHashLen = NAME_HASH_BYTES;
-        const sigLen = Identity.SIGLENGTH / 8;
+        const sigLen = SIG_BYTES;
         const destinationHash = packet.destinationHash;
 
         // Get public key bytes from announce
@@ -601,10 +632,10 @@ export class Identity {
         if (
           !(
             packet.data.length >
-            Identity.KEYSIZE / 8 +
-              NAME_HASH_LENGTH / 8 +
+            Identity.KEYSIZE_BYTES +
+              NAME_HASH_BYTES +
               10 +
-              Identity.SIGLENGTH / 8
+              SIG_BYTES
           )
         ) {
           appData = undefined;
@@ -735,20 +766,22 @@ export class Identity {
 
   /**
    * Persists known destinations to storage if not connected to shared instance.
+   * @returns Promise that resolves when data is persisted
    */
-  private static persistData(): void {
-    if (Transport.getInstance().owner.isConnectedToSharedInstance) {
+  private static async persistData(): Promise<void> {
+    if (Transport.getInstance().isConnectedToSharedInstance) {
       return;
     }
-    Identity.saveKnownDestinations();
+    await Identity.saveKnownDestinations();
   }
 
   /**
    * Handler called on application exit to persist data.
+   * @returns Promise that resolves when cleanup completes
    */
-  static exit_handler(): void {
+  static async exit_handler(): Promise<void> {
     // Persist known destinations if needed
-    Identity.persistData();
+    await Identity.persistData();
   }
 
   /**
@@ -760,6 +793,9 @@ export class Identity {
    */
   static fromBytes(prvBytes: Buffer): Identity | undefined {
     const identity = new Identity(false);
+    if (identity.loadPrivateKey(prvBytes)) {
+      return identity;
+    }
     return undefined;
   }
 
@@ -772,6 +808,9 @@ export class Identity {
    */
   static fromFile(filePath: string): Identity | undefined {
     const identity = new Identity(false);
+    if (identity.load(filePath)) {
+      return identity;
+    }
     return undefined;
   }
 
@@ -866,7 +905,7 @@ export class Identity {
    */
   loadPrivateKey(prvBytes: Buffer): boolean {
     try {
-      const keysize = Identity.KEYSIZE / 8 / 2;
+      const keysize = Identity.KEYSIZE_BYTES / 2;
       this.prvBytes = prvBytes.subarray(0, keysize);
       this.sigPrvBytes = prvBytes.subarray(keysize);
       // Load private keys
@@ -925,7 +964,7 @@ export class Identity {
    */
   loadPublicKey(pubBytes: Buffer): void {
     try {
-      const keysize = Identity.KEYSIZE / 8 / 2;
+      const keysize = Identity.KEYSIZE_BYTES / 2;
       this.pubBytes = pubBytes.subarray(0, keysize);
       this.sigPubBytes = pubBytes.subarray(keysize);
 

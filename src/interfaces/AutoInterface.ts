@@ -110,9 +110,6 @@ export class AutoInterface extends Interface {
   /** Whether the interface is currently online and operational */
   online: boolean = false;
   
-  /** Whether finalInit() has completed */
-  finalInitDone: boolean = false;
-  
   /** Map of discovered peers by IPv6 address */
   peers: Map<string, PeerInfo> = new Map();
   
@@ -399,15 +396,13 @@ export class AutoInterface extends Interface {
     }
 
     socket.on('message', (data, rinfo) => {
-      if (this.finalInitDone) {
-        const peeringHash = data.subarray(0, Cryptography.HASH_BYTES);
-        const expectedHash = Cryptography.fullHash(Buffer.concat([this.groupId, Buffer.from(rinfo.address, 'utf-8')]));
-        
-        if (peeringHash.equals(expectedHash)) {
-          this.addPeer(rinfo.address, ifname);
-        } else {
-          rnsLog(`${this} received peering packet on ${ifname} from ${rinfo.address}, but authentication hash was incorrect.`, LogLevel.DEBUG);
-        }
+      const peeringHash = data.subarray(0, Cryptography.HASH_BYTES);
+      const expectedHash = Cryptography.fullHash(Buffer.concat([this.groupId, Buffer.from(rinfo.address, 'utf-8')]));
+      
+      if (peeringHash.equals(expectedHash)) {
+        this.addPeer(rinfo.address, ifname);
+      } else {
+        rnsLog(`${this} received peering packet on ${ifname} from ${rinfo.address}, but authentication hash was incorrect.`, LogLevel.DEBUG);
       }
     });
 
@@ -498,10 +493,12 @@ export class AutoInterface extends Interface {
   }
 
   /**
-   * Perform final initialization: set up data sockets and start peer management background task
+   * Perform async initialization: set up data sockets and start peer management
    * @returns {Promise<void>}
+   * @override
+   * @protected
    */
-  async finalInit(): Promise<void> {
+  protected async performInitialization(): Promise<void> {
     const peeringWait = this.announceInterval * 1.2;
     rnsLog(`${this} discovering peers for ${peeringWait.toFixed(2)} seconds...`, LogLevel.VERBOSE);
 
@@ -522,15 +519,23 @@ export class AutoInterface extends Interface {
       this.interfaceServers.set(ifname, dataSocket);
     }
 
-    // Start peer job background task (don't await, let it run continuously)
+    // Wait for initial peer discovery
+    await new Promise(resolve => setTimeout(resolve, peeringWait * 1000));
+    this.online = true;
+    
+    // Start background peer management
+    this.startBackgroundJobs();
+    rnsLog(`${this} started on ${this.adoptedInterfaces.size} devices`, LogLevel.INFO);
+  }
+
+  /**
+   * Start background peer management jobs
+   * @private
+   */
+  private startBackgroundJobs(): void {
     this.peerJobs().catch(e => {
       rnsLog(`Peer jobs error: ${(e as Error).message}`, LogLevel.ERROR);
     });
-
-    await this.sleep(peeringWait * 1000);
-
-    this.online = true;
-    this.finalInitDone = true;
   }
 
   /**
