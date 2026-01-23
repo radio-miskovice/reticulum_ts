@@ -647,37 +647,49 @@ export class Packet {
 
   /**
    * Gets the physical layer Received Signal Strength Indication if available.
-   * @returns {number | undefined} The RSSI value in dBm, or undefined if not available
+   * @returns {Promise<number | undefined>} The RSSI value in dBm, or undefined if not available
    */
-  getRssi(): number | undefined {
+  async getRssi(): Promise<number | undefined> {
     if (this.rssi !== undefined) {
       return this.rssi;
     } else {
-      return Reticulum.getInstance()?.getPacketRssi(this.packetHash!) ?? undefined;
+      const reticulum = Reticulum.getInstance();
+      if (reticulum && this.packetHash) {
+        return await reticulum.getPacketRssi(this.packetHash);
+      }
+      return undefined;
     }
   }
 
   /**
    * Gets the physical layer Signal-to-Noise Ratio if available.
-   * @returns {number | undefined} The SNR value in dB, or undefined if not available
+   * @returns {Promise<number | undefined>} The SNR value in dB, or undefined if not available
    */
-  getSnr(): number | undefined {
+  async getSnr(): Promise<number | undefined> {
     if (this.snr !== undefined) {
       return this.snr;
     } else {
-      return Reticulum.getInstance()?.getPacketSnr(this.packetHash!) ?? undefined;
+      const reticulum = Reticulum.getInstance();
+      if (reticulum && this.packetHash) {
+        return await reticulum.getPacketSnr(this.packetHash);
+      }
+      return undefined;
     }
   }
 
   /**
    * Gets the physical layer Link Quality if available.
-   * @returns {number | undefined} The link quality value, or undefined if not available
+   * @returns {Promise<number | undefined>} The link quality value, or undefined if not available
    */
-  getQ(): number | undefined {
+  async getQ(): Promise<number | undefined> {
     if (this.q !== undefined) {
       return this.q;
     } else {
-      return Reticulum.getInstance()?.getPacketQ(this.packetHash!) ?? undefined;
+      const reticulum = Reticulum.getInstance();
+      if (reticulum && this.packetHash) {
+        return await reticulum.getPacketQ(this.packetHash);
+      }
+      return undefined;
     }
   }
 }
@@ -759,11 +771,18 @@ export class PacketReceipt {
         5 / 1000 // TRAFFIC_TIMEOUT_MIN_MS
       );
     } else {
-      this.timeout = Reticulum.getInstance()!.getFirstHopTimeout(
-        this.destination.hash
-      );
+      // Set reasonable default, update asynchronously
+      this.timeout = Reticulum.DEFAULT_PER_HOP_TIMEOUT;
       this.timeout +=
         Packet.TIMEOUT_PER_HOP * Transport.getInstance().hopsTo(this.destination.hash);
+      
+      // Update timeout asynchronously
+      Reticulum.getInstance()!.getFirstHopTimeout(this.destination.hash).then(timeout => {
+        this.timeout = timeout +
+          Packet.TIMEOUT_PER_HOP * Transport.getInstance().hopsTo(this.destination.hash);
+      }).catch(err => {
+        rnsLog(`Failed to get first hop timeout: ${err.message}`, LogLevel.WARNING);
+      });
     }
   }
 

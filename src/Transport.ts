@@ -33,16 +33,26 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { encode, decode } from '@msgpack/msgpack';
-import { MTU } from './Constants';
+import { MTU, IFAC_SALT, HEADER_MINSIZE } from './Constants';
+import * as Cryptography from './Cryptography';
 import { KEYSIZE_BYTES, HASH_BYTES, TRUNCATED_HASH_BYTES, SIG_BYTES, NAME_HASH_BYTES, fullHash, getRandomHash } from './Cryptography';
-import { Interface } from './interfaces/Interface';
+import { Interface, IFMode } from './interfaces/Interface';
 import { Destination, DestinationType, Direction, Prove } from './Destination';
 import { Link, LinkState } from './Link';
 import { Packet, PacketReceipt, PacketType, PacketContext, PacketHeader, PacketReceiptStatus } from './Packet';
-import { IFMode } from './interfaces/Interface';
 import { Reticulum } from './Reticulum';
 import { Identity } from './Identity';
 import { LogLevel, rnsLog } from './RNS';
+import { AutoInterface } from './interfaces/AutoInterface';
+import { TCPClientInterface, TCPServerInterface } from './interfaces/TCPInterface';
+import { UDPInterface } from './interfaces/UDPInterface';
+import { SerialInterface } from './interfaces/SerialInterface';
+import { I2PInterface } from './interfaces/I2PInterface';
+import { KISSInterface } from './interfaces/KISSInterface';
+import { AX25KISSInterface } from './interfaces/AX25KISSInterface';
+import { RNodeInterface } from './interfaces/RNodeInterface';
+import { PipeInterface } from './interfaces/PipeInterface';
+import { LocalServerInterface, LocalClientInterface } from './interfaces/LocalInterface';
 
 /**
  * Handler interface for announce callbacks
@@ -1632,9 +1642,9 @@ export class Transport {
               // Determine next-hop MTU based on interface capabilities
               let nhMtu: number;
               if (packet.receivingInterface?.AUTOCONFIGURE_MTU || packet.receivingInterface?.FIXED_MTU) {
-                nhMtu = packet.receivingInterface.HW_MTU || Reticulum.MTU;
+                nhMtu = packet.receivingInterface.HW_MTU || MTU;
               } else {
-                nhMtu = Reticulum.MTU;
+                nhMtu = MTU;
               }
               
               // Handle MTU clamping if path MTU is specified
@@ -3164,7 +3174,7 @@ export class Transport {
           return;
         } else {
           // Calculate transmission time and update announce cap
-          const txTime = ((pathRequestData.length + Reticulum.HEADER_MINSIZE) * 8) / onInterface.bitrate;
+          const txTime = ((pathRequestData.length + HEADER_MINSIZE) * 8) / onInterface.bitrate;
           const waitTime = txTime / onInterface.announce_cap;
           onInterface.announce_allowed_at = now + waitTime;
         }
@@ -3597,6 +3607,191 @@ export class Transport {
    */
   interfaceToSharedInstance(iface: any): boolean {
     return iface?.isConnectedToSharedInstance ?? false;
+  }
+
+  /**
+   * Factory method to create interface instances based on type.
+   * 
+   * @param interfaceType - The type of interface to create
+   * @param config - The validated configuration object for the interface
+   * @param panicOnInterfaceError - Whether to panic on interface errors
+   * @returns The instantiated interface or undefined if creation fails
+   * @private
+   */
+  private __createInterface(
+    interfaceType: string,
+    config: any,
+    panicOnInterfaceError: boolean = false
+  ): Interface | undefined {
+    try {
+      switch (interfaceType) {
+        case 'AutoInterface':
+          return new AutoInterface(config, panicOnInterfaceError);
+        
+        case 'TCPClientInterface':
+          return new TCPClientInterface(config);
+        
+        case 'TCPServerInterface':
+          return new TCPServerInterface(config);
+        
+        case 'UDPInterface':
+          return new UDPInterface(config);
+        
+        case 'SerialInterface':
+          return new SerialInterface(config, panicOnInterfaceError);
+        
+        case 'KISSInterface':
+          return new KISSInterface(config, panicOnInterfaceError);
+        
+        case 'AX25KISSInterface':
+          return new AX25KISSInterface(config);
+        
+        case 'RNodeInterface':
+        case 'RNodeMultiInterface':
+          return new RNodeInterface(config);
+        
+        case 'PipeInterface':
+          return new PipeInterface(config);
+        
+        case 'I2PInterface':
+          return new I2PInterface(config, Reticulum.storagepath);
+        
+        case 'LocalClientInterface':
+        case 'LocalServerInterface':
+          // LocalInterface types are for RPC/IPC between Reticulum instances only.
+          // They should NEVER be specified in config files or registered as transport interfaces.
+          // They are created directly by Reticulum.__startLocalInterface() for shared instance communication.
+          rnsLog(
+            `LocalInterface types (${interfaceType}) are for internal RPC only and should not be in config files`,
+            LogLevel.ERROR
+          );
+          return undefined;
+        
+        default:
+          rnsLog(`Unknown interface type: ${interfaceType}`, LogLevel.ERROR);
+          return undefined;
+      }
+    } catch (error) {
+      rnsLog(
+        `Failed to instantiate ${interfaceType}: ${(error as Error).message}`,
+        LogLevel.ERROR
+      );
+      return undefined;
+    }
+  }
+
+  /**
+   * Create, register, and initialize an interface under Transport control.
+   * 
+   * This method:
+   * 1. Creates the interface instance based on type
+   * 2. Calls interface.initialize() to perform async initialization
+   * 3. Configures interface properties from validated config
+   * 4. Sets up Interface Access Control (IFAC) if configured
+   * 5. Adds interface to Transport's interface registry
+   * 
+   * @param interfaceType - The type of interface to create (e.g., 'AutoInterface', 'TCPClientInterface')
+   * @param config - Validated configuration object containing interface settings
+   * @param ifacSalt - Salt for IFAC key derivation (from Reticulum instance)
+   * @param panicOnInterfaceError - Whether to panic on interface errors
+   * @returns Promise that resolves when interface is registered and initialized
+   * @throws Error if creation or initialization fails
+   */
+  async registerInterface(
+    interfaceType: string,
+    config: any,
+    ifacSalt: Buffer = IFAC_SALT,
+    panicOnInterfaceError: boolean = false
+  ): Promise<void> {
+    try {
+      // 1. Create the interface instance
+      const iface = this.__createInterface(interfaceType, config, panicOnInterfaceError);
+      if (!iface) {
+        throw new Error(`Failed to create interface of type ${interfaceType}`);
+      }
+      
+      // 2. Initialize the interface asynchronously
+      await iface.initialize();
+    
+    // 2. Configure interface mode
+    if (config.mode === undefined) {
+      iface.mode = IFMode.FULL;
+    } else {
+      iface.mode = config.mode;
+    }
+    
+    // 3. Configure bitrate
+    if (config.configured_bitrate) {
+      iface.bitrate = config.configured_bitrate;
+    }
+    iface.optimiseMtu();
+    
+    // 4. Configure IFAC (Interface Access Control) size
+    if (config.ifac_size !== undefined) {
+      iface.ifacSize = config.ifac_size;
+    } else {
+      iface.ifacSize = 8;
+    }
+    
+    // 5. Configure announce rate control
+    iface.announceCap = config.announce_cap !== undefined 
+      ? config.announce_cap 
+      : Reticulum.ANNOUNCE_CAP / 100.0;
+    iface.announceRateTarget = config.announce_rate_target;
+    iface.announceRateGrace = config.announce_rate_grace;
+    iface.announceRatePenalty = config.announce_rate_penalty;
+    
+    // 6. Set IFAC network credentials
+    iface.ifacNetname = config.ifac_netname;
+    iface.ifacNetkey = config.ifac_netkey;
+    
+    // 7. Generate IFAC cryptographic identity if credentials are provided
+    if (iface.ifacNetname !== undefined || iface.ifacNetkey !== undefined) {
+      let ifac_origin = Buffer.alloc(0);
+      
+      if (iface.ifacNetname !== undefined) {
+        ifac_origin = Buffer.concat([
+          ifac_origin,
+          Cryptography.fullHash(Buffer.from(iface.ifacNetname, 'utf-8'))
+        ]);
+      }
+      
+      if (iface.ifacNetkey !== undefined) {
+        ifac_origin = Buffer.concat([
+          ifac_origin,
+          Cryptography.fullHash(Buffer.from(iface.ifacNetkey, 'utf-8'))
+        ]);
+      }
+      
+      const ifac_origin_hash = Cryptography.fullHash(ifac_origin);
+      iface.ifacKey = Cryptography.hkdf(
+        64,
+        ifac_origin_hash,
+        ifacSalt,
+        undefined
+      );
+      
+      iface.ifacIdentity = Identity.fromBytes(iface.ifacKey);
+      if (iface.ifacIdentity) {
+        iface.ifacSignature = iface.ifacIdentity.sign(
+          Cryptography.fullHash(iface.ifacKey)
+        );
+      }
+    }
+    
+    // 8. Add interface to Transport's registry
+    this.interfaces.push(iface);
+    
+    rnsLog(`Started interface: ${config.name} (${interfaceType})`, LogLevel.VERBOSE);
+    } catch (error) {
+      const errorMsg = `Failed to register interface ${config.name} (${interfaceType}): ${(error as Error).message}`;
+      rnsLog(errorMsg, LogLevel.ERROR);
+      
+      if (panicOnInterfaceError) {
+        rnsLog('panicOnInterfaceError is set, terminating...', LogLevel.CRITICAL);
+        throw error;
+      }
+    }
   }
 
   /**

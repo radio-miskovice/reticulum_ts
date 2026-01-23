@@ -48,7 +48,7 @@ import { Reticulum } from "./Reticulum";
 import { Channel, LinkChannelOutlet } from "./Channel";
 import { Token, hkdf, exportPublicBytes, publicKeyFromBytes, truncatedHash as cryptoTruncatedHash, TOKEN_OVERHEAD, AES128_BLOCKSIZE, HASHLENGTH, HASH_BYTES, SIG_BYTES } from "./Cryptography";
 import { rnsLog, LogLevel, prettyHexrep } from "./RNS";
-import { MTU } from "./Constants";
+import { MTU, HEADER_MINSIZE, HEADER_MAXSIZE, IFAC_MIN_SIZE } from "./Constants";
 import { Interface } from "./interfaces/Interface";
 
 /**
@@ -287,7 +287,7 @@ export class Link extends EventEmitter {
     }
 
     this.mode = mode;
-    this.mtu = Reticulum.MTU;
+    this.mtu = MTU;
     this.destination = destination ?? undefined;
     this.owner = owner;
 
@@ -300,12 +300,20 @@ export class Link extends EventEmitter {
     } else {
       this.initiator = true;
       this.expectedHops = Transport.getInstance().hopsTo(destination.hash);
-      this.establishmentTimeout = Reticulum.getInstance()!.getFirstHopTimeout(
-        destination.hash
-      );
+      // Set a reasonable default, will be updated after async initialization
+      this.establishmentTimeout = Reticulum.DEFAULT_PER_HOP_TIMEOUT;
       this.establishmentTimeout +=
         Link.ESTABLISHMENT_TIMEOUT_PER_HOP *
         Math.max(1, Transport.getInstance().hopsTo(destination.hash));
+      
+      // Update establishment timeout asynchronously
+      Reticulum.getInstance()!.getFirstHopTimeout(destination.hash).then(timeout => {
+        this.establishmentTimeout = timeout +
+          Link.ESTABLISHMENT_TIMEOUT_PER_HOP *
+          Math.max(1, Transport.getInstance().hopsTo(destination.hash));
+      }).catch(err => {
+        rnsLog(`Failed to get first hop timeout: ${err.message}`, LogLevel.WARNING);
+      });
       const keyPair = crypto.generateKeyPairSync("x25519");
       this.prv = keyPair.privateKey;
       this.pub = keyPair.publicKey;
@@ -339,7 +347,7 @@ export class Link extends EventEmitter {
       if (Reticulum.linkMtuDiscovery() && nhHwMtu) {
         signallingBytes = Link.signallingBytes(nhHwMtu, this.mode);
       } else {
-        signallingBytes = Link.signallingBytes(Reticulum.MTU, this.mode);
+        signallingBytes = Link.signallingBytes(MTU, this.mode);
       }
 
       if (!this.pubBytes || !this.sigPubBytes) {
@@ -503,13 +511,13 @@ export class Link extends EventEmitter {
             LogLevel.DEBUG
           );
           try {
-            link.mtu = Link.mtuFromLrPacket(packet) || Reticulum.MTU;
+            link.mtu = Link.mtuFromLrPacket(packet) || MTU;
           } catch (e) {
             rnsLog(
               `Error extracting MTU from link request: ${(e as Error).message}`,
               LogLevel.ERROR
             );
-            link.mtu = Reticulum.MTU;
+            link.mtu = MTU;
           }
         }
 
@@ -951,12 +959,12 @@ export class Link extends EventEmitter {
    * @returns {void}
    */
   updateMdu(): void {
-    this.mdu = this.mtu - Reticulum.HEADER_MAXSIZE - Reticulum.IFAC_MIN_SIZE;
+    this.mdu = this.mtu - HEADER_MAXSIZE - IFAC_MIN_SIZE;
     this.mdu =
       Math.floor(
         (this.mtu -
-          Reticulum.IFAC_MIN_SIZE -
-          Reticulum.HEADER_MINSIZE -
+          IFAC_MIN_SIZE -
+          HEADER_MINSIZE -
           TOKEN_OVERHEAD) /
           AES128_BLOCKSIZE
       ) *

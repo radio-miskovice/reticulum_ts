@@ -1,0 +1,436 @@
+@startuml architecture
+!theme plain
+skinparam componentStyle rectangle
+
+title Reticulum Architecture
+
+package "Reticulum Core" {
+    [Reticulum] as RETIC
+    [Configuration] as CONFIG
+    [RPC Server] as RPC
+    [Maintenance Jobs] as JOBS
+}
+
+package "Shared Instance" {
+    [LocalServerInterface] as LSI
+    [LocalClientInterface] as LCI
+}
+
+package "Transport Layer" {
+    [Transport] as TRANS
+    [Path Table] as PATHS
+    [Rate Table] as RATES
+}
+
+package "Network Interfaces" {
+    [AutoInterface] as AUTO
+    [TCPServerInterface] as TCP
+    [I2PInterface] as I2P
+    [RNodeInterface] as RNODE
+    [SerialInterface] as SERIAL
+}
+
+package "Storage" {
+    database "Config File" as CONF_FILE
+    database "Path/Rate Data" as DATA
+    database "Cache" as CACHE
+}
+
+' Main relationships
+RETIC --> CONFIG : loads/validates
+RETIC --> TRANS : initializes
+RETIC --> RPC : manages
+RETIC --> JOBS : schedules
+RETIC --> LSI : runs server
+RETIC --> LCI : or connects as client
+
+CONFIG --> CONF_FILE : reads
+
+TRANS --> PATHS : maintains
+TRANS --> RATES : manages
+TRANS --> AUTO : routes through
+TRANS --> TCP : routes through
+TRANS --> I2P : routes through
+TRANS --> RNODE : routes through
+TRANS --> SERIAL : routes through
+
+JOBS --> CACHE : cleans
+JOBS --> DATA : persists
+
+RPC ..> TRANS : queries
+RPC ..> RETIC : controls
+
+LSI --> TRANS : forwards packets
+LCI --> LSI : connects to
+
+note right of RETIC
+  Singleton orchestrator
+  - Config management
+  - Interface lifecycle
+  - RPC server
+  - Maintenance jobs
+  - Statistics aggregation
+end note
+
+note bottom of TRANS
+  Singleton routing layer
+  - Packet forwarding
+  - Path discovery
+  - Link establishment
+  - Announce propagation
+end note
+
+@enduml
+
+@startuml initialization
+!theme plain
+skinparam sequenceMessageAlign center
+
+title Reticulum Initialization Flow
+
+actor Application
+participant "Reticulum\nConstructor" as RETIC
+participant "Config\nSystem" as CONFIG
+participant Transport
+participant "Local\nInterface" as LOCAL
+participant "RPC\nServer" as RPC
+participant "Jobs\nScheduler" as JOBS
+database "File System" as FS
+
+Application -> RETIC : new Reticulum(options)
+activate RETIC
+
+RETIC -> RETIC : Check singleton
+note right: Throw if instance exists
+
+RETIC -> Transport : start(this)
+activate Transport
+Transport --> RETIC : Transport initialized
+deactivate Transport
+
+RETIC -> CONFIG : Search config locations
+activate CONFIG
+CONFIG -> FS : Check /etc/reticulum
+CONFIG -> FS : Check ~/.config/reticulum
+CONFIG -> FS : Check ~/.reticulum
+CONFIG --> RETIC : Config directory found
+deactivate CONFIG
+
+RETIC -> FS : Create directories
+note right
+  storage/
+  cache/
+  interfaces/
+end note
+
+RETIC -> CONFIG : __loadConfig()
+activate CONFIG
+CONFIG -> FS : Read config file
+alt Config exists
+    CONFIG -> CONFIG : Parse config
+else No config
+    CONFIG -> CONFIG : Generate default
+    CONFIG -> FS : Write default
+end
+CONFIG --> RETIC : Config loaded
+deactivate CONFIG
+
+RETIC -> CONFIG : __applyConfig()
+activate CONFIG
+CONFIG -> CONFIG : Validate [logging]
+CONFIG -> CONFIG : Validate [reticulum]
+CONFIG -> CONFIG : Set loglevel
+CONFIG -> CONFIG : Set ports (1-65535)
+CONFIG -> CONFIG : Parse RPC key
+CONFIG --> RETIC : Config applied
+deactivate CONFIG
+
+RETIC -> LOCAL : __startLocalInterface()
+activate LOCAL
+note right: Async - non-blocking
+LOCAL -> LOCAL : Determine mode\n(server/client/standalone)
+alt Server mode
+    LOCAL -> FS : Bind to port/socket
+    alt Port available
+        LOCAL --> RETIC : Server started
+    else Port in use
+        LOCAL -> LOCAL : Fall back to client
+        LOCAL --> RETIC : Client mode
+    end
+else Client mode
+    LOCAL -> LOCAL : Connect to existing
+    LOCAL --> RETIC : Connected
+else Standalone
+    LOCAL --> RETIC : Standalone mode
+end
+deactivate LOCAL
+
+RETIC -> RETIC : Register signal handlers
+note right
+  SIGINT, SIGTERM
+  beforeExit
+end note
+
+RETIC -> CONFIG : __bringUpInterfaces()
+activate CONFIG
+loop For each interface in config
+    CONFIG -> CONFIG : Validate interface schema
+    CONFIG -> CONFIG : Create interface instance
+    CONFIG -> Transport : Register interface
+end
+CONFIG --> RETIC : All interfaces up
+deactivate CONFIG
+
+alt RPC enabled
+    RETIC -> RPC : __setupRpcServer()
+    activate RPC
+    RPC -> FS : Bind to RPC port
+    RPC --> RETIC : RPC server listening
+    deactivate RPC
+end
+
+RETIC -> JOBS : Start maintenance jobs
+activate JOBS
+JOBS -> JOBS : setInterval(5 min)
+JOBS --> RETIC : Jobs scheduled
+deactivate JOBS
+
+RETIC --> Application : Instance ready
+deactivate RETIC
+
+@enduml
+
+@startuml rpc_flow
+!theme plain
+skinparam sequenceMessageAlign center
+
+title RPC Request Flow
+
+actor "RPC Client" as CLIENT
+participant "RPC Server" as RPC
+participant Reticulum as RETIC
+participant Transport as TRANS
+database "Path/Rate\nTables" as DB
+
+CLIENT -> RPC : Connect (TCP)
+activate RPC
+
+RPC -> RPC : Accumulate data
+note right: Buffer until complete JSON
+
+CLIENT -> RPC : Send JSON request
+note left
+{
+  "command": "getInterfaceStats",
+  "rpc_key": "abc123..."
+}
+end note
+
+RPC -> RPC : Parse JSON
+RPC -> RPC : Extract command
+
+alt RPC key configured
+    RPC -> RPC : Validate key
+    alt Invalid key
+        RPC --> CLIENT : Error: Unauthorized
+        deactivate RPC
+    end
+end
+
+RPC -> RPC : Route command
+
+alt Query: getInterfaceStats
+    RPC -> RETIC : getInterfaceStats()
+    activate RETIC
+    RETIC -> TRANS : Get interfaces
+    RETIC -> RETIC : Collect statistics
+    RETIC --> RPC : InterfaceStats
+    deactivate RETIC
+    
+else Query: getPathTable
+    RPC -> TRANS : Get path table
+    activate TRANS
+    TRANS -> DB : Read paths
+    TRANS --> RPC : PathTableEntry[]
+    deactivate TRANS
+    
+else Query: getRateTable
+    RPC -> TRANS : Get rate table
+    activate TRANS
+    TRANS -> DB : Read rates
+    TRANS --> RPC : RateTableEntry[]
+    deactivate TRANS
+    
+else Management: dropPath
+    RPC -> TRANS : dropPath(hash)
+    activate TRANS
+    TRANS -> DB : Remove path
+    TRANS --> RPC : Success
+    deactivate TRANS
+    
+else Management: dropAllVia
+    RPC -> TRANS : dropAllVia(hash)
+    activate TRANS
+    TRANS -> DB : Remove paths
+    TRANS --> RPC : Success
+    deactivate TRANS
+    
+else Management: dropAnnounceQueues
+    RPC -> TRANS : dropAnnounceQueues()
+    activate TRANS
+    TRANS -> TRANS : Clear queues
+    TRANS --> RPC : Success
+    deactivate TRANS
+end
+
+RPC -> RPC : Serialize response
+note right: JSON.stringify()
+
+RPC -> CLIENT : Send response
+note right
+{
+  "result": { ... },
+  "status": "success"
+}
+end note
+
+RPC -> RPC : Close connection
+deactivate RPC
+
+@enduml
+
+@startuml maintenance
+!theme plain
+skinparam activityFontSize 12
+skinparam activityArrowFontSize 12
+
+title Maintenance Jobs Flow
+
+start
+
+:Timer fires\n(every 5 minutes);
+
+:__jobs() called;
+
+partition "Cache Cleanup\n(every 15 minutes)" {
+    if (Time for cleanup?) then (yes)
+        :Get current time;
+        :List cache directory;
+        
+        while (For each cached file) is (more files)
+            :Check file age;
+            if (Age > 24 hours?) then (yes)
+                :Delete file;
+                :Log deletion;
+            endif
+        endwhile (no files)
+    endif
+}
+
+partition "Data Persistence\n(every 12 hours)" {
+    if (Time for persist?) then (yes)
+        :Get path table from Transport;
+        :Get rate table from Transport;
+        :Serialize to msgpack;
+        :Write to storage/path_table;
+        :Write to storage/rate_table;
+        :Update lastDataPersist timestamp;
+        :Log persistence;
+    endif
+}
+
+:Wait for next interval;
+
+stop
+
+note right
+  **Job Intervals:**
+  - Main job check: 5 minutes
+  - Cache cleanup: 15 minutes
+  - Data persist: 12 hours
+  
+  **Gracious Persist:**
+  On shutdown, persists if
+  >5 minutes since last persist
+end note
+
+@enduml
+
+@startuml config_flow
+!theme plain
+skinparam activityFontSize 12
+
+title Configuration Loading Flow
+
+start
+
+:Search config directories;
+
+if (Config in /etc/reticulum?) then (yes)
+    :Use /etc/reticulum;
+else (no)
+    if (Config in ~/.config/reticulum?) then (yes)
+        :Use ~/.config/reticulum;
+    else (no)
+        :Use ~/.reticulum;
+    endif
+endif
+
+:Set config path;
+
+if (Config file exists?) then (yes)
+    :Read config file;
+    :Parse INI format;
+else (no)
+    :Generate default config;
+    :Write to disk;
+endif
+
+partition "Validate [logging] section" {
+    :Extract loglevel;
+    if (Constructor loglevel set?) then (no)
+        :Apply config loglevel;
+        :Add verbosity modifier;
+        :Clamp to 0-7 range;
+    endif
+}
+
+partition "Validate [reticulum] section" {
+    :Check shareInstance flag;
+    :Validate sharedInstanceType;
+    note right: Must be "tcp" or "unix"
+    
+    :Validate sharedInstancePort;
+    note right: Must be 1-65535
+    
+    :Validate instanceControlPort;
+    note right: Must be 1-65535
+    
+    :Parse RPC key (hex);
+    
+    :Check enableTransport;
+    :Check useImplicitProof;
+    :Check remoteManagement;
+    :Parse remoteManagementAllowed[];
+}
+
+partition "Validate each [interface:*]" {
+    while (More interfaces?) is (yes)
+        :Get interface type;
+        :Normalize type name;
+        :Select schema for type;
+        :Validate config against schema;
+        if (Valid?) then (yes)
+            :Store validated config;
+        else (no)
+            :Log error;
+            :Skip interface;
+        endif
+    endwhile (no)
+}
+
+:Configuration complete;
+
+stop
+
+@enduml

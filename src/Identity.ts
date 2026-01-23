@@ -768,7 +768,7 @@ export class Identity {
    * Persists known destinations to storage if not connected to shared instance.
    * @returns Promise that resolves when data is persisted
    */
-  private static async persistData(): Promise<void> {
+  static async persistData(): Promise<void> {
     if (Transport.getInstance().isConnectedToSharedInstance) {
       return;
     }

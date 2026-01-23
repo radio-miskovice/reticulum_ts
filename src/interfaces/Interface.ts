@@ -36,6 +36,15 @@ import { rnsLog, LogLevel } from '../RNS';
 import { MTU, ANNOUNCE_CAP, QUEUED_ANNOUNCE_LIFE } from '../Constants';
 import { Identity } from '../Identity';
 
+// Interface ingress control constants
+const MAX_HELD_ANNOUNCES = 256; // Maximum amount of ingress limited announces to hold at any given time
+const IC_NEW_TIME = 2 * 60 * 60; // How long a spawned interface is considered newly created (2 hours)
+const IC_BURST_FREQ_NEW = 3.5; // Burst frequency for new interfaces
+const IC_BURST_FREQ = 12; // Normal burst frequency
+const IC_BURST_HOLD = 1 * 60; // Burst hold time in seconds
+const IC_BURST_PENALTY = 5 * 60; // Burst penalty time in seconds
+const IC_HELD_RELEASE_INTERVAL = 30; // Held announce release interval in seconds
+
 /**
  * HDLC (High-Level Data Link Control) frame encoding/decoding utilities
  * 
@@ -228,18 +237,6 @@ export class Interface {
   static readonly IA_FREQ_SAMPLES = 6;
   static readonly OA_FREQ_SAMPLES = 6;
 
-  // Maximum amount of ingress limited announces to hold at any given time.
-  static readonly MAX_HELD_ANNOUNCES = 256;
-
-  // How long a spawned interface will be considered to be newly created.
-  // Two hours by default.
-  static readonly IC_NEW_TIME = 2 * 60 * 60;
-  static readonly IC_BURST_FREQ_NEW = 3.5;
-  static readonly IC_BURST_FREQ = 12;
-  static readonly IC_BURST_HOLD = 1 * 60;
-  static readonly IC_BURST_PENALTY = 5 * 60;
-  static readonly IC_HELD_RELEASE_INTERVAL = 30;
-
   AUTOCONFIGURE_MTU: boolean = false;
   FIXED_MTU: boolean = false;
 
@@ -259,16 +256,16 @@ export class Interface {
   spawnedInterfaces?: Map<string, Interface>;
   tunnelId?: Buffer;
   ingressControl: boolean = true;
-  icMaxHeldAnnounces: number = Interface.MAX_HELD_ANNOUNCES;
-  icBurstHold: number = Interface.IC_BURST_HOLD;
+  icMaxHeldAnnounces: number = MAX_HELD_ANNOUNCES;
+  icBurstHold: number = IC_BURST_HOLD;
   icBurstActive: boolean = false;
   icBurstActivated: number = 0;
   icHeldRelease: number = 0;
-  icBurstFreqNew: number = Interface.IC_BURST_FREQ_NEW;
-  icBurstFreq: number = Interface.IC_BURST_FREQ;
-  icNewTime: number = Interface.IC_NEW_TIME;
-  icBurstPenalty: number = Interface.IC_BURST_PENALTY;
-  icHeldReleaseInterval: number = Interface.IC_HELD_RELEASE_INTERVAL;
+  icBurstFreqNew: number = IC_BURST_FREQ_NEW;
+  icBurstFreq: number = IC_BURST_FREQ;
+  icNewTime: number = IC_NEW_TIME;
+  icBurstPenalty: number = IC_BURST_PENALTY;
+  icHeldReleaseInterval: number = IC_HELD_RELEASE_INTERVAL;
   heldAnnounces: Map<Buffer, AnnouncePacket> = new Map();
 
   iaFreqDeque: number[] = [];
