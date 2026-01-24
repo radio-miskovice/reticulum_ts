@@ -1,0 +1,101 @@
+stateDiagram-v2
+    [*] --> Construction: new I2PInterfacePeer()
+    
+    Construction --> AwaitingTunnel: targetI2pDest provided<br/>(Outbound)
+    Construction --> WrapSocket: connectedSocket provided<br/>(Inbound)
+    
+    state AwaitingTunnel {
+        [*] --> RequestingPort: Get free local port
+        RequestingPort --> SetupTunnel: bindPort assigned
+        SetupTunnel --> TunnelCreation: Call i2pController.clientTunnel()
+        TunnelCreation --> TunnelRetry: Failure
+        TunnelCreation --> TunnelReady: Success
+        TunnelRetry --> TunnelCreation: Retry (max 100 attempts)
+        TunnelRetry --> Failed: Max attempts reached
+        TunnelReady --> [*]: awaitingI2pTunnel = false
+    }
+    
+    AwaitingTunnel --> InitialConnect: Tunnel established
+    
+    InitialConnect --> Connecting: connect(initial=true)
+    Connecting --> ConnectionFailed: Connection error
+    Connecting --> Connected: TCP connection established
+    
+    ConnectionFailed --> Reconnecting: Initial connection failed
+    
+    state WrapSocket {
+        [*] --> CreateConnection: Wrap existing socket
+        CreateConnection --> [*]: TCPConnection created
+    }
+    
+    WrapSocket --> SetupHandlers: setupConnectionHandlers()
+    
+    state Connected {
+        [*] --> HandlerSetup: Setup event handlers
+        HandlerSetup --> StartWatchdog: Launch readWatchdog()
+        StartWatchdog --> Online: online = true
+        
+        state Online {
+            [*] --> Active
+            Active --> ProcessData: Data received
+            ProcessData --> Active: Forward to Transport
+            Active --> SendData: processOutgoing() called
+            SendData --> Active: Frame & transmit
+            Active --> Keepalive: No activity > 10s
+            Keepalive --> Active: Send HDLC flags
+            Active --> TunnelStale: No reads > 20s
+            TunnelStale --> Active: Data received
+        }
+        
+        Online --> Disconnected: Socket closed/error
+    end
+    
+    Disconnected --> Reconnecting: initiator = true
+    Disconnected --> Teardown: initiator = false
+    
+    state Reconnecting {
+        [*] --> WaitReconnect: Wait 15s
+        WaitReconnect --> AttemptConnect: Retry connection
+        AttemptConnect --> WaitReconnect: Failed (max 100)
+        AttemptConnect --> [*]: Success
+    }
+    
+    Reconnecting --> Connected: Reconnection successful
+    Reconnecting --> MaxAttemptsReached: Max reconnect attempts
+    
+    MaxAttemptsReached --> Teardown: Give up
+    
+    state Teardown {
+        [*] --> StopWatchdog: wdReset = true
+        StopWatchdog --> CloseConnection: connection.close()
+        CloseConnection --> RemoveFromParent: Remove from spawnedInterfaces
+        RemoveFromParent --> RemoveFromTransport: Remove from Transport.interfaces
+        RemoveFromTransport --> [*]: Cleanup complete
+    }
+    
+    Teardown --> [*]: Interface destroyed
+    Failed --> [*]: Tunnel setup failed
+
+    note right of AwaitingTunnel
+        Outbound peer waits for
+        I2P tunnel establishment
+        through SAM bridge
+    end note
+    
+    note right of WrapSocket
+        Inbound peer created from
+        incoming TCP connection
+        forwarded from I2P tunnel
+    end note
+    
+    note right of Connected
+        Watchdog monitors tunnel
+        health and sends keepalive
+        packets every 10 seconds
+    end note
+    
+    note right of Reconnecting
+        Only initiator peers
+        attempt reconnection.
+        Server peers teardown.
+    end note

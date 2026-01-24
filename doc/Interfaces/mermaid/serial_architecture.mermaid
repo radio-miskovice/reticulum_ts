@@ -1,0 +1,40 @@
+graph TB
+    subgraph "Application Layer"
+        Transport[Reticulum Transport Layer]
+    end
+    
+    subgraph "SerialInterface"
+        Serial[SerialInterface Class]
+        HDLC[HDLC Frame Handler]
+        State[State Machine]
+        Queue[Packet Queue]
+        Reconnect[Reconnection Logic]
+    end
+    
+    subgraph "Connection Layer"
+        SerialConn[SerialConnection]
+        Config[Serial Configuration]
+    end
+    
+    subgraph "Physical Layer"
+        Port[Serial Port Device]
+        Hardware[Serial Hardware/USB]
+    end
+    
+    Transport <-->|inbound/outgoing| Serial
+    Serial -->|processOutgoing| HDLC
+    Serial -->|handleHdlcData| State
+    HDLC -->|HDLC.escape| SerialConn
+    State -->|processIncoming| Transport
+    Serial -.->|on disconnect| Reconnect
+    Reconnect -.->|openPort| SerialConn
+    Serial -->|write/read| SerialConn
+    SerialConn <-->|data/events| Port
+    Port <-->|bytes| Hardware
+    Config -.->|baudRate/parity/etc| SerialConn
+    
+    style Serial fill:#e1f5ff
+    style HDLC fill:#fff4e1
+    style State fill:#fff4e1
+    style SerialConn fill:#e8f5e9
+    style Transport fill:#f3e5f5

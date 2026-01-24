@@ -1,0 +1,76 @@
+sequenceDiagram
+    participant App as Application
+    participant I2PCtrl as I2PController
+    participant SAM as SAM Bridge<br/>(Port 7656)
+    participant I2P as I2P Router
+
+    Note over App,I2P: Connection Initialization
+
+    App->>I2PCtrl: start()
+    I2PCtrl->>SAM: Connect TCP
+    activate SAM
+    SAM-->>I2PCtrl: Connection Established
+    
+    Note over I2PCtrl,SAM: Protocol Handshake
+    
+    I2PCtrl->>SAM: HELLO VERSION MIN=3.0 MAX=3.3\n
+    SAM->>I2P: Validate Version
+    I2P-->>SAM: Version OK
+    SAM-->>I2PCtrl: HELLO REPLY RESULT=OK VERSION=3.3
+    
+    Note over I2PCtrl,SAM: Session Creation
+    
+    I2PCtrl->>SAM: SESSION CREATE STYLE=STREAM<br/>ID=reticulum-xxx<br/>DESTINATION=TRANSIENT\n
+    SAM->>I2P: Create I2P Destination
+    I2P-->>SAM: Destination Created
+    SAM-->>I2PCtrl: SESSION STATUS RESULT=OK<br/>DESTINATION=base64key...
+    
+    Note over I2PCtrl,SAM: Client Tunnel (Outbound)
+    
+    I2PCtrl->>SAM: STREAM CONNECT<br/>ID=session-id<br/>DESTINATION=target.b32.i2p<br/>SILENT=false\n
+    SAM->>I2P: Establish Tunnel
+    activate I2P
+    I2P-->>I2P: Build Outbound Tunnel
+    I2P-->>I2P: Lookup Destination
+    I2P-->>SAM: Tunnel Ready
+    SAM-->>I2PCtrl: STREAM STATUS RESULT=OK
+    
+    Note over I2PCtrl,I2P: Data Transmission
+    
+    I2PCtrl->>SAM: [Raw TCP Data]
+    SAM->>I2P: Forward through Tunnel
+    I2P-->>I2P: Anonymous Routing
+    deactivate I2P
+    
+    Note over I2PCtrl,SAM: Server Tunnel (Inbound Accept)
+    
+    I2PCtrl->>SAM: STREAM ACCEPT<br/>ID=session-id<br/>SILENT=false\n
+    Note over SAM: Blocks until<br/>incoming connection
+    
+    SAM->>I2P: Wait for Connection
+    activate I2P
+    I2P-->>SAM: Incoming Connection
+    deactivate I2P
+    SAM-->>I2PCtrl: STREAM STATUS RESULT=OK
+    
+    Note over I2PCtrl,SAM: Continuous Accept Loop
+    
+    loop For Each Connection
+        I2PCtrl->>SAM: STREAM ACCEPT (new socket)
+        SAM-->>I2PCtrl: STREAM STATUS RESULT=OK
+        I2PCtrl->>I2PCtrl: Forward to Local Server
+    end
+    
+    Note over I2PCtrl,SAM: Error Handling
+    
+    I2PCtrl->>SAM: Invalid Command
+    SAM-->>I2PCtrl: RESULT=I2P_ERROR MESSAGE=...
+    I2PCtrl->>I2PCtrl: Parse Error & Retry
+    
+    Note over I2PCtrl,SAM: Shutdown
+    
+    I2PCtrl->>SAM: Close Socket
+    deactivate SAM
+    I2PCtrl->>I2PCtrl: Clean up Resources
+
+    Note over App,I2P: Connection Closed

@@ -1,0 +1,45 @@
+flowchart RL
+ subgraph Row2[" "]
+        KA["KEEPALIVE (0xFA)<br>Link keepalive<br>Connection test"]
+        LID["LINKIDENTIFY (0xFB)<br>Link identification<br>Peer info"]
+        LP["LINKPROOF (0xFD)<br>Link packet proof<br>ACK over link"]
+        LRRTT["LRRTT (0xFE)<br>RTT measurement<br>Latency test"]
+        LRP["LRPROOF (0xFF)<br>Link request proof<br>Handshake ACK"]
+  end
+ subgraph Row1[" "]
+        NONE["NONE (0x00)<br>Generic data<br>Default context"]
+        RES["RESOURCE (0x01)<br>Resource transfer<br>File segments"]
+        REQ["REQUEST (0x09)<br>Request packet<br>Query data"]
+        RESP["RESPONSE (0x0A)<br>Response packet<br>Answer to request"]
+        CHAN["CHANNEL (0x0E)<br>Link channel<br>Typed messages"]
+  end
+
+ subgraph PacketContexts["Packet Contexts"]
+ direction LR
+        Row1
+        Row2
+end
+ subgraph PacketTypes["Packet Types"]
+        DATA["DATA (0x00)<br>Generic data packets<br>Default type<br>Most common"]
+        ANN["ANNOUNCE (0x01)<br>Destination announcements<br>Identity publication<br>Path establishment"]
+        LR["LINKREQUEST (0x02)<br>Link establishment<br>Initiates handshake<br>Not encrypted"]
+        PROOF["PROOF (0x03)<br>Delivery confirmation<br>Signature-based<br>Explicit/implicit"]
+  end
+    style DATA fill:#b3e5fc,stroke:#01579b,stroke-width:2px
+    style ANN fill:#b3e5fc,stroke:#01579b,stroke-width:2px
+    style LR fill:#b3e5fc,stroke:#01579b,stroke-width:2px
+    style PROOF fill:#b3e5fc,stroke:#01579b,stroke-width:2px
+    style NONE fill:#ffe0b2,stroke:#e65100,stroke-width:2px
+    style RES fill:#ffe0b2,stroke:#e65100,stroke-width:2px
+    style REQ fill:#ffe0b2,stroke:#e65100,stroke-width:2px
+    style RESP fill:#ffe0b2,stroke:#e65100,stroke-width:2px
+    style CHAN fill:#ffe0b2,stroke:#e65100,stroke-width:2px
+    style KA fill:#ffe0b2,stroke:#e65100,stroke-width:2px
+    style LID fill:#ffe0b2,stroke:#e65100,stroke-width:2px
+    style LP fill:#ffe0b2,stroke:#e65100,stroke-width:2px
+    style LRRTT fill:#ffe0b2,stroke:#e65100,stroke-width:2px
+    style LRP fill:#ffe0b2,stroke:#e65100,stroke-width:2px
+    style Row1 fill:none,stroke:none
+    style Row2 fill:none,stroke:none
+    style PacketTypes fill:#e1f5ff,stroke:#333,stroke-width:2px
+    style PacketContexts fill:#fff4e1,stroke:#333,stroke-width:2px

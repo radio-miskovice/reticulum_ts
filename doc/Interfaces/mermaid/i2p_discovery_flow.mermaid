@@ -1,0 +1,106 @@
+flowchart TD
+    Start([I2P Interface Discovery]) --> CheckConfig{Peers<br/>Configured?}
+    
+    CheckConfig -->|Yes| OutboundMode[Outbound Peer Discovery]
+    CheckConfig -->|No| ServerCheck{Connectable<br/>Mode?}
+    
+    ServerCheck -->|Yes| ServerMode[Inbound Server Mode]
+    ServerCheck -->|No| IdleMode[Idle Mode<br/>No Discovery]
+    
+    subgraph Outbound["Outbound Peer Connection"]
+        OutboundMode --> ParsePeers[Parse Peer List<br/>from Configuration]
+        ParsePeers --> CreatePeer[Create I2PInterfacePeer<br/>for each destination]
+        CreatePeer --> GetPort[Allocate Local Port]
+        GetPort --> RequestTunnel[Request Client Tunnel<br/>from I2PController]
+        
+        RequestTunnel --> SAMConnect[SAM: STREAM CONNECT<br/>to target destination]
+        SAMConnect --> TunnelWait{Tunnel<br/>Established?}
+        
+        TunnelWait -->|Success| LocalBind[Bind Local TCP Endpoint]
+        TunnelWait -->|Failure| RetryOutbound{Retry<br/>Count < 100?}
+        
+        RetryOutbound -->|Yes| WaitRetry1[Wait 8 seconds]
+        WaitRetry1 --> RequestTunnel
+        RetryOutbound -->|No| OutboundFailed[Connection Failed]
+        
+        LocalBind --> ConnectLocal[Connect to Local Endpoint]
+        ConnectLocal --> HandshakeOut[Reticulum Handshake]
+        HandshakeOut --> PeerOnline[Peer Online & Active]
+    end
+    
+    subgraph Server["Inbound Server Mode"]
+        ServerMode --> LoadKeys[Load/Generate<br/>Persistent Destination Key]
+        LoadKeys --> CheckExisting{Key File<br/>Exists?}
+        
+        CheckExisting -->|Yes| LoadKey[Load Existing Key]
+        CheckExisting -->|No| GenKey[Generate New Key<br/>via SAM DEST GENERATE]
+        
+        GenKey --> SaveKey[Save Key to Storage<br/>~/.reticulum/i2p/]
+        SaveKey --> CreateSession
+        LoadKey --> CreateSession[Create SAM Session<br/>with Persistent Key]
+        
+        CreateSession --> ServerListen[Start Local TCP Server<br/>on Random Port]
+        ServerListen --> ServerTunnel[Setup Server Tunnel<br/>via I2PController]
+        
+        ServerTunnel --> SAMAccept[SAM: STREAM ACCEPT<br/>Continuous Loop]
+        SAMAccept --> WaitConnection{Incoming<br/>Connection?}
+        
+        WaitConnection -->|Timeout| ServerRetry{Controller<br/>Running?}
+        ServerRetry -->|Yes| SAMAccept
+        ServerRetry -->|No| ServerStop[Stop Server]
+        
+        WaitConnection -->|Connected| ForwardLocal[Forward to Local Server]
+        ForwardLocal --> LocalAccept[Local Server Accepts]
+        LocalAccept --> SpawnPeer[Spawn I2PInterfacePeer<br/>for Connection]
+        
+        SpawnPeer --> WrapSocket[Wrap Socket in<br/>TCPConnection]
+        WrapSocket --> HandshakeIn[Reticulum Handshake]
+        HandshakeIn --> InboundOnline[Inbound Peer Online]
+        
+        InboundOnline --> SAMAccept
+    end
+    
+    subgraph Discovery["Peer Discovery Mechanism"]
+        PeerOnline --> AnnounceOut[Peer Sends Announces]
+        InboundOnline --> AnnounceIn[Peer Sends Announces]
+        
+        AnnounceOut --> TransportPropagate[Transport Layer Propagation]
+        AnnounceIn --> TransportPropagate
+        
+        TransportPropagate --> OtherPeers[Announces Reach<br/>Other Reticulum Nodes]
+        OtherPeers --> LearnPath[Path Learning]
+        
+        LearnPath --> CanRoute[Can Route to I2P Peers<br/>via Learned Paths]
+    end
+    
+    PeerOnline --> Monitor[Connection Monitoring]
+    InboundOnline --> Monitor
+    
+    subgraph Monitoring["Connection Health Monitoring"]
+        Monitor --> Watchdog[Read Watchdog Active]
+        Watchdog --> CheckActivity{Recent<br/>Activity?}
+        
+        CheckActivity -->|Yes - Active| TunnelActive[TUNNEL_STATE_ACTIVE]
+        CheckActivity -->|No - Stale| TunnelStale[TUNNEL_STATE_STALE<br/>No reads > 20s]
+        
+        TunnelActive --> SendKeepalive[Send Keepalive<br/>if idle > 10s]
+        SendKeepalive --> CheckActivity
+        
+        TunnelStale --> CheckTimeout{Timeout<br/>> 104s?}
+        CheckTimeout -->|Yes| Reconnect[Restart Connection]
+        CheckTimeout -->|No| CheckActivity
+        
+        Reconnect --> RequestTunnel
+    end
+    
+    OutboundFailed --> End([Discovery Failed])
+    ServerStop --> End
+    IdleMode --> End
+    CanRoute --> End
+
+    style OutboundMode fill:#4a90e2,stroke:#2c5aa0,stroke-width:2px,color:#fff
+    style ServerMode fill:#50c878,stroke:#2d7a4a,stroke-width:2px,color:#fff
+    style PeerOnline fill:#f39c12,stroke:#d68910,stroke-width:2px,color:#fff
+    style InboundOnline fill:#f39c12,stroke:#d68910,stroke-width:2px,color:#fff
+    style TransportPropagate fill:#9b59b6,stroke:#6c3483,stroke-width:2px,color:#fff
+    style Watchdog fill:#e74c3c,stroke:#a93226,stroke-width:2px,color:#fff

@@ -1,0 +1,119 @@
+flowchart TB
+    subgraph Source["Source Node"]
+        AppSend[Application Layer]
+        TransportSend[Transport Layer]
+        I2PSend[I2PInterfacePeer]
+    end
+    
+    subgraph LocalOut["Local Outbound Path"]
+        FrameOut[Frame with HDLC/KISS]
+        LocalClient[Local TCP Client<br/>127.0.0.1:PORT]
+    end
+    
+    subgraph SAMOut["SAM Bridge Outbound"]
+        SAMSocket1[SAM Socket 1]
+        TunnelEncode[Tunnel Encoding]
+    end
+    
+    subgraph I2PNetOut["I2P Network - Outbound"]
+        OutTunnel1[Outbound Tunnel 1<br/>3 hops]
+        OutTunnel2[Outbound Tunnel 2<br/>3 hops]
+        OutTunnel3[Outbound Tunnel 3<br/>3 hops]
+        GatewayOut[Outbound Gateway]
+    end
+    
+    subgraph I2PCore["I2P Core Network"]
+        NetDB[Network Database<br/>Destination Lookup]
+        Routers[I2P Routers<br/>Garlic Routing]
+    end
+    
+    subgraph I2PNetIn["I2P Network - Inbound"]
+        GatewayIn[Inbound Gateway]
+        InTunnel1[Inbound Tunnel 1<br/>3 hops]
+        InTunnel2[Inbound Tunnel 2<br/>3 hops]
+        InTunnel3[Inbound Tunnel 3<br/>3 hops]
+    end
+    
+    subgraph SAMIn["SAM Bridge Inbound"]
+        TunnelDecode[Tunnel Decoding]
+        SAMSocket2[SAM Socket 2<br/>Accept Loop]
+    end
+    
+    subgraph LocalIn["Local Inbound Path"]
+        LocalServer[Local TCP Server<br/>127.0.0.1:PORT]
+        DeframeIn[HDLC/KISS Deframe]
+    end
+    
+    subgraph Dest["Destination Node"]
+        I2PRecv[I2PInterfacePeer<br/>Spawned Connection]
+        TransportRecv[Transport Layer]
+        AppRecv[Application Layer]
+    end
+    
+    AppSend -->|Packet Data| TransportSend
+    TransportSend -->|processOutgoing| I2PSend
+    
+    I2PSend -->|Frame Packet| FrameOut
+    FrameOut -->|Write TCP| LocalClient
+    
+    LocalClient ==>|TCP Connection| SAMSocket1
+    SAMSocket1 -->|Tunnel Protocol| TunnelEncode
+    
+    TunnelEncode ==>|Encrypted| OutTunnel1
+    OutTunnel1 -->|Hop 1| OutTunnel2
+    OutTunnel2 -->|Hop 2| OutTunnel3
+    OutTunnel3 -->|Hop 3| GatewayOut
+    
+    GatewayOut ==>|Lookup Target| NetDB
+    NetDB -->|Route Through| Routers
+    
+    Routers ==>|Garlic Routing| GatewayIn
+    GatewayIn -->|Hop 1| InTunnel1
+    InTunnel1 -->|Hop 2| InTunnel2
+    InTunnel2 -->|Hop 3| InTunnel3
+    
+    InTunnel3 ==>|Encrypted| TunnelDecode
+    TunnelDecode -->|Tunnel Protocol| SAMSocket2
+    
+    SAMSocket2 ==>|Forward| LocalServer
+    LocalServer -->|Read TCP| DeframeIn
+    
+    DeframeIn -->|Extract Packet| I2PRecv
+    I2PRecv -->|processIncoming| TransportRecv
+    TransportRecv -->|Deliver| AppRecv
+    
+    subgraph Legend["Data Flow Legend"]
+        direction LR
+        L1[Reticulum Layer] -.->|Application Data| L2[Framing Layer]
+        L2 ==>|TCP Stream| L3[I2P Tunnel Layer]
+        L3 -->|Hop-by-Hop| L4[Network Layer]
+    end
+    
+    subgraph Security["Security Properties"]
+        direction TB
+        S1[End-to-End Encryption:<br/>Reticulum packet encryption]
+        S2[Tunnel Encryption:<br/>I2P garlic routing]
+        S3[Hop-by-Hop Encryption:<br/>Per-tunnel encryption]
+        S4[Anonymity:<br/>Multi-hop tunnels<br/>hide source & destination]
+        
+        S1 -.-> S2
+        S2 -.-> S3
+        S3 -.-> S4
+    end
+    
+    subgraph Performance["Performance Characteristics"]
+        direction TB
+        P1["Latency: High<br/>(6+ tunnel hops + routing)"]
+        P2["Throughput: Medium<br/>(~256 kbps typical)"]
+        P3["Overhead: High<br/>(Tunnel headers + encryption)"]
+        P4["Reliability: Medium<br/>(Tunnel rebuilds on failure)"]
+    end
+
+    style I2PSend fill:#4a90e2,stroke:#2c5aa0,stroke-width:2px,color:#fff
+    style I2PRecv fill:#4a90e2,stroke:#2c5aa0,stroke-width:2px,color:#fff
+    style TunnelEncode fill:#50c878,stroke:#2d7a4a,stroke-width:2px,color:#fff
+    style TunnelDecode fill:#50c878,stroke:#2d7a4a,stroke-width:2px,color:#fff
+    style OutTunnel2 fill:#f39c12,stroke:#d68910,stroke-width:2px,color:#fff
+    style InTunnel2 fill:#f39c12,stroke:#d68910,stroke-width:2px,color:#fff
+    style Routers fill:#9b59b6,stroke:#6c3483,stroke-width:2px,color:#fff
+    style NetDB fill:#e74c3c,stroke:#a93226,stroke-width:2px,color:#fff

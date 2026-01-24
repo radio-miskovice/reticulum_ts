@@ -30,7 +30,7 @@
 
 // TypeScript implementation of the original Buffer.py from Reticulum
 
-import { Channel, MessageBase, SystemMessageTypes, CEType } from './Channel';
+import { Channel, MessageBase, SystemMessageTypes, ChnExcReason } from './Channel';
 import { rnsLog, LogLevel } from './RNS';
 const bz2 = require('bz2');
 
@@ -285,7 +285,7 @@ class RawChannelWriter {
    * @param {Buffer} data - Data to write
    * @returns {number} Number of bytes actually written
    * 
-   * @throws {Error} If the channel is not ready (unless CEType.ME_LINK_NOT_READY)
+   * @throws {Error} If the channel is not ready (unless ChnExcReason.LINK_NOT_READY)
    */
   write(data: Buffer): number {
     try {
@@ -327,7 +327,7 @@ class RawChannelWriter {
       return processedLength!;
 
     } catch (cex) {
-      if ((cex as any).type !== CEType.ME_LINK_NOT_READY) {
+      if ((cex as any).type !== ChnExcReason.LINK_NOT_READY) {
         throw cex;
       }
     }

@@ -1,0 +1,118 @@
+flowchart TB
+    subgraph ServerInit["Server Initialization"]
+        Start([Create TCPServerInterface]) --> StoreConfig[Store Bind Address/Port]
+        StoreConfig --> SetDefaults[Set Defaults<br/>mode=FULL<br/>hwMtu=262144<br/>online=false]
+        SetDefaults --> InitMap[Initialize Empty Map<br/>spawnedInterfaces]
+        InitMap --> WaitReg[Wait for Registration]
+        
+        WaitReg --> RegTransport[Registered with Transport]
+        RegTransport --> FinalInit[finalInit called]
+        FinalInit --> StartServer[startServer]
+        StartServer --> CreateServer[Create net.Server]
+        CreateServer --> RegError[Register 'error' Handler]
+        RegError --> ServerListen[server.listen<br/>bindPort, bindAddress]
+        
+        ServerListen --> ListenResult{Listen<br/>Result?}
+        ListenResult -->|Success| SetOnline[Set online=true<br/>Log Success]
+        ListenResult -->|Error| LogError[Log Error<br/>Set online=false]
+        
+        SetOnline --> Listening[Server Listening State]
+    end
+
+    subgraph ClientAccept["Client Connection Accept"]
+        NewConn([New Connection Arrives]) --> AcceptConn[server.on 'connection']
+        AcceptConn --> HandleClient[handleClientConnection<br/>called with socket]
+        HandleClient --> GetAddr[Extract Client Address<br/>remoteAddress:remotePort]
+        GetAddr --> CreateConfig[Create Minimal Config<br/>name, host, port]
+        CreateConfig --> SpawnClient[Create TCPClientInterface<br/>with existing socket]
+        
+        SpawnClient --> CheckError{Creation<br/>Success?}
+        CheckError -->|No| LogSpawnError[Log Error<br/>Destroy Socket]
+        CheckError -->|Yes| SetTransport[Set transport Reference]
+        
+        SetTransport --> AddToMap[Add to spawnedInterfaces<br/>Key: clientAddr]
+        AddToMap --> RegCloseHandler[Register socket 'close']
+        RegCloseHandler --> ClientActive[Client Interface Active]
+        
+        LogSpawnError --> RejectConn([Connection Rejected])
+    end
+
+    subgraph ClientManage["Client Lifecycle Management"]
+        ClientActive --> ClientOps[Client Operates<br/>Independently]
+        ClientOps --> MonitorClient{Client<br/>Status?}
+        MonitorClient -->|Active| ProcessClient[Process Data<br/>Send/Receive]
+        MonitorClient -->|Disconnected| ClientDisconnect[socket 'close' Event]
+        
+        ClientDisconnect --> RemoveMap[Remove from<br/>spawnedInterfaces Map]
+        RemoveMap --> LogDisconnect[Log Disconnect]
+        LogDisconnect --> ClientCleanup([Client Cleaned Up])
+        
+        ProcessClient --> ClientOps
+    end
+
+    subgraph MultiClient["Multiple Client Tracking"]
+        Track1[Client 1<br/>192.168.1.100:54321] --> MapEntry1[Map Entry 1]
+        Track2[Client 2<br/>192.168.1.101:54322] --> MapEntry2[Map Entry 2]
+        Track3[Client 3<br/>10.0.0.5:12345] --> MapEntry3[Map Entry 3]
+        TrackN[Client N<br/>...] --> MapEntryN[Map Entry N]
+        
+        MapEntry1 --> ClientInt1[TCPClientInterface 1]
+        MapEntry2 --> ClientInt2[TCPClientInterface 2]
+        MapEntry3 --> ClientInt3[TCPClientInterface 3]
+        MapEntryN --> ClientIntN[TCPClientInterface N]
+        
+        ClientInt1 --> SharedTransport[Shared Transport Layer]
+        ClientInt2 --> SharedTransport
+        ClientInt3 --> SharedTransport
+        ClientIntN --> SharedTransport
+    end
+
+    subgraph ServerShutdown["Server Shutdown"]
+        ShutStart([detach called]) --> SetOffline[Set online=false]
+        SetOffline --> IterClients[Iterate spawnedInterfaces]
+        IterClients --> HasClient{More<br/>Clients?}
+        HasClient -->|Yes| DetachClient[Call client.detach]
+        HasClient -->|No| ClearMap[Clear spawnedInterfaces Map]
+        
+        DetachClient --> CheckDetachError{Detach<br/>Success?}
+        CheckDetachError -->|Error| LogClientError[Log Error]
+        CheckDetachError -->|Success| NextClient[Next Client]
+        LogClientError --> NextClient
+        NextClient --> HasClient
+        
+        ClearMap --> CheckServer{Server<br/>exists?}
+        CheckServer -->|No| ShutDone
+        CheckServer -->|Yes| CloseServer[server.close]
+        CloseServer --> WaitClose[Wait for Close Callback]
+        WaitClose --> ClearServer[Clear server Reference]
+        ClearServer --> ShutDone([Shutdown Complete])
+    end
+
+    subgraph Monitoring["Server Monitoring"]
+        MonStart[Periodic Check] --> CheckOnline{Server<br/>online?}
+        CheckOnline -->|Yes| CountClients[clientCount]
+        CheckOnline -->|No| MonError[Server Error State]
+        
+        CountClients --> DisplayCount[Display Client Count]
+        DisplayCount --> MonLoop[Continue Monitoring]
+        MonError --> MonLoop
+        MonLoop --> MonStart
+    end
+
+    Listening --> NewConn
+    ClientActive --> Track1
+    ClientActive --> Track2
+    ClientActive --> Track3
+    ClientActive --> TrackN
+    
+    Listening --> ShutStart
+
+    style Start fill:#c8e6c9,stroke:#2e7d32,stroke-width:2px
+    style Listening fill:#e1f5ff,stroke:#01579b,stroke-width:3px
+    style SetOnline fill:#a5d6a7,stroke:#388e3c,stroke-width:2px
+    style LogError fill:#ef9a9a,stroke:#d32f2f,stroke-width:2px
+    style ClientActive fill:#fff3e0,stroke:#e65100,stroke-width:3px
+    style SharedTransport fill:#e8f5e9,stroke:#1b5e20,stroke-width:3px
+    style ShutDone fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style RejectConn fill:#ffccbc,stroke:#d84315,stroke-width:2px
+    style ClientCleanup fill:#e0e0e0,stroke:#616161,stroke-width:2px

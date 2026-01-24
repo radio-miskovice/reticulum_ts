@@ -1,0 +1,79 @@
+flowchart TD
+    Start([Application Starts]) --> InitRet[Initialize Reticulum]
+    InitRet --> CreateClient{Connection Type?}
+    
+    %% TCP path
+    CreateClient -->|TCP Mode| CreateTCP[Create LocalClientInterface<br>with targetPort]
+    CreateTCP --> InitTCP[Call initialize]
+    InitTCP --> ConnectTCP[Call connect]
+    ConnectTCP --> CreateTCPConn[Create TCPConnection<br>host: 127.0.0.1]
+    CreateTCPConn --> SetupHandlers1[Setup Event Handlers<br>data, disconnect, error]
+    SetupHandlers1 --> OpenTCP[Open TCP Connection]
+    
+    %% Unix socket path
+    CreateClient -->|Unix Socket| CreateUnix[Create LocalClientInterface<br>with targetSocketPath]
+    CreateUnix --> InitUnix[Call initialize]
+    InitUnix --> ConnectUnix[Call connect]
+    ConnectUnix --> CreateUnixConn[Create UnixSocketConnection<br>path: /tmp/reticulum.sock]
+    CreateUnixConn --> SetupHandlers2[Setup Event Handlers<br>data, disconnect, error]
+    SetupHandlers2 --> OpenUnix[Open Unix Socket]
+    
+    %% Connection attempt outcomes
+    OpenTCP --> TCPCheck{Connected?}
+    OpenUnix --> UnixCheck{Connected?}
+    
+    TCPCheck -->|Success| MarkOnline1[Set online = true<br>neverConnected = false]
+    UnixCheck -->|Success| MarkOnline2[Set online = true<br>neverConnected = false]
+    
+    TCPCheck -->|ECONNREFUSED| NoServer1[Server Not Running]
+    UnixCheck -->|ECONNREFUSED| NoServer2[Server Not Running]
+    
+    NoServer1 --> AutoReconnect1[Auto-Reconnect Loop<br>every 8 seconds]
+    NoServer2 --> AutoReconnect2[Auto-Reconnect Loop<br>every 8 seconds]
+    
+    AutoReconnect1 -.->|retry| ConnectTCP
+    AutoReconnect2 -.->|retry| ConnectUnix
+    
+    %% Server side
+    MarkOnline1 --> ServerAccept[Server Accepts Connection]
+    MarkOnline2 --> ServerAccept
+    
+    ServerAccept --> ServerSpawn[Server Spawns<br>LocalClientInterface]
+    ServerSpawn --> ConfigSpawned[Configure Spawned Interface<br>Copy IN/OUT flags, parent, bitrate]
+    ConfigSpawned --> RegisterSpawned[Register with Transport<br>Add to interface arrays]
+    RegisterSpawned --> IncrementClients[Increment clientsConnected]
+    IncrementClients --> LogConnection[Log Connection Success]
+    
+    LogConnection --> Ready([Connection Established])
+    
+    Ready --> Bidirectional[Bidirectional Communication<br>HDLC-framed packets]
+    
+    %% Disconnection handling
+    Bidirectional --> Monitor{Connection<br>Healthy?}
+    Monitor -->|Yes| Bidirectional
+    Monitor -->|Disconnect| DisconnectEvent[Disconnect Event Fires]
+    
+    DisconnectEvent --> CheckType{Interface Type?}
+    CheckType -->|Initiating Client| NotifyTransport1[Notify Transport:<br>sharedConnectionDisappeared]
+    CheckType -->|Spawned Client| DecrementClients[Decrement clientsConnected]
+    
+    NotifyTransport1 --> StartReconnect[Start Reconnection Loop]
+    StartReconnect -.->|retry| ConnectTCP
+    StartReconnect -.->|retry| ConnectUnix
+    
+    DecrementClients --> Teardown[Teardown Spawned Interface]
+    Teardown --> RemoveFromTransport[Remove from Transport Arrays]
+    RemoveFromTransport --> End([Connection Closed])
+
+    %% Styling
+    classDef startEnd fill:#e1f5ff,stroke:#01579b,stroke-width:3px,color:#000
+    classDef process fill:#fff3e0,stroke:#e65100,stroke-width:2px,color:#000
+    classDef decision fill:#f3e5f5,stroke:#4a148c,stroke-width:2px,color:#000
+    classDef success fill:#e8f5e9,stroke:#1b5e20,stroke-width:2px,color:#000
+    classDef error fill:#ffebee,stroke:#b71c1c,stroke-width:2px,color:#000
+    
+    class Start,Ready,End startEnd
+    class InitRet,CreateTCP,CreateUnix,InitTCP,InitUnix,ConnectTCP,ConnectUnix,CreateTCPConn,CreateUnixConn,SetupHandlers1,SetupHandlers2,OpenTCP,OpenUnix,ServerAccept,ServerSpawn,ConfigSpawned,RegisterSpawned,IncrementClients,LogConnection,Bidirectional,DisconnectEvent,DecrementClients,Teardown,RemoveFromTransport,NotifyTransport1,StartReconnect process
+    class CreateClient,TCPCheck,UnixCheck,CheckType,Monitor decision
+    class MarkOnline1,MarkOnline2 success
+    class NoServer1,NoServer2,AutoReconnect1,AutoReconnect2 error

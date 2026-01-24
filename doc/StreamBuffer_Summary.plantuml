@@ -1,0 +1,552 @@
+@startuml StreamBuffer_Architecture
+!theme plain
+skinparam componentStyle rectangle
+
+' Architecture overview
+package "StreamBuffer Module" {
+    component "ChannelStream" as CS {
+        [Factory Methods]
+    }
+    
+    component "RawChannelReader" as RCR {
+        [Buffer Management]
+        [Callback System]
+    }
+    
+    component "RawChannelWriter" as RCW {
+        [Chunking]
+        [Compression]
+    }
+    
+    component "StreamDataMessage" as SDM {
+        [Serialization]
+        [Deserialization]
+    }
+}
+
+package "Channel Module" {
+    [Channel] as CH
+}
+
+CS --> RCR : creates
+CS --> RCW : creates
+RCR --> SDM : receives
+RCW --> SDM : sends
+RCR --> CH : registers with
+RCW --> CH : sends through
+
+note right of CS
+  Factory for creating
+  streaming abstractions
+  over Channels
+end note
+
+note right of SDM
+  System message type:
+  SMT_STREAM_DATA
+  Stream ID: 0-16383
+  Flags: EOF, Compressed
+end note
+
+@enduml
+
+@startuml StreamBuffer_Classes
+!theme plain
+
+class StreamDataMessage {
+    +{static} MSGTYPE: SystemMessageTypes
+    +{static} STREAM_ID_MAX: 0x3fff
+    +{static} OVERHEAD: 8
+    +{static} MAX_DATA_LEN: 16KB
+    +streamId: number
+    +compressed: boolean
+    +data: Buffer
+    +eof: boolean
+    +{static} create(streamId, data?, eof?, compressed?): StreamDataMessage
+    +pack(): Buffer
+    +unpack(raw: Buffer): void
+}
+
+class RawChannelReader {
+    -_streamId: number
+    -_channel: Channel
+    -_buffer: Buffer
+    -_eof: boolean
+    -_listeners: Function[]
+    -_closed: boolean
+    +constructor(streamId, channel)
+    +addReadyCallback(cb): void
+    +removeReadyCallback(cb): void
+    +read(size): Buffer | undefined
+    +close(): void
+    -_handleMessage(message): boolean
+}
+
+class RawChannelWriter {
+    +{static} MAX_CHUNK_LEN: 16KB
+    +{static} COMPRESSION_TRIES: 4
+    -_streamId: number
+    -_channel: Channel
+    -_mdu: number
+    -_eof: boolean
+    -_closed: boolean
+    +constructor(streamId, channel)
+    +write(data: Buffer): number
+    +close(): Promise<void>
+}
+
+class ChannelStream {
+    +{static} createReader(streamId, channel, callback?): RawChannelReader
+    +{static} createWriter(streamId, channel): RawChannelWriter
+    +{static} createBidirectionalBuffer(rxId, txId, channel, callback?): {reader, writer}
+}
+
+MessageBase <|-- StreamDataMessage
+ChannelStream ..> RawChannelReader : creates
+ChannelStream ..> RawChannelWriter : creates
+RawChannelReader --> Channel : registers with
+RawChannelWriter --> Channel : sends through
+RawChannelReader ..> StreamDataMessage : receives
+RawChannelWriter ..> StreamDataMessage : creates
+
+@enduml
+
+@startuml StreamBuffer_Lifecycle
+!theme plain
+
+state "Reader Created" as RC
+state "Listening" as RL
+state "Data Received" as RD
+state "EOF Received" as RE
+state "Reader Closed" as RX
+
+[*] --> RC : createReader()
+RC --> RL : registers handler
+RL --> RD : message arrives
+RD --> RD : buffer data
+RD --> RE : EOF flag
+RD --> RL : more data
+RE --> RX : close()
+RX --> [*]
+
+note right of RD
+  Buffers data and
+  invokes callbacks
+end note
+
+@enduml
+
+@startuml StreamBuffer_WriterLifecycle
+!theme plain
+
+state "Writer Created" as WC
+state "Ready to Write" as WR
+state "Chunking Data" as WD
+state "Compressing" as WCP
+state "Sending" as WS
+state "EOF Sent" as WE
+state "Writer Closed" as WX
+
+[*] --> WC : createWriter()
+WC --> WR
+WR --> WD : write(data)
+WD --> WCP : try compression
+WCP --> WS : send message
+WS --> WR : more data
+WR --> WE : close()
+WE --> WX
+WX --> [*]
+
+note right of WCP
+  Attempts compression
+  if beneficial (size < MDU)
+end note
+
+@enduml
+
+@startuml StreamBuffer_Bidirectional
+!theme plain
+
+participant "Local App" as LA
+participant "RawChannelWriter (TX)" as TW
+participant "Channel" as CH
+participant "RawChannelReader (RX)" as RR
+participant "Remote App" as RA
+
+LA -> TW : write(data)
+TW -> TW : chunk & compress
+TW -> CH : send(StreamDataMessage)
+CH -> RA : deliver
+RA -> CH : send reply
+CH -> RR : receive(StreamDataMessage)
+RR -> RR : buffer data
+RR -> LA : callback(readyBytes)
+LA -> RR : read(size)
+
+note right of CH
+  Full-duplex streaming
+  using separate stream IDs
+end note
+
+@enduml
+
+@startuml StreamBuffer_WriteFlow
+!theme plain
+
+start
+:write(data);
+
+if (data.length > MAX_CHUNK_LEN?) then (yes)
+  :truncate to MAX_CHUNK_LEN;
+endif
+
+:compTry = 1;
+:compSuccess = false;
+
+while (chunk > 32 && compTry < 4?) is (yes)
+  :chunkSegment = length / compTry;
+  :compress segment;
+  
+  if (compressed < MDU && compressed < original?) then (yes)
+    :compSuccess = true;
+    :use compressed chunk;
+    stop
+  endif
+  
+  :compTry++;
+endwhile (no)
+
+:use uncompressed chunk (up to MDU);
+:create StreamDataMessage;
+:send via channel;
+:return processedLength;
+
+stop
+
+note right
+  Adaptive compression:
+  - Tries multiple segment sizes
+  - Only compresses if beneficial
+  - Respects MDU limits
+end note
+
+@enduml
+
+@startuml StreamBuffer_ReadFlow
+!theme plain
+
+start
+:message arrives;
+
+if (message is StreamDataMessage?) then (yes)
+  if (streamId matches?) then (yes)
+    if (data present?) then (yes)
+      :append to buffer;
+    endif
+    
+    if (EOF flag set?) then (yes)
+      :set _eof = true;
+    endif
+    
+    :invoke all callbacks;
+    :return true;
+  else (no)
+    :return false;
+  endif
+else (no)
+  :return false;
+endif
+
+stop
+
+note right
+  Callbacks invoked
+  with readyBytes count
+end note
+
+@enduml
+
+@startuml StreamBuffer_MessageFormat
+!theme plain
+
+package "StreamDataMessage Binary Format" {
+    rectangle "Header (2 bytes)" as HDR {
+        rectangle "Bit 15\nEOF" as EOF
+        rectangle "Bit 14\nCompressed" as CMP
+        rectangle "Bits 0-13\nStream ID" as SID
+    }
+    rectangle "Data Payload\n(variable length)" as DATA
+}
+
+HDR -[hidden]right-> DATA
+
+note right of HDR
+  16-bit header:
+  - 1 bit EOF flag
+  - 1 bit compression flag
+  - 14 bits stream ID (0-16383)
+end note
+
+note right of DATA
+  Payload:
+  - Raw or bz2 compressed
+  - Max length: MDU - 8 bytes overhead
+end note
+
+@enduml
+
+@startuml StreamBuffer_Compression
+!theme plain
+
+start
+:data to send;
+:chunkLen = min(data.length, 16KB);
+
+partition "Compression Trials" {
+  :try = 1;
+  while (try < 4 AND chunk > 32?) is (yes)
+    :segment = chunkLen / try;
+    :compressed = bz2.compress(data[0:segment]);
+    
+    if (compressed.length < MDU\nAND\ncompressed.length < segment?) then (yes)
+      :use compressed chunk;
+      stop
+    else (no)
+      :try++;
+    endif
+  endwhile (no)
+}
+
+:use uncompressed chunk (up to MDU);
+stop
+
+note right
+  Compression strategy:
+  1. Try full chunk
+  2. Try half chunk
+  3. Try third chunk
+  4. Try quarter chunk
+  
+  Only compress if it
+  saves space AND fits MDU
+end note
+
+@enduml
+
+@startuml StreamBuffer_BufferManagement
+!theme plain
+
+start
+:RawChannelReader created;
+:_buffer = empty;
+
+repeat
+  :wait for message;
+  :receive StreamDataMessage;
+  
+  if (streamId matches?) then (yes)
+    if (has data?) then (yes)
+      :_buffer += message.data;
+    endif
+    
+    if (EOF flag?) then (yes)
+      :_eof = true;
+    endif
+    
+    :invoke callbacks(buffer.length);
+  endif
+repeat while (not closed?)
+
+:close();
+:clear buffer;
+stop
+
+note right
+  Buffer grows as data arrives
+  Applications read from buffer
+  EOF signals no more data
+end note
+
+@enduml
+
+@startuml StreamBuffer_CloseSequence
+!theme plain
+
+participant "Application" as APP
+participant "RawChannelWriter" as WR
+participant "Channel" as CH
+
+APP -> WR : close()
+activate WR
+
+loop until channel ready OR timeout
+  WR -> CH : isReadyToSend()?
+  CH --> WR : status
+  WR -> WR : wait 50ms
+end
+
+WR -> WR : set _eof = true
+WR -> WR : write(empty buffer)
+WR -> CH : send(StreamDataMessage\n  with EOF flag)
+WR -> WR : set _closed = true
+
+deactivate WR
+WR --> APP : resolved
+
+note right of WR
+  Waits for channel to be ready
+  before sending EOF
+  
+  Timeout = RTT × TX_RING_LEN
+  Default: 15 seconds
+end note
+
+@enduml
+
+@startuml StreamBuffer_ErrorHandling
+!theme plain
+
+start
+:operation attempted;
+
+if (channel not ready?) then (yes)
+  if (exception is LINK_NOT_READY?) then (yes)
+    :return 0 bytes written;
+    stop
+  else (no)
+    :throw exception;
+    kill
+  endif
+endif
+
+if (streamId out of range?) then (yes)
+  :throw Error\n"stream_id must be 0-16383";
+  kill
+endif
+
+if (callback throws exception?) then (yes)
+  :log error;
+  :continue processing;
+  note left
+    Callbacks are isolated
+    Errors don't stop stream
+  end note
+endif
+
+:normal operation;
+stop
+
+@enduml
+
+@startuml StreamBuffer_MDU_Calculation
+!theme plain
+
+card "Channel MDU" as CMDU
+card "StreamDataMessage\nOVERHEAD = 8 bytes" as OVH
+card "Available for data" as MDU
+
+CMDU --> OVH : subtract
+OVH --> MDU : = Channel.mdu - 8
+
+note right of OVH
+  Overhead breakdown:
+  - 2 bytes: stream header
+  - 6 bytes: channel envelope
+  Total: 8 bytes
+end note
+
+note right of MDU
+  Writer._mdu determines
+  max data per message
+end note
+
+@enduml
+
+@startuml StreamBuffer_StreamID
+!theme plain
+
+card "Stream ID Range" as RANGE {
+  rectangle "Valid: 0 - 16383" as VALID
+  rectangle "14-bit value" as BITS
+  rectangle "0x0000 - 0x3fff" as HEX
+}
+
+note right of RANGE
+  Multiple streams can coexist
+  on a single Channel
+  
+  Example use:
+  - Stream 0: control messages
+  - Stream 1: file transfer
+  - Stream 2: video stream
+  - Stream 3: audio stream
+end note
+
+@enduml
+
+@startuml StreamBuffer_UsagePattern
+!theme plain
+
+participant "Application" as APP
+participant "ChannelStream" as CS
+participant "RawChannelReader" as RR
+participant "RawChannelWriter" as WR
+
+APP -> CS : createBidirectionalBuffer(0, 1, channel)
+CS -> RR : new RawChannelReader(0, channel)
+CS -> WR : new RawChannelWriter(1, channel)
+CS --> APP : {reader, writer}
+
+APP -> RR : addReadyCallback(onData)
+activate RR
+
+APP -> WR : write("Hello")
+WR -> WR : chunk & compress
+WR -> : send StreamDataMessage
+
+... data received ...
+
+-> RR : StreamDataMessage received
+RR -> RR : buffer data
+RR -> APP : onData(5)
+APP -> RR : read(5)
+RR --> APP : "Hello"
+
+APP -> WR : close()
+WR -> : send EOF
+APP -> RR : close()
+deactivate RR
+
+@enduml
+
+@startuml StreamBuffer_MemoryManagement
+!theme plain
+
+state "Low Memory Usage" as LOW
+state "Moderate Memory" as MED
+state "High Memory" as HIGH
+state "Backpressure" as BACK
+
+[*] --> LOW : empty buffer
+LOW --> MED : data arriving
+MED --> HIGH : large messages
+HIGH --> BACK : buffer > threshold
+
+note right of LOW
+  Buffer empty or small
+  Minimal memory footprint
+end note
+
+note right of HIGH
+  Buffer accumulating faster
+  than application reads
+end note
+
+note right of BACK
+  Application should:
+  - Read more frequently
+  - Process data faster
+  - Implement flow control
+end note
+
+@enduml

@@ -1,0 +1,50 @@
+sequenceDiagram
+    participant App as Application
+    participant KISS as KISSInterface
+    participant TNC as KISS TNC Device
+    
+    Note over App,TNC: Initialization Phase
+    KISS->>TNC: FEND + CMD_TXDELAY + value + FEND
+    Note over TNC: Set preamble time
+    KISS->>TNC: FEND + CMD_TXTAIL + value + FEND
+    Note over TNC: Set tail time
+    KISS->>TNC: FEND + CMD_P + value + FEND
+    Note over TNC: Set persistence
+    KISS->>TNC: FEND + CMD_SLOTTIME + value + FEND
+    Note over TNC: Set slot time
+    KISS->>TNC: FEND + CMD_READY + 0x01 + FEND
+    Note over TNC: Enable flow control
+    TNC->>KISS: FEND + CMD_READY + FEND
+    Note over KISS: Device ready
+    
+    Note over App,TNC: Data Transmission (with Flow Control)
+    App->>KISS: processOutgoing(data)
+    alt Flow Control Enabled
+        KISS->>KISS: Check interfaceReady
+        alt Interface Ready
+            KISS->>KISS: Set interfaceReady = false
+            KISS->>TNC: FEND + 0x00 + escape(data) + FEND
+            Note over TNC: Transmit via radio
+            TNC->>KISS: FEND + CMD_READY + FEND
+            KISS->>KISS: Set interfaceReady = true
+        else Interface Not Ready
+            KISS->>KISS: queue(data)
+        end
+    else No Flow Control
+        KISS->>TNC: FEND + 0x00 + escape(data) + FEND
+    end
+    
+    Note over App,TNC: Data Reception
+    TNC->>KISS: FEND + 0x00 + escape(data) + FEND
+    KISS->>KISS: Parse KISS frame
+    KISS->>KISS: Unescape data
+    KISS->>App: processIncoming(data)
+    
+    Note over App,TNC: KISS Escape Sequences
+    Note over KISS: FEND (0xC0) → FESC (0xDB) + TFEND (0xDC)
+    Note over KISS: FESC (0xDB) → FESC (0xDB) + TFESC (0xDD)
+    
+    Note over App,TNC: Beacon Transmission
+    loop Every beaconInterval
+        KISS->>TNC: FEND + 0x00 + beaconData + FEND
+    end

@@ -385,51 +385,53 @@ export function panic(): void {
   process.exit(255);
 }
 
-let exitCalled = false;
-let exitHandlerCallback: (() => void | Promise<void>) | undefined = undefined;
-
-/**
- * Register a callback to be called before process exit
- * Used by Reticulum to register cleanup handlers without creating circular dependency
- */
-export function setExitHandler(callback: () => void | Promise<void>): void {
-  exitHandlerCallback = callback;
-}
-
-export async function exit(code: number = 0): Promise<void> {
-  if (!exitCalled) {
-    exitCalled = true;
-    if (exitHandlerCallback) {
-      await exitHandlerCallback();
-    }
-    process.exit(code);
-  }
-}
-
 /**
  * Performance profiling utility for measuring execution time of code blocks.
- * This is a stub implementation - full functionality to be implemented later.
+ * Uses async callbacks to profile code sections with support for hierarchical profiling.
  * 
- * Usage pattern (when fully implemented):
- * ```
- * const profiler = Profiler.getProfiler("myOperation");
- * // Code to profile
- * profiler.pause();
- * // Code not profiled
- * profiler.resume();
+ * Usage pattern:
+ * ```typescript
+ * const profiler = RNS.Profiler.getProfiler("myOperation");
+ * await profiler.profile(async () => {
+ *   // Code to profile
+ *   await someOperation();
+ * });
+ * 
+ * // Get results
+ * if (RNS.Profiler.ran()) {
+ *   RNS.Profiler.results();  // Prints formatted results
+ * }
  * ```
  */
+
+interface TagEntry {
+  currentStart: number | null;
+  captures: number[];
+  super: string | null;
+}
+
+interface ProfilerResults {
+  name: string;
+  super: string | null;
+  count: number;
+  mean: number;
+  median: number;
+  stdev: number | null;
+}
+
 export class Profiler {
   private static _ran: boolean = false;
   private static profilers: Map<string, Profiler> = new Map();
-  private static tags: Map<string, any> = new Map();
+  private static tags: Map<string, TagEntry> = new Map();
 
   paused: boolean = false;
   pauseTime: number = 0;
   pauseStarted?: number;
-  tag?: string;
-  superTag?: string;
-  superProfiler?: Profiler;
+  tag: string;
+  superTag: string | null;
+  superProfiler: Profiler | null;
+  private pauseSuper: (pauseStarted?: number) => void;
+  private resumeSuper: () => void;
 
   /**
    * Get or create a profiler instance for a given tag.
@@ -437,48 +439,99 @@ export class Profiler {
    * @param superTag - Optional parent profiler tag for hierarchical profiling
    * @returns Profiler instance
    */
-  static getProfiler(tag?: string, superTag?: string): Profiler {
-    if (tag && Profiler.profilers.has(tag)) {
+  static getProfiler(tag: string, superTag?: string): Profiler {
+    if (Profiler.profilers.has(tag)) {
       return Profiler.profilers.get(tag)!;
     }
-    const profiler = new Profiler(tag, superTag);
-    if (tag) {
-      Profiler.profilers.set(tag, profiler);
-    }
+    const profiler = new Profiler(tag, superTag || null);
+    Profiler.profilers.set(tag, profiler);
     return profiler;
   }
 
-  constructor(tag?: string, superTag?: string) {
+  constructor(tag: string, superTag: string | null = null) {
     this.tag = tag;
     this.superTag = superTag;
-    // TODO: Implement super profiler linking
+    
+    if (superTag && Profiler.profilers.has(superTag)) {
+      this.superProfiler = Profiler.profilers.get(superTag)!;
+      this.pauseSuper = this.superProfiler.pause.bind(this.superProfiler);
+      this.resumeSuper = this.superProfiler.resume.bind(this.superProfiler);
+    } else {
+      this.superProfiler = null;
+      this.pauseSuper = () => {};
+      this.resumeSuper = () => {};
+    }
   }
 
   /**
-   * Start profiling a code section.
-   * TODO: Implement timing logic
+   * Profile a synchronous or asynchronous code block.
+   * @param fn - Function to profile
+   * @returns Result of the function
    */
-  start(): void {
-    // Stub - to be implemented
+  async profile<T>(fn: () => T | Promise<T>): Promise<T> {
+    this.enter();
+    try {
+      const result = await fn();
+      this.exit();
+      return result;
+    } catch (error) {
+      this.exit();
+      throw error;
+    }
   }
 
   /**
-   * End profiling a code section.
-   * TODO: Implement timing capture
+   * Start profiling - called automatically by profile()
+   * Can also be used manually with exit()
    */
-  end(): void {
-    // Stub - to be implemented
+  private enter(): void {
+    this.pauseSuper();
+    const tag = this.tag;
+    const superTag = this.superTag;
+    
+    if (!Profiler.tags.has(tag)) {
+      Profiler.tags.set(tag, {
+        currentStart: null,
+        captures: [],
+        super: superTag
+      });
+    }
+    
+    Profiler.tags.get(tag)!.currentStart = performance.now() / 1000;
+    this.resumeSuper();
   }
 
   /**
-   * Pause profiling temporarily.
+   * End profiling - called automatically by profile()
+   * Can also be used manually after enter()
+   */
+  private exit(): void {
+    this.pauseSuper();
+    const tag = this.tag;
+    const end = (performance.now() / 1000) - this.pauseTime;
+    this.pauseTime = 0;
+    
+    const tagEntry = Profiler.tags.get(tag);
+    if (tagEntry && tagEntry.currentStart !== null) {
+      const begin = tagEntry.currentStart;
+      tagEntry.currentStart = null;
+      tagEntry.captures.push(end - begin);
+      if (!Profiler._ran) {
+        Profiler._ran = true;
+      }
+    }
+    this.resumeSuper();
+  }
+
+  /**
+   * Pause profiling temporarily (e.g., during I/O waits).
    * @param pauseStarted - Optional timestamp when pause started
    */
   pause(pauseStarted?: number): void {
     if (!this.paused) {
       this.paused = true;
-      this.pauseStarted = pauseStarted || Date.now() / 1000;
-      // TODO: Implement pause for super profiler
+      this.pauseStarted = pauseStarted || (performance.now() / 1000);
+      this.pauseSuper(this.pauseStarted);
     }
   }
 
@@ -487,9 +540,9 @@ export class Profiler {
    */
   resume(): void {
     if (this.paused) {
-      this.pauseTime += (Date.now() / 1000) - this.pauseStarted!;
+      this.pauseTime += (performance.now() / 1000) - this.pauseStarted!;
       this.paused = false;
-      // TODO: Implement resume for super profiler
+      this.resumeSuper();
     }
   }
 
@@ -502,13 +555,74 @@ export class Profiler {
   }
 
   /**
-   * Get profiling results.
-   * TODO: Implement results collection and statistics
-   * @returns Profiling results object
+   * Get and print profiling results with statistics.
+   * Calculates mean, median, and standard deviation for each profiled section.
    */
-  static results(): any {
-    // Stub - to be implemented
-    return {};
+  static results(): void {
+    const results: Map<string, ProfilerResults> = new Map();
+    
+    for (const [tag, tagEntry] of Profiler.tags) {
+      const sampleCount = tagEntry.captures.length;
+      if (sampleCount > 0) {
+        const mean = tagEntry.captures.reduce((a, b) => a + b, 0) / sampleCount;
+        const median = Profiler.calculateMedian(tagEntry.captures);
+        const stdev = sampleCount > 1 ? Profiler.calculateStdev(tagEntry.captures, mean) : null;
+        
+        results.set(tag, {
+          name: tag,
+          super: tagEntry.super,
+          count: sampleCount,
+          mean,
+          median,
+          stdev
+        });
+      }
+    }
+    
+    // Print results
+    console.log("\nProfiler results:\n");
+    for (const [tagName, tag] of results) {
+      if (tag.super === null) {
+        Profiler.printResultsRecursive(tag, results, 0);
+      }
+    }
+  }
+
+  private static printResultsRecursive(tag: ProfilerResults, results: Map<string, ProfilerResults>, level: number): void {
+    Profiler.printTagResults(tag, level + 1);
+    
+    for (const [tagName, subTag] of results) {
+      if (subTag.super === tag.name) {
+        Profiler.printResultsRecursive(subTag, results, level + 1);
+      }
+    }
+  }
+
+  private static printTagResults(tag: ProfilerResults, level: number): void {
+    const ind = "  ".repeat(level);
+    const { name, count, mean, median, stdev } = tag;
+    
+    console.log(`${ind}${name}`);
+    console.log(`${ind}  Samples  : ${count}`);
+    if (stdev !== null) {
+      console.log(`${ind}  Mean     : ${prettyShortTime(mean)}`);
+      console.log(`${ind}  Median   : ${prettyShortTime(median)}`);
+      console.log(`${ind}  St.dev.  : ${prettyShortTime(stdev)}`);
+    }
+    console.log(`${ind}  Total    : ${prettyShortTime(mean * count)}`);
+    console.log("");
+  }
+
+  private static calculateMedian(values: number[]): number {
+    const sorted = [...values].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+  }
+
+  private static calculateStdev(values: number[], mean: number): number {
+    const squareDiffs = values.map(value => Math.pow(value - mean, 2));
+    const avgSquareDiff = squareDiffs.reduce((a, b) => a + b, 0) / values.length;
+    return Math.sqrt(avgSquareDiff);
   }
 }
 

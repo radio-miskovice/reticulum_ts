@@ -1,0 +1,75 @@
+graph TB
+    subgraph "Abstract Layer"
+        PhysicalConnection[PhysicalConnection<br/>Abstract Base Class]
+        EventEmitter[Node.js EventEmitter]
+    end
+    
+    subgraph "Connection Implementations"
+        SerialConn[SerialConnection<br/>USB/UART Devices]
+        TCPConn[TCPConnection<br/>Network Sockets]
+        UnixConn[UnixSocketConnection<br/>Domain Sockets/Pipes]
+        BLEConn[BLEConnection<br/>Bluetooth LE]
+    end
+    
+    subgraph "Platform Libraries"
+        SerialPort[serialport<br/>Serial Port Library]
+        NetModule[Node.js net<br/>TCP/Unix Sockets]
+        Noble[noble<br/>BLE Stack]
+    end
+    
+    subgraph "Physical Layer"
+        SerialDev[Serial Device<br/>/dev/ttyUSB0, COM3]
+        TCPSocket[TCP Socket<br/>Host:Port]
+        UnixSocket[Unix Socket<br/>/tmp/app.sock]
+        NamedPipe[Named Pipe<br/>\\.\pipe\app]
+        BLEDevice[BLE Device<br/>Nordic UART Service]
+    end
+    
+    subgraph "Interface Integration"
+        Interface[Reticulum Interface]
+        InterfaceLogic[Protocol Logic]
+    end
+    
+    %% Inheritance
+    EventEmitter -.->|extends| PhysicalConnection
+    PhysicalConnection -.->|extends| SerialConn
+    PhysicalConnection -.->|extends| TCPConn
+    PhysicalConnection -.->|extends| UnixConn
+    PhysicalConnection -.->|extends| BLEConn
+    
+    %% Library usage
+    SerialConn -->|uses| SerialPort
+    TCPConn -->|uses| NetModule
+    UnixConn -->|uses| NetModule
+    BLEConn -->|uses| Noble
+    
+    %% Physical connections
+    SerialPort <-->|read/write| SerialDev
+    NetModule <-->|TCP| TCPSocket
+    NetModule <-->|Unix| UnixSocket
+    NetModule <-->|Windows| NamedPipe
+    Noble <-->|GATT| BLEDevice
+    
+    %% Interface integration
+    Interface -->|owns| PhysicalConnection
+    Interface -->|delegates| PhysicalConnection
+    PhysicalConnection -->|events| Interface
+    Interface -->|implements| InterfaceLogic
+    
+    %% Events
+    PhysicalConnection -.->|emit: connect| Interface
+    PhysicalConnection -.->|emit: disconnect| Interface
+    PhysicalConnection -.->|emit: data| Interface
+    PhysicalConnection -.->|emit: error| Interface
+    
+    style PhysicalConnection fill:#e1f5ff,stroke:#01579b,stroke-width:3px
+    style SerialConn fill:#c8e6c9
+    style TCPConn fill:#c8e6c9
+    style UnixConn fill:#c8e6c9
+    style BLEConn fill:#c8e6c9
+    style Interface fill:#fff9c4
+    style SerialDev fill:#ffccbc
+    style TCPSocket fill:#ffccbc
+    style UnixSocket fill:#ffccbc
+    style NamedPipe fill:#ffccbc
+    style BLEDevice fill:#ffccbc

@@ -1,0 +1,95 @@
+%% RNode LoRa Packet Transmission Data Flow
+%% Shows complete data flow from Transport to LoRa transmission
+
+flowchart LR
+    subgraph "Reticulum Layer"
+        T[Transport Layer]
+        P[Outbound Packet]
+    end
+    
+    subgraph "Interface Layer"
+        direction TB
+        RNI[RNodeInterface]
+        PO[processOutgoing]
+        
+        RNI --> PO
+    end
+    
+    subgraph "KISS Protocol Processing"
+        direction TB
+        ESC[Escape Special Bytes<br/>FEND → FESC+TFEND<br/>FESC → FESC+TFESC]
+        BLD[Build KISS Frame<br/>FEND + CMD_DATA +<br/>escaped_payload + FEND]
+        
+        ESC --> BLD
+    end
+    
+    subgraph "Physical Layer"
+        direction TB
+        CONN[PhysicalConnection<br/>Serial/TCP/BLE]
+        WR[Write Frame]
+        
+        CONN --> WR
+    end
+    
+    subgraph "Hardware Layer"
+        direction TB
+        RNode[RNode Device]
+        LoRa[LoRa Transceiver<br/>SX127x/SX126x]
+        RF[RF Transmission]
+        
+        RNode --> LoRa
+        LoRa --> RF
+    end
+    
+    subgraph "LoRa Parameters"
+        direction TB
+        FREQ[Frequency: 867 MHz]
+        BW[Bandwidth: 125 kHz]
+        SF[Spreading Factor: 7]
+        CR[Coding Rate: 4/5]
+        PWR[TX Power: 14 dBm]
+    end
+    
+    %% Outbound flow
+    T -->|Data buffer| P
+    P -->|processOutgoing| RNI
+    RNI -->|Payload| ESC
+    ESC -->|Escaped data| BLD
+    BLD -->|KISS frame| CONN
+    CONN -->|Serial/TCP/BLE| WR
+    WR -->|Byte stream| RNode
+    RNode -->|Configure with| FREQ
+    RNode -->|Configure with| BW
+    RNode -->|Configure with| SF
+    RNode -->|Configure with| CR
+    RNode -->|Configure with| PWR
+    RNode -->|Modulated signal| LoRa
+    LoRa -->|868 MHz RF| RF
+    
+    %% Inbound flow (reverse)
+    RF2[RF Reception] -->|Demodulate| LoRa2[LoRa Receiver]
+    LoRa2 -->|Decoded packet| RNode2[RNode Device]
+    RNode2 -->|KISS frame| CONN2[PhysicalConnection]
+    CONN2 -->|data event| PARSE[parseKISSData]
+    PARSE -->|Unescape bytes| PROC[processKISSFrame]
+    PROC -->|Extract payload| PI[processIncoming]
+    PI -->|Forward packet| T2[Transport Layer]
+    
+    style T fill:#99ff99
+    style T2 fill:#99ff99
+    style RNI fill:#99ccff
+    style ESC fill:#ffcc99
+    style BLD fill:#ffcc99
+    style CONN fill:#cccccc
+    style CONN2 fill:#cccccc
+    style RNode fill:#ff9999
+    style RNode2 fill:#ff9999
+    style LoRa fill:#ffcccc
+    style LoRa2 fill:#ffcccc
+    style RF fill:#ff6666
+    style RF2 fill:#ff6666
+    style FREQ fill:#ffffcc
+    style BW fill:#ffffcc
+    style SF fill:#ffffcc
+    style CR fill:#ffffcc
+    style PWR fill:#ffffcc

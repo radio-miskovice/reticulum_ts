@@ -1,0 +1,70 @@
+graph TB
+    subgraph "Application Layer"
+        Transport[Reticulum Transport]
+    end
+    
+    subgraph "AX25KISSInterface"
+        AX25[AX25KISSInterface Class]
+        FrameBuilder[AX.25 Frame Builder]
+        FrameParser[AX.25 Frame Parser]
+        KISSEncoder[KISS Encoder]
+        KISSParser[KISS Parser]
+        CallSign[Callsign Manager]
+        FlowCtrl[Flow Control]
+        Queue[Packet Queue]
+    end
+    
+    subgraph "Frame Structure"
+        Header[AX.25 Header<br/>16 bytes]
+        DstCall[Destination Callsign<br/>+ SSID]
+        SrcCall[Source Callsign<br/>+ SSID]
+        Control[Control Field<br/>UI Frame]
+        PID[Protocol ID<br/>No Layer 3]
+        Payload[Data Payload]
+    end
+    
+    subgraph "Connection Layer"
+        Carrier{Carrier Type}
+        Serial[SerialConnection]
+        TCP[TCPConnection]
+    end
+    
+    subgraph "Physical Layer"
+        TNC[AX.25 TNC Device]
+        Radio[Packet Radio]
+    end
+    
+    Transport <-->|data| AX25
+    AX25 -->|processOutgoing| FrameBuilder
+    FrameBuilder --> CallSign
+    CallSign --> DstCall
+    CallSign --> SrcCall
+    DstCall --> Header
+    SrcCall --> Header
+    Control --> Header
+    PID --> Header
+    Header --> FrameBuilder
+    Payload --> FrameBuilder
+    FrameBuilder --> KISSEncoder
+    KISSEncoder --> Carrier
+    
+    Carrier -->|serial| Serial
+    Carrier -->|tcp| TCP
+    Serial <-->|KISS frames| TNC
+    TCP <-->|KISS frames| TNC
+    TNC <-->|AX.25 RF| Radio
+    
+    Serial -->|data event| KISSParser
+    TCP -->|data event| KISSParser
+    KISSParser --> FrameParser
+    FrameParser -->|validate| Header
+    FrameParser -->|CMD_DATA| Transport
+    KISSParser -->|CMD_READY| FlowCtrl
+    FlowCtrl --> Queue
+    Queue --> FrameBuilder
+    
+    style AX25 fill:#e1f5ff
+    style FrameBuilder fill:#fff4e1
+    style FrameParser fill:#fff4e1
+    style Header fill:#e8f5e9
+    style Transport fill:#f3e5f5

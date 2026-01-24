@@ -1,0 +1,683 @@
+@startuml architecture
+!theme plain
+skinparam componentStyle rectangle
+
+title Destination Architecture
+
+package "Destination Layer" {
+    [Destination] as DEST
+    [Addressing] as ADDR
+    [Encryption] as ENC
+    [Ratchet System] as RATCH
+    [Request Handlers] as REQ
+}
+
+package "Integration Layer" {
+    [Identity System] as IDENT
+    [Transport Layer] as TRANS
+    [Packet System] as PKT
+    [Link System] as LINK
+    [Cryptography] as CRYPTO
+}
+
+package "Storage" {
+    database "Ratchet Files" as RATCH_FILE
+    database "Known Destinations" as KNOWN
+}
+
+' Main relationships
+DEST --> ADDR : generates hash
+DEST --> ENC : encrypts/decrypts
+DEST --> RATCH : manages keys
+DEST --> REQ : handles requests
+
+DEST ..> IDENT : uses
+DEST ..> TRANS : registers with
+DEST ..> PKT : creates/receives
+DEST ..> LINK : accepts
+
+ADDR ..> IDENT : derives from
+ENC ..> IDENT : uses keys
+ENC ..> RATCH : uses ratchet keys
+ENC ..> CRYPTO : cryptographic ops
+
+RATCH --> RATCH_FILE : persists
+TRANS --> KNOWN : caches identities
+
+note right of DEST
+  Addressable endpoint
+  - 128-bit hash address
+  - Type-based encryption
+  - Forward secrecy
+  - Announce mechanism
+  - Request-response RPC
+end note
+
+note bottom of RATCH
+  Forward Secrecy
+  - Key rotation
+  - 512 retained keys
+  - Signed persistence
+  - Optional enforcement
+end note
+
+@enduml
+
+@startuml ratchets
+!theme plain
+skinparam sequenceMessageAlign center
+
+title Ratchet System - Forward Secrecy
+
+participant "Destination" as DEST
+participant "Ratchet\nManager" as RATCH
+participant "Identity" as IDENT
+database "Disk\nStorage" as DISK
+participant "Encryption" as ENC
+
+== Initialization ==
+DEST -> RATCH : enableRatchets(path)
+activate RATCH
+RATCH -> DISK : Check if file exists
+alt File exists
+    DISK --> RATCH : Load ratchet data
+    RATCH -> IDENT : Verify signature
+    alt Valid signature
+        RATCH --> DEST : Ratchets loaded
+    else Invalid
+        RATCH -> RATCH : Initialize new ratchets
+        RATCH --> DEST : New ratchets created
+    end
+else No file
+    RATCH -> RATCH : Initialize empty array
+    RATCH --> DEST : Ready for first rotation
+end
+deactivate RATCH
+
+== Rotation (Every 30 minutes) ==
+DEST -> RATCH : rotateRatchets()
+activate RATCH
+RATCH -> RATCH : Check interval elapsed
+alt Interval passed
+    RATCH -> RATCH : Generate X25519 keypair
+    RATCH -> RATCH : Prepend to array\n(newest first)
+    RATCH -> RATCH : Trim to retainedRatchets\n(default: 512)
+    RATCH -> IDENT : Sign ratchet array
+    RATCH -> DISK : Atomic write\n(temp → rename)
+    RATCH -> IDENT : Remember latest ratchet
+    note right
+        Cache latest ratchet
+        for encryption
+    end note
+    RATCH --> DEST : Rotation complete
+else Too soon
+    RATCH --> DEST : No rotation needed
+end
+deactivate RATCH
+
+== Encryption ==
+DEST -> ENC : encrypt(plaintext)
+activate ENC
+ENC -> IDENT : getRatchet(destHash)
+alt Ratchet available
+    ENC -> ENC : Encrypt with latest ratchet\n(X25519)
+else No ratchet
+    ENC -> ENC : Encrypt with identity key\n(X25519)
+end
+ENC --> DEST : ciphertext
+deactivate ENC
+
+== Decryption ==
+DEST -> ENC : decrypt(ciphertext)
+activate ENC
+loop For each ratchet (newest → oldest)
+    ENC -> ENC : Try decrypt with ratchet
+    alt Success
+        ENC --> DEST : plaintext
+    end
+end
+alt All ratchets failed
+    ENC -> RATCH : Reload from disk
+    loop For each reloaded ratchet
+        ENC -> ENC : Try decrypt
+        alt Success
+            ENC --> DEST : plaintext
+        end
+    end
+end
+alt Still failed & not enforced
+    ENC -> ENC : Try base identity key
+    ENC --> DEST : plaintext or undefined
+else Enforced
+    ENC --> DEST : undefined (rejected)
+end
+deactivate ENC
+
+@enduml
+
+@startuml announce
+!theme plain
+skinparam sequenceMessageAlign center
+
+title Announce Mechanism
+
+actor "Application" as APP
+participant "Destination" as DEST
+participant "Ratchet\nSystem" as RATCH
+participant "Identity" as IDENT
+participant "Transport" as TRANS
+participant "Network" as NET
+
+APP -> DEST : announce()
+activate DEST
+
+DEST -> DEST : Validate type = SINGLE\nand direction = IN
+alt Invalid
+    DEST -> APP : throw TypeError
+end
+
+alt Ratchets enabled
+    DEST -> RATCH : rotateRatchets()
+    activate RATCH
+    RATCH -> RATCH : Check interval
+    alt Interval elapsed
+        RATCH -> RATCH : Generate new ratchet
+        RATCH -> RATCH : Prepend to array
+        RATCH -> RATCH : Clean old ratchets
+        RATCH -> RATCH : Persist to disk
+    end
+    RATCH --> DEST : Latest ratchet ready
+    deactivate RATCH
+end
+
+DEST -> DEST : Build announce data
+note right
+    Structure:
+    [0-63]   Public Key (64)
+      [0-31]   X25519 pub (32)
+      [32-63]  Ed25519 pub (32)
+    [64-73]  Name Hash (10)
+    [74-83]  Random + Time (10)
+    [84-115] Ratchet Pub (32, optional)
+end note
+
+DEST -> IDENT : sign(announceData)
+activate IDENT
+IDENT -> IDENT : Ed25519 signature
+IDENT --> DEST : signature (64 bytes)
+deactivate IDENT
+
+DEST -> DEST : Append signature
+DEST -> DEST : Append app data (optional)
+
+DEST -> DEST : Cache for path responses
+note right
+    30-second cache (PR_TAG_WINDOW)
+    Optimizes path discovery
+end note
+
+DEST -> TRANS : Create ANNOUNCE packet
+activate TRANS
+
+alt Specific interface
+    TRANS -> NET : Send on interface
+else Broadcast
+    TRANS -> NET : Send on all interfaces
+end
+
+TRANS --> DEST : Announce sent
+deactivate TRANS
+
+DEST --> APP : Complete
+deactivate DEST
+
+note bottom
+    Announce sizes:
+    - Base: 148 bytes
+    - With ratchet: 180 bytes
+    - With 100B app data: 248-280 bytes
+end note
+
+@enduml
+
+@startuml request_response
+!theme plain
+skinparam sequenceMessageAlign center
+
+title Request-Response System
+
+actor "Client" as CLIENT
+participant "Client\nDestination" as CDEST
+participant "Transport" as TRANS
+participant "Server\nDestination" as SDEST
+participant "Request\nHandler" as HANDLER
+actor "Server App" as APP
+
+== Handler Registration ==
+APP -> SDEST : registerRequestHandler(\n  path="/api/time",\n  handler,\n  RequestAllow.ALL\n)
+activate SDEST
+SDEST -> SDEST : Store in requestHandlers map
+SDEST --> APP : Registered
+deactivate SDEST
+
+== Request Flow ==
+CLIENT -> CDEST : Send request to path
+activate CDEST
+CDEST -> TRANS : Create request packet\nwith path + data
+deactivate CDEST
+
+activate TRANS
+TRANS -> TRANS : Route to destination
+TRANS -> SDEST : receive(data, packet)
+deactivate TRANS
+
+activate SDEST
+SDEST -> SDEST : Extract path, data, requestId
+SDEST -> SDEST : Look up handler in map
+alt Handler not found
+    SDEST -> SDEST : Ignore request
+    SDEST --> CLIENT : No response
+else Handler found
+    SDEST -> SDEST : Check access control
+    alt RequestAllow.NONE
+        SDEST --> CLIENT : Rejected
+    else RequestAllow.LIST
+        SDEST -> SDEST : Check remoteIdentity\nin allowedList
+        alt Not in list
+            SDEST --> CLIENT : Rejected (403)
+        else In list
+            SDEST -> HANDLER : Call responseGenerator
+        end
+    else RequestAllow.ALL
+        SDEST -> HANDLER : Call responseGenerator
+    end
+    
+    activate HANDLER
+    HANDLER -> HANDLER : Process request
+    note right
+        Handler receives:
+        - path: string
+        - data: Buffer
+        - requestId: Buffer
+        - linkId: Buffer
+        - remoteIdentity: Identity
+        - requestedAt: number
+    end note
+    HANDLER --> SDEST : response: Buffer
+    deactivate HANDLER
+    
+    alt autoCompress enabled
+        SDEST -> SDEST : Compress if beneficial
+    end
+    
+    SDEST -> TRANS : Send response packet\nwith requestId
+    activate TRANS
+    TRANS -> CDEST : Deliver response
+    deactivate TRANS
+    
+    CDEST -> CLIENT : Response received
+end
+deactivate SDEST
+
+note across
+    Access Control Modes:
+    - NONE: Reject all
+    - ALL: Accept anyone
+    - LIST: Whitelist only
+    
+    Compression:
+    - true: Auto compress
+    - false: Never compress
+    - number: Compression level
+end note
+
+@enduml
+
+@startuml destination_creation
+!theme plain
+
+title Destination Creation (SINGLE IN)
+
+start
+:Application creates Identity;
+:Construct Destination(\n  identity,\n  Direction.IN,\n  DestinationType.SINGLE,\n  "myapp",\n  "service", "v1"\n);
+
+:Validate parameters;
+if (App/aspects contain dots?) then (yes)
+    :throw Error;
+    stop
+endif
+
+if (Type valid?) then (no)
+    :throw Error;
+    stop
+endif
+
+if (Direction valid?) then (no)
+    :throw Error;
+    stop
+endif
+
+:Build name string;
+note right
+    "myapp.service.v1"
+end note
+
+if (Direction = IN\nand Type = SINGLE?) then (yes)
+    if (Identity undefined?) then (yes)
+        :Auto-generate Identity;
+    endif
+    :Append identity hash to name;
+    note right
+        "myapp.service.v1.a1b2c3..."
+    end note
+endif
+
+:Compute name hash;
+note right
+    SHA-256(name).truncate(10)
+end note
+
+:Compute destination hash;
+if (Identity exists?) then (yes)
+    :SHA-256(nameHash + identity.hash)\n.truncate(16);
+else (no)
+    :SHA-256(nameHash).truncate(16);
+endif
+
+:Set hexhash (hex string);
+
+:Register with Transport;
+note right
+    Transport.destinations.set(
+        hash, destination
+    )
+end note
+
+:Initialize properties;
+note right
+    - acceptLinkRequests = true
+    - callbacks = {}
+    - requestHandlers = Map()
+    - proofStrategy = Prove.NONE
+    - ratchets = []
+end note
+
+:Destination ready;
+
+if (Application wants ratchets?) then (yes)
+    :enableRatchets(path);
+    :setRatchetInterval(seconds);
+    :setRetainedRatchets(count);
+endif
+
+if (Application sets callbacks?) then (yes)
+    :setPacketCallback(fn);
+    :setLinkEstablishedCallback(fn);
+    :setProofRequestedCallback(fn);
+endif
+
+:announce();
+note right
+    Broadcast presence
+    to network
+end note
+
+stop
+
+@enduml
+
+@startuml encryption_flow
+!theme plain
+
+title Encryption Process by Type
+
+start
+:destination.encrypt(plaintext);
+
+switch (Destination type?) 
+  case (SINGLE)
+    :Query Identity.getRatchet(destHash);
+    if (Ratchet available?) then (yes)
+        :Use latest ratchet public key;
+        :X25519 ECDH encryption;
+    else (no)
+        :Use identity public key;
+        :X25519 ECDH encryption;
+    endif
+    :Return ciphertext;
+    
+  case (GROUP)
+    if (Symmetric key loaded?) then (yes)
+        :AES-128-CBC encryption;
+        :Compute HMAC-SHA256;
+        :Prepend HMAC to ciphertext;
+        :Return ciphertext;
+        
+    else (no)
+        :throw Error("No private key");
+        
+    endif
+  case (PLAIN)
+    :Return plaintext unchanged;
+    
+  case (LINK)
+    :Use Link's ephemeral keys;
+    :X25519 ECDH encryption;
+    :Return ciphertext;
+    
+endswitch
+stop
+
+@enduml
+
+@startuml decryption_flow
+!theme plain
+
+title Decryption Process (SINGLE with Ratchets)
+
+start
+:destination.decrypt(ciphertext);
+
+switch (Type?) 
+  case (SINGLE) 
+    if (Ratchets enabled?) then (yes)
+        :Get retained ratchets array;
+        repeat
+            :Try decrypt with ratchet[i];
+            if (Success?) then (yes)
+                :Return plaintext;
+                stop
+            endif
+        repeat while (More ratchets?) is (yes) -> [i++]
+        -> [no];
+        
+        :All ratchets failed;
+        :Reload ratchets from disk;
+        :Verify signature;
+        
+        repeat
+            :Try decrypt with reloaded[i];
+            if (Success?) then (yes)
+                :Return plaintext;
+                stop
+            endif
+        repeat while (More ratchets?) is (yes) -> [i++]
+        -> [no];
+        
+        :All reloaded failed;
+        if (enforceRatchets = true?) then (yes)
+            :Return undefined;
+            note right: Reject base key
+            
+        else (no)
+            :Try identity private key;
+            if (Success?) then (yes)
+                :Return plaintext;
+            else (no)
+                :Return undefined;
+            endif
+            
+        endif
+    else (no ratchets)
+        :X25519 decrypt with identity key;
+        :Return plaintext or undefined;
+        
+    endif
+  case (GROUP)
+    :Extract HMAC from ciphertext;
+    :AES-128-CBC decrypt;
+    :Verify HMAC-SHA256;
+    if (Valid?) then (yes)
+        :Return plaintext;
+    else (no)
+        :Return undefined;
+    endif
+    
+  case (PLAIN)
+    :Return ciphertext unchanged;
+    
+endswitch
+stop
+
+@enduml
+
+@startuml packet_reception
+!theme plain
+
+title Packet Reception and Callback Dispatch
+
+start
+:Transport.inbound(packet);
+:Match packet.destinationHash;
+:destination.receive(data, packet);
+
+if (Packet type?) then (LINKREQUEST)
+    :destination.incomingLinkRequest(data, packet);
+    
+    if (acceptLinkRequests?) then (yes)
+        :Create Link instance;
+        :Validate link request;
+        if (linkEstablishedCallback set?) then (yes)
+            :Call linkEstablishedCallback(link);
+            note right
+                Application sets up
+                link packet handlers
+            end note
+        endif
+        :Link sends proof back;
+    else (no)
+        :Ignore request;
+    endif
+    
+else (DATA or other)
+    if (packetCallback set?) then (yes)
+        :Call packetCallback(data, packet);
+        note right
+            Application processes
+            received data
+        end note
+    else (no)
+        :Data received but no handler;
+    endif
+    
+    if (Proof requested?) then (yes)
+        switch (proofStrategy?) 
+        case (NONE)
+            :No proof;
+        case (APP)
+            if (proofRequestedCallback(packet)?) then (true)
+                :Generate proof;
+                :packet.prove(destination);
+            else (false)
+                :No proof;
+            endif
+        case (ALL)
+            :Generate proof;
+            :packet.prove(destination);
+        endswitch
+    endif
+    
+endif
+stop
+
+@enduml
+
+@startuml link_establishment
+!theme plain
+skinparam sequenceMessageAlign center
+
+title Link Establishment Flow
+
+actor "Client" as CLIENT
+participant "Client\nDestination" as CDEST
+participant "Transport" as TRANS
+participant "Server\nDestination" as SDEST
+participant "Link" as LINK
+actor "Server App" as APP
+
+CLIENT -> CDEST : new Link(destination)
+activate CDEST
+CDEST -> LINK : Create Link instance
+activate LINK
+LINK -> LINK : Generate ephemeral keys
+LINK -> TRANS : Send LINKREQUEST packet
+deactivate CDEST
+
+activate TRANS
+TRANS -> TRANS : Route to destination
+TRANS -> SDEST : receive(data, packet)
+deactivate TRANS
+
+activate SDEST
+SDEST -> SDEST : Check type = LINKREQUEST
+SDEST -> SDEST : incomingLinkRequest(data, packet)
+
+alt (acceptLinkRequests?) 
+    SDEST -> SDEST : Ignore request
+    deactivate SDEST
+else (yes)
+    SDEST -> LINK : Create server-side Link
+    activate LINK
+    LINK -> LINK : Load client's ephemeral key
+    LINK -> LINK : Validate signature
+    
+    alt Signature valid
+        LINK -> LINK : Compute shared secret
+        LINK -> LINK : Set status = ACTIVE
+        
+        SDEST -> APP : linkEstablishedCallback(link)
+        activate APP
+        APP -> LINK : setPacketCallback(handler)
+        APP --> SDEST : Handler registered
+        deactivate APP
+        
+        LINK -> TRANS : Send PROOF (LRPROOF)
+        activate TRANS
+        TRANS -> CDEST : Deliver proof
+        deactivate TRANS
+        
+        activate CDEST
+        CDEST -> LINK : Validate proof
+        LINK -> LINK : Set status = ACTIVE
+        CDEST -> CLIENT : Link established
+        deactivate CDEST
+        
+    else Invalid signature
+        LINK -> LINK : Reject request
+    end
+    
+    deactivate LINK
+end
+deactivate SDEST
+deactivate LINK
+
+note across
+    Link provides:
+    - Bidirectional channel
+    - Reliable delivery
+    - Automatic retransmission
+    - Channel abstraction
+end note
+
+@enduml

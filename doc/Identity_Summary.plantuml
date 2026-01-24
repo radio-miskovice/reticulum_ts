@@ -1,0 +1,684 @@
+@startuml architecture
+!theme plain
+skinparam componentStyle rectangle
+
+package "Identity Layer" {
+  [Identity] as ID
+  [Cryptography] as CRYPTO
+  [Ratchet System] as RATCHET
+}
+
+package "Storage" {
+  [Known Destinations] as KD
+  [Known Ratchets] as KR
+  database "Filesystem" as FS
+}
+
+package "Network Layer" {
+  [Packet] as PKT
+  [Transport] as TRANS
+  [Destination] as DEST
+}
+
+ID --> CRYPTO : uses
+ID --> RATCHET : manages
+ID --> KD : remember/recall
+ID --> KR : store/retrieve
+KD --> FS : persist
+KR --> FS : persist
+ID ..> PKT : validates
+ID ..> TRANS : integrates
+ID <.. DEST : uses
+
+note right of ID
+  Core cryptographic identity
+  - X25519 encryption keys
+  - Ed25519 signing keys
+  - Forward secrecy via ratchets
+  - Announce validation
+end note
+
+note right of RATCHET
+  Forward-Secret Key Exchange
+  - Ephemeral X25519 keys
+  - 30-day expiry
+  - Per-destination storage
+  - Automatic cleanup
+end note
+@enduml
+
+@startuml key_generation
+!theme plain
+title Identity Key Generation
+
+start
+:Create Identity(createKeys=true);
+:Generate X25519 Key Pair;
+note right
+  For ECDH encryption
+  32-byte private key
+  32-byte public key
+end note
+:Store prv, prvBytes, pub, pubBytes;
+:Generate Ed25519 Key Pair;
+note right
+  For signatures
+  32-byte private key
+  32-byte public key
+end note
+:Store sigPrv, sigPrvBytes, sigPub, sigPubBytes;
+:Concatenate public keys;
+:Calculate truncated hash;
+note right
+  SHA-256(SHA-256(pub_key))
+  First 10 bytes = identity hash
+end note
+:Set hash and hexhash;
+stop
+@enduml
+
+@startuml encryption_flow
+!theme plain
+title Message Encryption
+
+start
+:Identity.encrypt(plaintext, ratchet?);
+if (Has public key?) then (no)
+  :Throw Error;
+  stop
+else (yes)
+endif
+:Generate ephemeral X25519 key pair;
+if (Ratchet provided?) then (yes)
+  :Use ratchet as peer public key;
+else (no)
+  :Use identity's public key;
+endif
+:Perform ECDH key exchange;
+note right
+  shared_secret = DH(ephemeral_prv, peer_pub)
+end note
+:Derive encryption key via HKDF;
+note right
+  derived_key = HKDF(
+    shared_secret,
+    salt=identity_hash,
+    context=empty
+  )
+end note
+:Create Token(derived_key);
+:Encrypt plaintext;
+note right
+  Token format:
+  [IV][ciphertext][HMAC]
+end note
+:Concatenate ephemeral_pub + ciphertext;
+:Return ciphertext token;
+stop
+@enduml
+
+@startuml decryption_flow
+!theme plain
+title Message Decryption with Ratchet Fallback
+
+start
+:Identity.decrypt(ciphertext, ratchets?, enforceRatchets?);
+if (Has private key?) then (no)
+  :Throw Error;
+  stop
+else (yes)
+endif
+if (Token size valid?) then (no)
+  :Return undefined;
+  stop
+else (yes)
+endif
+:Extract peer_pub_bytes from token;
+:Extract ciphertext from token;
+partition "Try Ratchets First" {
+  if (Ratchets provided?) then (yes)
+    repeat
+      :Load ratchet private key;
+      :Perform ECDH(ratchet_prv, peer_pub);
+      :Derive key via HKDF;
+      :Attempt decryption;
+      if (Success?) then (yes)
+        :Set latestRatchetId;
+        :Return plaintext;
+        stop
+      endif
+    repeat while (More ratchets?) is (yes)
+  endif
+}
+if (enforceRatchets?) then (yes)
+  :Log failure;
+  :Return undefined;
+  stop
+else (no)
+endif
+partition "Fallback to Identity Key" {
+  :Perform ECDH(identity_prv, peer_pub);
+  :Derive key via HKDF;
+  :Attempt decryption;
+  if (Success?) then (yes)
+    :Clear latestRatchetId;
+    :Return plaintext;
+  else (no)
+    :Return undefined;
+  endif
+}
+stop
+@enduml
+
+@startuml signing
+!theme plain
+title Message Signing
+
+start
+:Identity.sign(message);
+if (Has signing private key?) then (no)
+  :Throw Error;
+  stop
+else (yes)
+endif
+:signature = Ed25519.sign(sigPrv, message);
+:Return signature;
+stop
+@enduml
+
+@startuml verification
+!theme plain
+title Signature Verification
+
+start
+:Identity.validate(signature, message);
+if (Has signing public key?) then (no)
+  :Throw Error;
+  stop
+else (yes)
+endif
+:valid = Ed25519.verify(sigPub, message, signature);
+:Return valid;
+stop
+@enduml
+
+@startuml announce_validation
+!theme plain
+title Announce Validation
+
+start
+:validateAnnounce(packet, onlyValidateSignature?);
+if (Packet type == ANNOUNCE?) then (no)
+  :Return false;
+  stop
+else (yes)
+endif
+:Extract public_key from packet.data;
+if (Context flag SET?) then (yes)
+  :Extract name_hash, random_hash, **ratchet**, signature, app_data;
+  note right
+    Context flag indicates
+    new ratchet included
+  end note
+else (no)
+  :Extract name_hash, random_hash, signature, app_data;
+  :ratchet = empty;
+endif
+:Build signed_data = [dest_hash, pub_key, name_hash, random_hash, ratchet, app_data];
+:Create Identity from public_key;
+:Verify signature;
+if (Signature valid?) then (no)
+  :Log invalid signature;
+  :Return false;
+  stop
+else (yes)
+endif
+if (onlyValidateSignature?) then (yes)
+  :Return true;
+  stop
+endif
+:Calculate expected_hash = hash(name_hash + identity_hash);
+if (dest_hash == expected_hash?) then (no)
+  :Log destination mismatch;
+  :Return false;
+  stop
+else (yes)
+endif
+if (Known destination exists?) then (yes)
+  if (Public key matches?) then (no)
+    :Log hash collision;
+    :Return false;
+    stop
+  endif
+endif
+:remember(packet_hash, dest_hash, pub_key, app_data);
+if (Ratchet present?) then (yes)
+  :_rememberRatchet(dest_hash, ratchet);
+endif
+:Return true;
+stop
+@enduml
+
+@startuml ratchet_lifecycle
+!theme plain
+title Ratchet Lifecycle
+
+state "No Ratchet" as NONE
+state "Ratchet Generated" as GEN
+state "Ratchet Announced" as ANNOUNCED
+state "Ratchet Stored" as STORED
+state "Ratchet Used" as USED
+state "Ratchet Expired" as EXPIRED
+
+[*] --> NONE
+NONE --> GEN : _generateRatchet()
+GEN --> ANNOUNCED : Include in announce
+ANNOUNCED --> STORED : _rememberRatchet()
+STORED --> USED : Used for decryption
+USED --> STORED : Continues to be valid
+STORED --> EXPIRED : After RATCHET_EXPIRY (30 days)
+EXPIRED --> [*] : _cleanRatchets()
+
+note right of GEN
+  Generate X25519 ephemeral key
+  32 bytes private key
+end note
+
+note right of STORED
+  Stored in memory and on disk
+  Format: {ratchet, received_timestamp}
+end note
+
+note right of EXPIRED
+  Cleaned up periodically
+  Removes files older than 30 days
+end note
+@enduml
+
+@startuml remember
+!theme plain
+title Remember Destination
+
+start
+:remember(packet_hash, dest_hash, pub_key, app_data);
+if (pub_key size valid?) then (no)
+  :Throw TypeError;
+  stop
+endif
+if (dest_hash size valid?) then (no)
+  :Throw TypeError;
+  stop
+endif
+:Store in knownDestinations map;
+note right
+  Key: dest_hash (hex string)
+  Value: [timestamp, packet_hash, pub_key, app_data]
+end note
+stop
+@enduml
+
+@startuml recall
+!theme plain
+title Recall Destination
+
+start
+:recall(target_hash, fromIdentityHash?);
+if (fromIdentityHash?) then (yes)
+  :Search knownDestinations;
+  repeat
+    :Calculate identity_hash = truncatedHash(pub_key);
+    if (target_hash == identity_hash?) then (yes)
+      :Create Identity from pub_key;
+      :Set app_data;
+      :Return Identity;
+      stop
+    endif
+  repeat while (More entries?)
+  :Return undefined;
+  stop
+else (no)
+  if (knownDestinations has target_hash?) then (yes)
+    :Get identity_data;
+    :Create Identity from pub_key;
+    :Set app_data;
+    :Return Identity;
+    stop
+  else (no)
+    :Search Transport.destinations;
+    if (Found matching destination?) then (yes)
+      :Create Identity from destination.identity;
+      :Return Identity;
+      stop
+    else (no)
+      :Return undefined;
+      stop
+    endif
+  endif
+endif
+stop
+@enduml
+
+@startuml save_known_destinations
+!theme plain
+title Save Known Destinations
+
+start
+:saveKnownDestinations();
+if (Already saving?) then (yes)
+  :Log warning;
+  :Return;
+  stop
+endif
+:Set savingKnownDestinations flag;
+:Load existing known_destinations file;
+:Merge with in-memory knownDestinations;
+:Encode as MessagePack;
+:Write to disk;
+:Clear savingKnownDestinations flag;
+stop
+@enduml
+
+@startuml load_known_destinations
+!theme plain
+title Load Known Destinations
+
+start
+:load_known_destinations();
+if (File exists?) then (yes)
+  :Read file;
+  :Decode MessagePack;
+  :Validate hash lengths;
+  :Populate knownDestinations map;
+else (no)
+  :Initialize empty map;
+endif
+stop
+@enduml
+
+@startuml store_ratchet
+!theme plain
+title Store Ratchet
+
+start
+:_storeRatchet(dest_hash, ratchet);
+:Create ratchet_data = {ratchet, received};
+:Encode as MessagePack;
+:Write to ratchets/<dest_hash>;
+note right
+  Atomic write using
+  .out temp file + rename
+end note
+stop
+@enduml
+
+@startuml clean_ratchets
+!theme plain
+title Clean Ratchets
+
+start
+:_cleanRatchets();
+:List files in ratchets/ directory;
+repeat
+  :Read ratchet file;
+  if (Corrupted?) then (yes)
+    :Delete file;
+  else if (Expired?) then (yes)
+    :Delete file;
+  endif
+repeat while (More files?)
+stop
+@enduml
+
+@startuml proof_generation
+!theme plain
+title Cryptographic Proof Generation
+
+start
+:prove(packet, destination?);
+:signature = sign(packet.packetHash);
+if (useImplicitProof?) then (yes)
+  :proofData = signature;
+else (no)
+  :proofData = packet_hash + signature;
+endif
+if (destination provided?) then (no)
+  :destination = new ProofDestination(packet);
+endif
+:Create proof packet;
+note right
+  PacketType.PROOF
+  PacketContext.NONE
+  TransportType.BROADCAST
+end note
+:Send proof packet;
+stop
+
+note 
+  Proof validates that the sender
+  possesses the private key
+  corresponding to the identity
+end note
+@enduml
+
+@startuml identity_lifecycle
+!theme plain
+title Identity Lifecycle
+
+start
+:new Identity(createKeys?);
+if (createKeys == true?) then (yes)
+  :Generate X25519 key pair;
+  :Generate Ed25519 key pair;
+  :Calculate hash;
+else (no)
+  :Initialize empty;
+endif
+
+partition "Save/Load" {
+  fork
+    :toFile(path);
+    :Write private key to disk;
+  fork again
+    :fromFile(path);
+    :Read private key from disk;
+    :loadPrivateKey();
+  fork again
+    :fromBytes(bytes);
+    :loadPrivateKey();
+  end fork
+}
+
+partition "Usage" {
+  fork
+    :encrypt(plaintext);
+    :Return ciphertext;
+  fork again
+    :decrypt(ciphertext);
+    :Return plaintext;
+  fork again
+    :sign(message);
+    :Return signature;
+  fork again
+    :validate(signature, message);
+    :Return boolean;
+  fork again
+    :prove(packet);
+    :Send proof;
+  end fork
+}
+
+:Exit;
+:persistData();
+:Save known destinations;
+stop
+@enduml
+
+@startuml key_derivation
+!theme plain
+title Key Derivation Process
+
+start
+:Perform ECDH key exchange;
+note right
+  shared_secret = DH(local_prv, peer_pub)
+  Result: 32-byte shared secret
+end note
+
+:Derive encryption key via HKDF;
+note right
+  HKDF-SHA256:
+  - IKM: shared_secret
+  - Salt: identity_hash (10 bytes)
+  - Info: empty (0 bytes)
+  - Output: 32 bytes
+end note
+
+:Create Token with derived key;
+note right
+  Token provides:
+  - AES-128-CBC encryption
+  - HMAC-SHA256 authentication
+  - Random IV generation
+end note
+
+stop
+
+note
+  HKDF provides key separation
+  and cryptographic strength
+end note
+@enduml
+
+@startuml error_handling_overview
+!theme plain
+title Error Handling Overview
+
+start
+:Identity Operation;
+if (Validation needed?) then (yes)
+  :Check Validation Errors;
+  note right
+    - No public/private key
+    - Invalid token size
+    - Invalid key sizes
+  end note
+endif
+if (File operation?) then (yes)
+  :Check File Operation Errors;
+  note right
+    - File read/write failures
+    - Permission errors
+    - Disk space issues
+  end note
+endif
+if (Cryptographic operation?) then (yes)
+  :Check Cryptographic Errors;
+  note right
+    - Decryption failures
+    - Ratchet fallback logic
+    - Token verification
+  end note
+endif
+if (Announce validation?) then (yes)
+  :Check Announce Validation Errors;
+  note right
+    - Invalid signature
+    - Destination mismatch
+    - Hash collision
+  end note
+endif
+:Operation complete;
+stop
+@enduml
+
+@startuml error_validation
+!theme plain
+title Validation Errors
+
+start
+:Begin operation;
+if (No public key?) then (yes)
+  :Throw "Encryption failed...";
+  stop
+endif
+if (No private key?) then (yes)
+  :Throw "Decryption failed...";
+  stop
+endif
+if (Invalid token size?) then (yes)
+  :Log debug message;
+  :Return undefined;
+  stop
+endif
+:Continue operation;
+stop
+@enduml
+
+@startuml error_file_operations
+!theme plain
+title File Operation Errors
+
+start
+:Attempt file operation;
+if (File read/write fails?) then (yes)
+  :Log error message;
+  :Return false;
+  stop
+endif
+:File operation successful;
+:Return true;
+stop
+@enduml
+
+@startuml error_cryptographic
+!theme plain
+title Cryptographic Errors
+
+start
+:Attempt decryption;
+if (Decryption fails?) then (yes)
+  :Try next ratchet;
+  if (No more ratchets?) then (yes)
+    if (enforceRatchets?) then (yes)
+      :Log debug message;
+      :Return undefined;
+      stop
+    else (no)
+      :Try identity key;
+      if (Identity key decryption fails?) then (yes)
+        :Return undefined;
+        stop
+      endif
+    endif
+  endif
+endif
+:Decryption successful;
+:Return plaintext;
+stop
+@enduml
+
+@startuml error_announce_validation
+!theme plain
+title Announce Validation Errors
+
+start
+:Validate announce packet;
+if (Invalid signature?) then (yes)
+  :Log debug message;
+  :Return false;
+  stop
+endif
+if (Destination mismatch?) then (yes)
+  :Log debug message;
+  :Return false;
+  stop
+endif
+if (Hash collision?) then (yes)
+  :Log critical message;
+  :Return false;
+  stop
+endif
+:Announce valid;
+:Return true;
+stop
+@enduml

@@ -1,0 +1,121 @@
+flowchart TB
+    subgraph Client["Client Process"]
+        subgraph AppSend["Application Layer"]
+            AS[Application Sends Data]
+        end
+        
+        subgraph TransportSend["Transport Layer"]
+            TS_Route[Route Packet]
+            TS_Select[Select Interface]
+        end
+        
+        subgraph ClientInterface["LocalClientInterface"]
+            CI_ProcOut[processOutgoing]
+            CI_Queue[Send Queue<br>Serialization]
+            CI_Frame[HDLC Framing<br>FLAG + escape + FLAG]
+            CI_Write[PhysicalConnection.write]
+        end
+    end
+    
+    subgraph IPC["IPC Transport"]
+        Unix[Unix Socket /<br>TCP Localhost /<br>Named Pipe]
+    end
+    
+    subgraph Server["Shared Instance"]
+        subgraph SpawnedInterface["Spawned LocalClientInterface"]
+            SI_Recv[PhysicalConnection<br>receives data]
+            SI_Buffer[Accumulate in<br>frameBuffer]
+            SI_Parse[handleHdlc<br>Parse frames]
+            SI_Unescape[HDLC unescape<br>Extract packet]
+            SI_ProcIn[processIncoming]
+        end
+        
+        subgraph ServerTransport["Transport Layer"]
+            ST_Inbound[transport.inbound]
+            ST_Route[Route to Destination]
+            ST_Deliver[Deliver to Handler]
+        end
+        
+        subgraph DestHandler["Destination Handler"]
+            DH[Packet Callback]
+        end
+    end
+    
+    subgraph ReturnPath["Return Path (Server → Client)"]
+        subgraph ServerSend["Server Transport"]
+            RS_Reply[Generate Reply]
+            RS_Select[Select Client Interface]
+        end
+        
+        subgraph ServerSpawned["Spawned Interface"]
+            SS_ProcOut[processOutgoing]
+            SS_Frame[HDLC Framing]
+            SS_Write[PhysicalConnection.write]
+        end
+        
+        subgraph ClientRecv["Client Interface"]
+            CR_Recv[Receive Data]
+            CR_Parse[handleHdlc]
+            CR_ProcIn[processIncoming]
+        end
+        
+        subgraph ClientTransport["Client Transport"]
+            CT_Inbound[transport.inbound]
+            CT_Route[Route to Handler]
+        end
+    end
+
+    %% Outgoing flow
+    AS --> TS_Route
+    TS_Route --> TS_Select
+    TS_Select --> CI_ProcOut
+    CI_ProcOut --> CI_Queue
+    CI_Queue --> CI_Frame
+    CI_Frame --> CI_Write
+    CI_Write -->|IPC| Unix
+    
+    %% IPC to server
+    Unix -->|data event| SI_Recv
+    SI_Recv --> SI_Buffer
+    SI_Buffer --> SI_Parse
+    SI_Parse -->|complete frame| SI_Unescape
+    SI_Unescape --> SI_ProcIn
+    SI_ProcIn --> ST_Inbound
+    ST_Inbound --> ST_Route
+    ST_Route --> ST_Deliver
+    ST_Deliver --> DH
+    
+    %% Return path
+    DH -->|reply| RS_Reply
+    RS_Reply --> RS_Select
+    RS_Select --> SS_ProcOut
+    SS_ProcOut --> SS_Frame
+    SS_Frame --> SS_Write
+    SS_Write -->|IPC| Unix
+    
+    Unix -->|data event| CR_Recv
+    CR_Recv --> CR_Parse
+    CR_Parse --> CR_ProcIn
+    CR_ProcIn --> CT_Inbound
+    CT_Inbound --> CT_Route
+
+    %% Frame details
+    subgraph FrameFormat["HDLC Frame Format"]
+        FF["FLAG + Escaped Data + FLAG"]
+        FE[Escaping:<br>0x7E to 0x7D 0x5E<br>0x7D to 0x7D 0x5D]
+    end
+
+    %% Styling
+    classDef appStyle fill:#e1f5ff,stroke:#01579b,stroke-width:2px,color:#000
+    classDef transportStyle fill:#fff3e0,stroke:#e65100,stroke-width:2px,color:#000
+    classDef interfaceStyle fill:#e8f5e9,stroke:#1b5e20,stroke-width:2px,color:#000
+    classDef ipcStyle fill:#f3e5f5,stroke:#4a148c,stroke-width:2px,color:#000
+    classDef handlerStyle fill:#fce4ec,stroke:#880e4f,stroke-width:2px,color:#000
+    classDef frameStyle fill:#fff9c4,stroke:#f57f17,stroke-width:2px,color:#000
+    
+    class AS appStyle
+    class TS_Route,TS_Select,ST_Inbound,ST_Route,ST_Deliver,RS_Reply,RS_Select,CT_Inbound,CT_Route transportStyle
+    class CI_ProcOut,CI_Queue,CI_Frame,CI_Write,SI_Recv,SI_Buffer,SI_Parse,SI_Unescape,SI_ProcIn,SS_ProcOut,SS_Frame,SS_Write,CR_Recv,CR_Parse,CR_ProcIn interfaceStyle
+    class Unix ipcStyle
+    class DH handlerStyle
+    class FF,FE frameStyle

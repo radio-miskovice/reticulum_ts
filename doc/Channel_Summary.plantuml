@@ -1,0 +1,697 @@
+@startuml architecture
+!theme plain
+skinparam componentStyle rectangle
+
+title Channel Architecture
+
+package "Channel Layer" {
+    [Channel] as CHAN
+    [TX Ring] as TX
+    [RX Ring] as RX
+    [Message Registry] as REG
+    [Window Manager] as WIN
+}
+
+package "Outlet Abstraction" {
+    component [ChannelOutletBase (abstract)] as OUTLET
+    [LinkChannelOutlet] as LINKOUT
+}
+
+package "Message System" {
+    component [MessageBase (abstract)] as MSG
+    [User Messages] as USRMSG
+    [System Messages] as SYSMSG
+    [Message Handlers] as HANDLERS
+}
+
+package "Transport Layer" {
+    [Link] as LINK
+    [Packet] as PKT
+    [PacketReceipt] as RECEIPT
+}
+
+' Main relationships
+CHAN --> TX : manages
+CHAN --> RX : manages
+CHAN --> REG : message factories
+CHAN --> WIN : adaptive sizing
+CHAN --> OUTLET : uses
+
+OUTLET <|-- LINKOUT : implements
+LINKOUT --> LINK : wraps
+LINKOUT --> PKT : creates
+
+CHAN --> MSG : sends/receives
+MSG <|-- USRMSG : extends
+MSG <|-- SYSMSG : extends
+CHAN --> HANDLERS : dispatches to
+
+PKT --> RECEIPT : creates
+LINKOUT ..> RECEIPT : monitors
+
+note right of CHAN
+  Reliable Message Delivery
+  - Sliding window (2-48)
+  - RTT-based adaptation
+  - Automatic retries
+  - Ordered delivery
+  - Type safety
+end note
+
+note bottom of WIN
+  Adaptive Window
+  - Fast: 16-48 messages
+  - Medium: 5-12 messages
+  - Slow: 2-5 messages
+  - Very Slow: 1 message
+end note
+
+@enduml
+
+@startuml initialization
+!theme plain
+skinparam sequenceMessageAlign center
+
+title Channel Initialization
+
+actor "Application" as APP
+participant "Link" as LINK
+participant "LinkChannelOutlet" as OUTLET
+participant "Channel" as CHAN
+
+APP -> LINK : Create Link
+activate LINK
+LINK --> APP : Link instance
+deactivate LINK
+
+APP -> OUTLET : new LinkChannelOutlet(link)
+activate OUTLET
+OUTLET -> OUTLET : Store link reference
+OUTLET -> LINK : Get MDU
+OUTLET -> LINK : Get RTT
+OUTLET --> APP : Outlet ready
+deactivate OUTLET
+
+APP -> CHAN : new Channel(outlet)
+activate CHAN
+
+CHAN -> OUTLET : Get RTT
+activate OUTLET
+OUTLET -> LINK : link.rtt
+LINK --> OUTLET : rtt value
+OUTLET --> CHAN : rtt value
+deactivate OUTLET
+
+CHAN -> CHAN : Determine window size
+note right
+    if (rtt > 1.45s):
+        window=1, max=1, min=1
+    else:
+        window=2, max=5, min=2
+end note
+
+CHAN -> CHAN : Initialize state
+note right
+    - TX ring = []
+    - RX ring = []
+    - nextSequence = 0
+    - nextRxSequence = 0
+    - messageFactories = {}
+    - handlers = []
+    - maxTries = 5
+end note
+
+CHAN --> APP : Channel ready
+deactivate CHAN
+
+note bottom
+    Channel starts with conservative
+    window (2-5) and adapts based on
+    observed RTT performance
+end note
+
+@enduml
+
+@startuml message_registration
+!theme plain
+
+title Message Type Registration
+
+start
+:Application defines MessageClass;
+note left
+    class MyMessage extends MessageBase {
+        static MSGTYPE = 0x1234;
+        pack(): Buffer { ... }
+        unpack(raw: Buffer): void { ... }
+    }
+end note
+
+:Call channel.registerMessageType(MyMessage);
+
+:Validate MSGTYPE exists;
+if (MSGTYPE undefined?) then (yes)
+    :throw ChnExcReason.NO_MSG_TYPE;
+    stop
+endif
+
+:Check MSGTYPE < 0xF000;
+if (MSGTYPE >= 0xF000?) then (yes)
+    :throw ChnExcReason.INVALID_MSG_TYPE;
+    note left: System reserved range
+    stop
+endif
+
+:Test instantiation;
+' try
+    :Create test instance\n(new MessageClass());
+' catch (exception)
+    if( exception ) is (catch) then 
+    :throw ChannelException;
+    note left: Constructor must not throw
+    endif
+    stop
+' endtry
+
+:Add to _messageFactories map;
+note left
+    _messageFactories.set(MSGTYPE, MessageClass)
+end note
+
+:Registration complete;
+stop
+
+@enduml
+
+@startuml sending_flow
+!theme plain
+skinparam sequenceMessageAlign center
+
+title Message Sending Flow
+
+actor "Application" as APP
+participant "Channel" as CHAN
+participant "Envelope" as ENV
+participant "Outlet" as OUTLET
+participant "Link" as LINK
+participant "Packet" as PKT
+
+APP -> CHAN : send(message)
+activate CHAN
+
+CHAN -> CHAN : Check isReadyToSend()
+note right
+    - Outlet usable?
+    - TX ring size < window?
+end note
+
+alt Not ready
+    CHAN -> APP : throw ChannelException\n(LINK_NOT_READY)
+end
+
+CHAN -> ENV : Create Envelope
+activate ENV
+ENV -> ENV : Assign sequence number
+note right
+    sequence = _nextSequence++
+    (wraps at 0xFFFF)
+end note
+
+ENV -> ENV : message.pack()
+note right
+    6-byte header:
+    [MSGTYPE(2)][SEQ(2)][LEN(2)][DATA]
+end note
+
+ENV -> ENV : Validate size ≤ MDU
+alt Too large
+    ENV -> CHAN : throw ChnExcReason.TOO_BIG
+    CHAN -> APP : throw ChannelException
+end
+
+ENV --> CHAN : Envelope ready
+deactivate ENV
+
+CHAN -> OUTLET : send(raw)
+activate OUTLET
+OUTLET -> PKT : Create Packet(PacketContext.CHANNEL)
+activate PKT
+PKT -> LINK : Transmit
+LINK --> PKT : Sending...
+PKT --> OUTLET : packet
+deactivate PKT
+OUTLET --> CHAN : packet
+deactivate OUTLET
+
+CHAN -> ENV : Store packet reference
+CHAN -> OUTLET : setPacketDeliveredCallback
+CHAN -> OUTLET : setPacketTimeoutCallback
+
+CHAN -> CHAN : Add to TX ring
+note right
+    Track in-flight message
+    for acknowledgment
+end note
+
+CHAN -> CHAN : Update all timeouts
+note right
+    Adjust based on new
+    queue depth
+end note
+
+CHAN --> APP : envelope
+deactivate CHAN
+
+@enduml
+
+@startuml receiving_flow
+!theme plain
+skinparam sequenceMessageAlign center
+
+title Message Receiving Flow
+
+participant "Link" as LINK
+participant "Outlet" as OUTLET
+participant "Channel" as CHAN
+participant "RX Ring" as RX
+participant "Handlers" as HANDLERS
+actor "Application" as APP
+
+LINK -> OUTLET : Packet received
+activate OUTLET
+OUTLET -> CHAN : _receive(raw)
+deactivate OUTLET
+
+activate CHAN
+CHAN -> CHAN : Unpack header
+note right
+    Extract:
+    - MSGTYPE (2 bytes)
+    - Sequence (2 bytes)
+    - Length (2 bytes)
+end note
+
+CHAN -> CHAN : Look up message factory
+alt Type not registered
+    CHAN -> CHAN : Log warning, drop packet
+    deactivate CHAN
+end
+
+CHAN -> CHAN : Instantiate message
+CHAN -> CHAN : message.unpack(payload)
+
+CHAN -> CHAN : Check sequence number
+note right
+    if (seq < nextRxSequence):
+        Late or duplicate
+    Account for wrap-around
+end note
+
+alt Late/duplicate
+    CHAN -> CHAN : Drop message
+    deactivate CHAN
+end
+
+CHAN -> RX : Emplace in sorted order
+activate RX
+note right
+    Keep RX ring sorted by
+    sequence number for
+    contiguous extraction
+end note
+RX --> CHAN : Message stored
+deactivate RX
+
+CHAN -> CHAN : Extract contiguous messages
+loop While messages at nextRxSequence
+    CHAN -> RX : Remove envelope
+    activate RX
+    RX --> CHAN : envelope
+    deactivate RX
+    
+    CHAN -> HANDLERS : Dispatch to handlers
+    activate HANDLERS
+    loop For each handler
+        HANDLERS -> APP : callback(message)
+        activate APP
+        alt Handler returns true
+            APP --> HANDLERS : true (handled)
+            HANDLERS -> CHAN : Stop dispatch
+        else
+            APP --> HANDLERS : false (continue)
+        end
+        deactivate APP
+    end
+    deactivate HANDLERS
+    
+    CHAN -> CHAN : Increment nextRxSequence
+    note right: Handle wrap-around at 0xFFFF
+end
+
+deactivate CHAN
+
+@enduml
+
+@startuml window_adaptation
+!theme plain
+
+title Adaptive Window Sizing
+
+start
+:Packet delivered successfully;
+
+:Remove from TX ring;
+:Increment window (if < windowMax);
+
+:Measure current RTT;
+
+if (RTT < 180ms?) then (yes)
+    :Increment fastRateRounds;
+    if (fastRateRounds >= 10?) then (yes)
+        :windowMax = 48;
+        :windowMin = 16;
+        :window = 16 (if < 16);
+        note left: Fast rate detected
+    endif
+else if (RTT < 750ms?) then (yes)
+    :Increment mediumRateRounds;
+    if (mediumRateRounds >= 10?) then (yes)
+        :windowMax = 12;
+        :windowMin = 5;
+        :window = 5 (if < 5);
+        note left: Medium rate detected
+    endif
+else (RTT >= 750ms)
+    :Reset fastRateRounds = 0;
+    :Reset mediumRateRounds = 0;
+    note right: Slow rate, keep conservative
+endif
+
+:Try to send pending messages;
+
+stop
+
+@enduml
+
+@startuml timeout_retry
+!theme plain
+
+title Timeout and Retry Mechanism
+
+start
+:Packet timeout triggered;
+
+:Increment tries counter;
+
+if (tries >= maxTries?) then (yes)
+    :Mark message as FAILED;
+    :Remove from TX ring;
+    :Shutdown channel;
+    :outlet.timedOut();
+    note right
+        After 5 attempts,
+        tear down link
+    end note
+    stop
+else (no)
+    :Calculate exponential backoff;
+    note right
+        timeout = 1.5^(tries-1) 
+                × max(RTT × 2.5, 25ms)
+                × (queue_size + 1.5)
+    end note
+    
+    :Decrease window size;
+    if (window > windowMin?) then (yes)
+        :window--;
+    endif
+    
+    :Decrease windowMax;
+    if (windowMax > windowMin + flexibility?) then (yes)
+        :windowMax--;
+    endif
+    
+    :outlet.resend(packet);
+    :Set new timeout callback;
+    :Update all packet timeouts;
+    note right
+        Adjust for new queue depth
+    end note
+    
+    stop
+endif
+
+@enduml
+
+@startuml packet_state_tracking
+!theme plain
+
+state DELIVERED #LightGreen
+state FAILED #LightCoral
+
+title Packet State Tracking
+
+[*] --> NEW : Create envelope
+NEW : Envelope created\nSequence assigned\nNot yet sent
+
+NEW --> SENT : outlet.send()
+SENT : Transmitted\nAwaiting ACK\nIn TX ring\nTimeout active
+
+SENT --> DELIVERED : Receipt delivered
+DELIVERED : ACK received\nRemoved from TX ring\nWindow increased
+
+SENT --> SENT : Timeout (tries < max)
+note on link
+    Retry with exponential
+    backoff, reduce window
+end note
+
+SENT --> FAILED : Timeout (tries >= max)
+FAILED : Max retries exceeded\nChannel shutdown\nLink torn down
+
+DELIVERED --> [*]
+FAILED --> [*]
+
+@enduml
+
+@startuml sequence_wrap
+!theme plain
+
+title Sequence Number Wrap-Around Handling
+
+participant "Channel" as CHAN
+participant "Sender" as SEND
+participant "Receiver" as RECV
+
+note over CHAN
+    16-bit sequence numbers
+    Range: 0x0000 - 0xFFFF
+    Wraps at 0x10000
+end note
+
+== Normal Operation ==
+SEND -> RECV : seq=0xFFFD (65533)
+RECV -> RECV : nextRxSequence=0xFFFD
+RECV -> RECV : Deliver message
+RECV -> RECV : nextRxSequence=0xFFFE
+
+SEND -> RECV : seq=0xFFFE (65534)
+RECV -> RECV : Deliver message
+RECV -> RECV : nextRxSequence=0xFFFF
+
+SEND -> RECV : seq=0xFFFF (65535)
+RECV -> RECV : Deliver message
+RECV -> RECV : nextRxSequence=0x0000
+
+== Wrap-Around ==
+note over CHAN : Sequence wraps to zero
+
+SEND -> RECV : seq=0x0000 (0)
+RECV -> RECV : Check: 0x0000 >= 0x0000? Yes
+RECV -> RECV : Deliver message
+RECV -> RECV : nextRxSequence=0x0001
+
+SEND -> RECV : seq=0x0001 (1)
+RECV -> RECV : Continue normally
+
+== Out-of-Order with Wrap ==
+note over RECV : nextRxSequence=0xFFFE
+
+SEND -> RECV : seq=0x0000 (early packet)
+RECV -> RECV : 0x0000 >= 0xFFFE? No (wrap)
+note right
+    Special case:
+    If seq < nextRx but seq is near zero
+    and nextRx is near 0xFFFF,
+    treat as future packet
+end note
+RECV -> RECV : Add to RX ring (out-of-order)
+
+SEND -> RECV : seq=0xFFFE (fill gap)
+RECV -> RECV : Deliver 0xFFFE
+RECV -> RECV : Check RX ring for contiguous
+RECV -> RECV : Extract and deliver 0xFFFF, 0x0000, 0x0001...
+
+@enduml
+
+@startuml message_handlers
+!theme plain
+skinparam sequenceMessageAlign center
+
+title Message Handler Dispatch
+
+participant "Channel" as CHAN
+participant "Handler 1" as H1
+participant "Handler 2" as H2
+participant "Handler 3" as H3
+
+CHAN -> CHAN : Contiguous message received
+note right
+    Message extracted from
+    RX ring in sequence order
+end note
+
+CHAN -> H1 : callback(message)
+activate H1
+H1 -> H1 : Process message
+alt Handler wants to continue
+    H1 --> CHAN : return false
+    deactivate H1
+    
+    CHAN -> H2 : callback(message)
+    activate H2
+    H2 -> H2 : Process message
+    alt Handler consumes message
+        H2 --> CHAN : return true
+        deactivate H2
+        note right
+            Stop dispatch,
+            message handled
+        end note
+    else
+        H2 --> CHAN : return false
+        deactivate H2
+        
+        CHAN -> H3 : callback(message)
+        activate H3
+        H3 -> H3 : Process message
+        H3 --> CHAN : return true or false
+        deactivate H3
+    end
+else
+    H1 --> CHAN : return true
+    deactivate H1
+    note right: Message consumed, stop
+end
+
+note across
+    Handlers called in registration order
+    First handler returning true stops dispatch
+    Allows layered message processing
+end note
+
+@enduml
+
+@startuml rtt_performance_tiers
+!theme plain
+
+title RTT-Based Performance Tiers
+' rectangle "Remarks" {
+' note 
+' end note
+' }
+
+rectangle "Fast Link\nRTT < 180ms" as FAST {
+    card "Window: 16-48 messages" as FAST_WIN
+    card "After 10 successful rounds:" as FAST_ADAPT
+    card "- windowMax = 48" as FAST_MAX
+    card "- windowMin = 16" as FAST_MIN
+    card "High throughput" as FAST_DESC
+}
+
+rectangle "Medium Link\n180ms ≤ RTT < 750ms" as MEDIUM {
+    card "Window: 5-12 messages" as MED_WIN
+    card "After 10 successful rounds:" as MED_ADAPT
+    card "- windowMax = 12" as MED_MAX
+    card "- windowMin = 5" as MED_MIN
+    card "Balanced performance" as MED_DESC
+}
+
+rectangle "Slow Link\n750ms ≤ RTT < 1.45s" as SLOW {
+    card "Window: 2-5 messages" as SLOW_WIN
+    card "Conservative limits:" as SLOW_ADAPT
+    card "- windowMax = 5" as SLOW_MAX
+    card "- windowMin = 2" as SLOW_MIN
+    card "Low overhead" as SLOW_DESC
+}
+
+rectangle "Very Slow Link\nRTT ≥ 1.45s" as VSLOW {
+    card "Window: 1 message" as VSLOW_WIN
+    card "No pipelining:" as VSLOW_ADAPT
+    card "- windowMax = 1" as VSLOW_MAX
+    card "- windowMin = 1" as VSLOW_MIN
+    card "Minimal congestion" as VSLOW_DESC
+}
+@enduml
+
+@startuml channel_lifecycle
+!theme plain
+
+title Channel Lifecycle
+
+start
+
+:Create Link;
+:Create LinkChannelOutlet;
+:Create Channel;
+
+:Register message types;
+repeat
+    :registerMessageType(MessageClass);
+repeat while (More types?) is (yes)
+-> [no];
+
+:Add message handlers;
+repeat
+    :addMessageHandler(callback);
+repeat while (More handlers?) is (yes)
+-> [no];
+
+:Channel ready;
+
+fork
+    :Sending path;
+    repeat
+        :Application sends message;
+        :Channel queues in TX ring;
+        :Transmit via outlet;
+        :Wait for acknowledgment;
+        :Adapt window size;
+    repeat while (More to send?)
+fork again
+    :Receiving path;
+    repeat
+        :Packet arrives at outlet;
+        :Channel unpacks message;
+        :Add to RX ring;
+        :Extract contiguous messages;
+        :Dispatch to handlers;
+    repeat while (Receiving?)
+end fork
+
+:close() or error;
+
+:Shutdown channel;
+:Clear TX/RX rings;
+:Cancel all timeouts;
+:Tear down outlet;
+
+stop
+
+note right
+    Channel manages full
+    lifecycle from creation
+    to graceful shutdown
+end note
+
+@enduml

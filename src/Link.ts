@@ -41,7 +41,8 @@ import {
   Direction,
   Prove,
 } from "./Destination";
-import { Packet, PacketType, PacketContext, PacketReceipt, PacketReceiptStatus } from "./Packet";
+import { Packet, PacketType, PacketContext, PacketReceiptStatus } from "./Packet";
+import type { PacketReceipt } from "./Packet";
 import { Resource, ResourceAdvertisement, ResourceStatus } from "./Resource";
 import { Transport } from "./Transport";
 import { Reticulum } from "./Reticulum";

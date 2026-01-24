@@ -1,0 +1,65 @@
+sequenceDiagram
+    participant AI as AutoInterface
+    participant Net as Network (Multicast)
+    participant RA as Remote Node A
+    participant RB as Remote Node B
+    participant Peer as AutoInterfacePeer
+
+    Note over AI: Initialization Phase
+    AI->>AI: Enumerate network interfaces
+    AI->>AI: Find link-local IPv6 addresses
+    AI->>AI: Compute multicast address<br/>from group_id hash
+    AI->>AI: Create discovery sockets<br/>(multicast + unicast)
+    AI->>AI: Create data sockets (port 42671)
+
+    Note over AI,Net: Discovery Phase (Every 1.6s)
+    loop Announce Interval
+        AI->>Net: Send multicast beacon<br/>ff12::xxxx:xxxx:xxxx:xxxx<br/>port 29716
+        Note right of AI: Beacon = hash(group_id + local_address)
+    end
+
+    Note over Net,RB: Remote Nodes Listening
+    Net->>RA: Multicast beacon received
+    RA->>RA: Verify hash(group_id + sender_addr)
+    alt Valid Group Hash
+        RA->>AI: Send unicast response<br/>port 29717
+        Note right of RA: Response = hash(group_id + own_address)
+    else Invalid Group Hash
+        RA->>RA: Discard packet
+    end
+
+    Net->>RB: Multicast beacon received
+    RB->>RB: Verify group hash
+    RB->>AI: Send unicast response
+
+    Note over AI: Peer Registration
+    AI->>AI: Receive response from RA<br/>at fe80::a1
+    alt New Peer
+        AI->>AI: Create peer record<br/>{addr, ifname, lastHeard}
+        AI->>Peer: Spawn AutoInterfacePeer<br/>for fe80::a1
+        Peer->>Peer: Initialize peer interface<br/>Set online = true
+        AI->>AI: Register in spawnedInterfaces
+        AI->>AI: Add to Transport layer
+    else Existing Peer
+        AI->>AI: Update lastHeard timestamp
+    end
+
+    AI->>AI: Receive response from RB<br/>at fe80::b2
+    AI->>Peer: Spawn AutoInterfacePeer<br/>for fe80::b2
+
+    Note over AI,Peer: Bidirectional Discovery
+    loop Reverse Peering (Every 5.2s)
+        AI->>RA: Send unicast beacon<br/>to fe80::a1 port 29717
+        AI->>RB: Send unicast beacon<br/>to fe80::b2 port 29717
+    end
+
+    Note over AI,Peer: Multicast Echo Detection
+    AI->>Net: Send multicast beacon
+    Net->>AI: Echo received (own address)
+    AI->>AI: Update multicastEchoes[ifname]
+    AI->>AI: Confirm carrier present
+
+    Note over AI: Peer Active State
+    Peer->>RA: Ready for data exchange
+    RA->>Peer: Data packets (UDP port 42671)
+    Peer->>AI: Forward to Transport layer

@@ -1,0 +1,95 @@
+flowchart TB
+    subgraph Outgoing["Outgoing Data Flow"]
+        OutStart([Transport.outbound]) --> OutCheckOnline{Interface<br/>online?}
+        OutCheckOnline -->|No| OutDrop[Drop Packet<br/>Return]
+        OutCheckOnline -->|Yes| OutCheckConn{Connection<br/>exists?}
+        OutCheckConn -->|No| OutDrop
+        OutCheckConn -->|Yes| OutProcess[processOutgoing called]
+        
+        OutProcess --> OutEscape[HDLC.escape<br/>0x7E → 0x7D 0x5E<br/>0x7D → 0x7D 0x5D]
+        OutEscape --> OutFrame[Add FLAG Bytes<br/>0x7E + escaped + 0x7E]
+        OutFrame --> OutWrite[connection.write]
+        OutWrite --> OutResult{Write<br/>Success?}
+        OutResult -->|Yes| OutIncrement[Increment txb counter]
+        OutResult -->|No| OutError[Log Error<br/>Set online=false]
+        
+        OutIncrement --> OutDone([Complete])
+        OutError --> OutDone
+        OutDrop --> OutDone
+    end
+
+    subgraph Incoming["Incoming Data Flow"]
+        InStart([Socket Receives Bytes]) --> InEvent[connection emits 'data']
+        InEvent --> InHandle[handleData called]
+        InHandle --> InAppend[Append to framebuffer array]
+        InAppend --> InProcess[processFrames called]
+        
+        InProcess --> InCheckSize{Buffer size<br/>< 1MB?}
+        InCheckSize -->|No| InOverflow[Log Warning<br/>Clear framebuffer]
+        InCheckSize -->|Yes| InFindStart[Find FLAG byte]
+        
+        InFindStart --> InFoundStart{FLAG<br/>found?}
+        InFoundStart -->|No| InWaitMore[Wait for More Data]
+        InFoundStart -->|Yes| InFindEnd[Find Next FLAG]
+        
+        InFindEnd --> InFoundEnd{Second FLAG<br/>found?}
+        InFoundEnd -->|No| InWaitMore
+        InFoundEnd -->|Yes| InCheckEmpty{Frame<br/>empty?}
+        
+        InCheckEmpty -->|Yes| InRemoveFlags[Remove FLAGS<br/>Continue]
+        InCheckEmpty -->|No| InExtract[Extract Frame<br/>Between FLAGS]
+        
+        InExtract --> InUnescape[HDLC.unescape<br/>0x7D 0x5E → 0x7E<br/>0x7D 0x5D → 0x7D]
+        InUnescape --> InValidate{Frame<br/>valid?}
+        InValidate -->|No| InRemoveFlags
+        InValidate -->|Yes| InForward[processIncoming]
+        
+        InForward --> InIncrement[Increment rxb counter]
+        InIncrement --> InTransport[transport.inbound<br/>data, interface]
+        InTransport --> InRemove[Remove Processed<br/>Frame from Buffer]
+        
+        InRemove --> InCheckMore{More<br/>FLAGS?}
+        InCheckMore -->|Yes| InFindStart
+        InCheckMore -->|No| InDone([Complete])
+        
+        InRemoveFlags --> InCheckMore
+        InOverflow --> InDone
+        InWaitMore --> InDone
+    end
+
+    subgraph HDLCExample["HDLC Framing Example"]
+        direction LR
+        ExOrig[Original: 01 02 7E 03] --> ExEscape[Escaped: 01 02 7D 5E 03]
+        ExEscape --> ExFramed[Framed: 7E 01 02 7D 5E 03 7E]
+        ExFramed --> ExTransmit[Transmitted]
+        
+        ExReceive[Received: 7E 01 02 7D 5E 03 7E] --> ExDetect[Detect FLAGS]
+        ExDetect --> ExUnframe[Extract: 01 02 7D 5E 03]
+        ExUnframe --> ExUnescape[Unescape: 01 02 7E 03]
+        ExUnescape --> ExDeliver[Deliver to Transport]
+    end
+
+    subgraph BufferMgmt["Framebuffer Management"]
+        BufStart[New Bytes Arrive] --> BufAppend[Append to Array]
+        BufAppend --> BufScan[Scan for Complete Frames]
+        BufScan --> BufProcess[Process Complete Frames]
+        BufProcess --> BufRemove[Remove Processed Bytes]
+        BufRemove --> BufCompact[Compact Buffer<br/>splice 0, frameEnd+1]
+        BufCompact --> BufCheck{Buffer<br/>> 1MB?}
+        BufCheck -->|Yes| BufClear[Clear Buffer<br/>Log Warning]
+        BufCheck -->|No| BufReady[Ready for Next Frame]
+    end
+
+    style OutStart fill:#c8e6c9,stroke:#2e7d32,stroke-width:2px
+    style OutDone fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px
+    style OutIncrement fill:#a5d6a7,stroke:#388e3c,stroke-width:2px
+    style OutError fill:#ef9a9a,stroke:#d32f2f,stroke-width:2px
+    style OutDrop fill:#ffccbc,stroke:#d84315,stroke-width:2px
+    
+    style InStart fill:#c8e6c9,stroke:#2e7d32,stroke-width:2px
+    style InDone fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px
+    style InTransport fill:#a5d6a7,stroke:#388e3c,stroke-width:2px
+    style InOverflow fill:#ef9a9a,stroke:#d32f2f,stroke-width:2px
+    
+    style HDLCExample fill:#fff9c4,stroke:#f57f17,stroke-width:2px
+    style BufferMgmt fill:#e1f5ff,stroke:#01579b,stroke-width:2px

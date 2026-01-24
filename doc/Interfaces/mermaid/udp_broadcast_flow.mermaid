@@ -1,0 +1,88 @@
+flowchart TD
+    Start([Node Startup])
+    
+    subgraph Init["1. Interface Initialization"]
+        CreateInt[Create UDPInterface]
+        SetBind[Set Bind: 0.0.0.0:4242]
+        SetForward[Set Forward: 255.255.255.255:4242]
+        BindSocket[Bind Socket to Port]
+        EnableBcast[Enable Broadcast Mode]
+        Online[Set Online = true]
+        
+        CreateInt --> SetBind
+        SetBind --> SetForward
+        SetForward --> BindSocket
+        BindSocket --> EnableBcast
+        EnableBcast --> Online
+    end
+
+    subgraph Announce["2. Broadcast Announcement"]
+        PrepareAnn[Prepare Announce Packet<br/>Contains: Identity, Destination]
+        SelectInt[Transport Selects<br/>UDP Interface]
+        ProcessOut[processOutgoing packet]
+        SendDgram[socket.send to<br/>255.255.255.255:4242]
+        TxCounter[Update txb Counter]
+        Broadcast[Broadcast to All<br/>Hosts on Subnet]
+        
+        PrepareAnn --> SelectInt
+        SelectInt --> ProcessOut
+        ProcessOut --> SendDgram
+        SendDgram --> TxCounter
+        TxCounter --> Broadcast
+    end
+
+    subgraph Receive["3. Peer Receives Broadcast"]
+        RecvDgram[Peer Socket Receives<br/>Datagram]
+        MsgEvent[message Event Fired]
+        ProcessIn[processIncoming data]
+        RxCounter[Update rxb Counter]
+        TransportIn[transport.inbound]
+        ParseAnn[Parse Announce Packet]
+        ExtractId[Extract Sender Identity]
+        UpdateTable[Update Announce Table<br/>Add/Update Peer Entry]
+        
+        RecvDgram --> MsgEvent
+        MsgEvent --> ProcessIn
+        ProcessIn --> RxCounter
+        RxCounter --> TransportIn
+        TransportIn --> ParseAnn
+        ParseAnn --> ExtractId
+        ExtractId --> UpdateTable
+    end
+
+    subgraph Response["4. Discovery Response"]
+        PeerDiscovered[Peer Discovered]
+        AddRoute[Add Route to Peer]
+        PrepareResp[Prepare Response Packet]
+        DirectComm[Switch to Direct<br/>Communication]
+        
+        UpdateTable --> PeerDiscovered
+        PeerDiscovered --> AddRoute
+        AddRoute --> PrepareResp
+        PrepareResp --> DirectComm
+    end
+
+    subgraph Periodic["5. Periodic Beacons"]
+        Timer[30-60 Second Timer]
+        CheckOnline{Interface<br/>Online?}
+        ReAnnounce[Re-broadcast Announcement]
+        Skip[Skip Announcement]
+        
+        Timer --> CheckOnline
+        CheckOnline -->|Yes| ReAnnounce
+        CheckOnline -->|No| Skip
+        ReAnnounce --> SendDgram
+        Skip --> Timer
+    end
+
+    Start --> CreateInt
+    Online --> PrepareAnn
+    DirectComm --> Timer
+    Timer -.repeat.-> Timer
+
+    style Init fill:#e1f5ff,stroke:#01579b,stroke-width:3px
+    style Announce fill:#fff3e0,stroke:#e65100,stroke-width:3px
+    style Receive fill:#f3e5f5,stroke:#4a148c,stroke-width:3px
+    style Response fill:#e8f5e9,stroke:#1b5e20,stroke-width:3px
+    style Periodic fill:#fce4ec,stroke:#880e4f,stroke-width:3px
+    style Start fill:#c8e6c9,stroke:#2e7d32,stroke-width:2px

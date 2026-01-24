@@ -1,0 +1,90 @@
+graph TB
+    subgraph "Outbound Data Path"
+        O1[Transport.outbound] --> O2[AX25KISS.processOutgoing]
+        O2 --> O3{Interface<br/>Ready?}
+        O3 -->|Yes| O4[Build AX.25 Header]
+        O3 -->|No| O5[Queue Packet]
+        
+        O4 --> O6[Encode Destination<br/>Callsign + SSID]
+        O6 --> O7[Encode Source<br/>Callsign + SSID]
+        O7 --> O8[Add Control Field<br/>0x03 UI]
+        O8 --> O9[Add PID Field<br/>0xF0 No Layer 3]
+        O9 --> O10[Append Payload Data]
+        O10 --> O11[Complete Frame<br/>16 byte header + data]
+        
+        O11 --> O12[KISS Escape Data]
+        O12 --> O13[Add KISS Frame<br/>FEND + 0x00 + data + FEND]
+        O13 --> O14[Write to Connection]
+        O14 --> O15[TNC Transmits via Radio]
+        
+        O15 --> O16{Flow Control?}
+        O16 -->|Yes| O17[Wait CMD_READY]
+        O16 -->|No| O18[Complete]
+        O17 --> O19[Process Queue]
+        O19 --> O5
+    end
+    
+    subgraph "Inbound Data Path"
+        I1[Radio Reception] --> I2[TNC Receives AX.25]
+        I2 --> I3[TNC Encodes KISS]
+        I3 --> I4[Connection 'data' Event]
+        
+        I4 --> I5[KISS Parser]
+        I5 --> I6{Parse Byte}
+        I6 -->|FEND| I7{In Frame?}
+        I6 -->|FESC| I8[Set Escape]
+        I6 -->|Data| I9[Process Data]
+        
+        I7 -->|Yes| I10[Frame Complete]
+        I7 -->|No| I11[Frame Start]
+        
+        I10 --> I12{Command?}
+        I12 -->|CMD_DATA| I13[Parse AX.25 Header]
+        I12 -->|CMD_READY| I14[Flow Control Ready]
+        
+        I13 --> I15[Validate Header<br/>16 bytes minimum]
+        I15 --> I16{Valid?}
+        I16 -->|Yes| I17[Extract Payload<br/>Skip header]
+        I16 -->|No| I18[Discard Frame]
+        I17 --> I19[Transport.inbound]
+        
+        I8 --> I20{Next Byte?}
+        I20 -->|TFEND| I21[Add FEND]
+        I20 -->|TFESC| I22[Add FESC]
+        I21 --> I23[Continue]
+        I22 --> I23
+        
+        I9 --> I24{First Byte?}
+        I24 -->|Yes| I25[Set Command]
+        I24 -->|No| I26[Add to Buffer]
+        I25 --> I23
+        I26 --> I23
+        I23 --> I5
+        I14 --> I19
+    end
+    
+    subgraph "State Machine"
+        S1[kissState.inFrame]
+        S2[kissState.escape]
+        S3[kissState.command]
+        S4[kissState.dataBuffer]
+        S5[interfaceReady]
+        S6[flowControl]
+        S7[packetQueue]
+    end
+    
+    I5 -.-> S1
+    I5 -.-> S2
+    I5 -.-> S3
+    I5 -.-> S4
+    O3 -.-> S5
+    O16 -.-> S6
+    O5 -.-> S7
+    I14 -.-> S5
+    
+    style O2 fill:#e1f5ff
+    style I13 fill:#e1f5ff
+    style O4 fill:#e8f5e9
+    style I13 fill:#e8f5e9
+    style O12 fill:#fff4e1
+    style I5 fill:#fff4e1

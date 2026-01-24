@@ -1,0 +1,1352 @@
+@startuml architecture
+!theme plain
+skinparam componentStyle rectangle
+
+package "Resource System" {
+  [Resource] as RES
+  [ResourceAdvertisement] as ADV
+}
+
+package "Core Dependencies" {
+  [Link] as LNK
+  [Packet] as PKT
+  [Transport] as TRN
+  [Cryptography] as CRY
+}
+
+package "Data Handling" {
+  [Compression] as COMP
+  [FileSystem] as FS
+}
+
+RES --> LNK : transferred over
+RES --> PKT : sends parts as packets
+RES --> ADV : creates advertisement
+RES --> TRN : uses for routing
+RES --> CRY : encrypts/hashes
+RES --> COMP : compresses data
+RES --> FS : persists to storage
+
+ADV --> PKT : sent as RESOURCE_ADV packet
+
+note right of RES
+  Core resource class
+  - Advertisement
+  - Hashmap generation
+  - Part transmission
+  - Flow control
+  - Proof generation
+end note
+
+note right of ADV
+  Advertisement format
+  - Resource metadata
+  - Size, compression flags
+  - Hashmap information
+end note
+
+@enduml
+
+@startuml resource_lifecycle
+!theme plain
+skinparam state {
+  BackgroundColor<<sender>> LightBlue
+  BackgroundColor<<receiver>> LightGreen
+  BackgroundColor<<active>> Yellow
+  BackgroundColor<<complete>> Green
+  BackgroundColor<<failed>> Red
+}
+
+[*] --> NONE : new Resource()
+
+NONE --> QUEUED : constructor (outgoing)
+QUEUED : Data loaded
+QUEUED : Not yet advertised
+
+QUEUED --> ADVERTISED : advertise()
+ADVERTISED : Advertisement sent
+ADVERTISED : Awaiting request
+
+NONE --> ADVERTISED : accept() (incoming)
+ADVERTISED : Accepted advertisement
+ADVERTISED : Ready to receive
+
+ADVERTISED --> TRANSFERRING : first request/part
+TRANSFERRING : Parts flowing
+TRANSFERRING : Window control active
+TRANSFERRING : Watchdog running
+
+TRANSFERRING --> AWAITING_PROOF : all parts sent (sender)
+AWAITING_PROOF : Sender waiting
+AWAITING_PROOF : Proof timeout running
+
+TRANSFERRING --> ASSEMBLING : all parts received (receiver)
+ASSEMBLING : Decrypting
+ASSEMBLING : Decompressing
+ASSEMBLING : Validating hash
+
+AWAITING_PROOF --> COMPLETE : proof received
+ASSEMBLING --> COMPLETE : assembly success
+COMPLETE : Transfer successful
+COMPLETE : Callbacks invoked
+COMPLETE --> [*]
+
+QUEUED --> FAILED : error
+ADVERTISED --> FAILED : timeout/cancel
+TRANSFERRING --> FAILED : max retries
+AWAITING_PROOF --> FAILED : proof timeout
+ASSEMBLING --> CORRUPT : hash mismatch
+FAILED --> [*]
+CORRUPT --> [*]
+
+note right of TRANSFERRING
+  Active transfer state
+  - Request/response cycle
+  - Adaptive windowing
+  - RTT measurement
+  - Retry management
+end note
+
+note right of COMPLETE
+  Success conditions
+  - All parts received/sent
+  - Hash validated
+  - Proof confirmed
+end note
+
+@enduml
+
+@startuml outgoing_resource_creation
+!theme plain
+start
+
+:Application creates Resource;
+note right
+  new Resource(
+    data,
+    link,
+    callback,
+    progressCallback,
+    autoCompress
+  )
+end note
+
+:Set initiator = true;
+:Set status = QUEUED;
+:Load data;
+
+if (Data is file path?) then (yes)
+  :Open file stream;
+  :Get file size;
+else (Buffer)
+  :Use data buffer;
+  :Get buffer length;
+endif
+
+:totalSize = data length;
+:uncompressedSize = data length;
+
+if (autoCompress enabled?) then (yes)
+  if (Size <= autoCompressLimit?) then (yes)
+    :Compress data with bzip2;
+    :Set compressed = true;
+    :compressedSize = compressed length;
+  endif
+endif
+
+if (hasMetadata?) then (yes)
+  :Pack metadata with msgpack;
+  :Add 3-byte size prefix;
+  :Prepend to data;
+endif
+
+:Add 4-byte random hash;
+:Encrypt data with link;
+:Set encrypted = true;
+
+:Calculate total parts;
+:size = encrypted length;
+:totalParts = ceil(size / SDU);
+
+:Generate hashmap;
+partition "Hashmap Generation" {
+  repeat
+    :Generate random hash;
+    :Calculate resource hash;
+    :Create collision guard list;
+    
+    repeat
+      :Extract part data (SDU bytes);
+      :Calculate map hash (4 bytes);
+      
+      if (Map hash collision?) then (yes)
+        :Break and regenerate;
+      else (no)
+        :Add to collision guard;
+        :Create packet for part;
+        :Pack packet;
+        :Store map hash in packet;
+        :Add to parts array;
+        :Add map hash to hashmap;
+      endif
+    repeat while (More parts?)
+    
+  repeat while (Collision detected?)
+}
+
+:Convert hashmap to array;
+
+stop
+
+@enduml
+
+@startuml incoming_resource_creation
+!theme plain
+start
+
+:Receive RESOURCE_ADV packet;
+
+:Unpack ResourceAdvertisement;
+note right
+  Extract:
+  - Resource hash
+  - Size
+  - Flags (compressed, encrypted, etc)
+  - Metadata presence
+  - Segment information
+  - Hashmap entries
+end note
+
+:Check if already exists;
+if (Already transferring?) then (yes)
+  :Log duplicate advertisement;
+  stop
+endif
+
+:Create Resource instance;
+:Set initiator = false;
+:Set status = ADVERTISED;
+:Copy advertisement data;
+
+:size = advertised size;
+:totalParts = advertised parts;
+:compressed = adv.compressed;
+:hasMetadata = adv.hasMetadata;
+
+:Initialize parts array;
+:parts = Array(totalParts);
+:Fill with undefined;
+
+:receivedCount = 0;
+:outstandingParts = 0;
+
+if (Storage path provided?) then (yes)
+  :Set storagepath;
+  if (Has metadata?) then (yes)
+    :Set metaStoragepath;
+  endif
+endif
+
+:Start watchdog;
+:Set status = TRANSFERRING;
+
+:Request first window;
+
+stop
+
+@enduml
+
+@startuml advertisement_flow
+!theme plain
+start
+
+:advertise() called;
+
+if (Already advertised?) then (yes)
+  stop
+endif
+
+:Create ResourceAdvertisement;
+partition "Advertisement Data" {
+  :Set transfer size (t);
+  :Set total size (d);
+  :Set resource hash (h);
+  :Set random hash (r);
+  :Set flags;
+  note right
+    Flags:
+    - Compressed
+    - Encrypted
+    - Has metadata
+    - Split transfer
+  end note
+  :Set hashmap entries (m);
+  :Set segment info (l, q);
+}
+
+:Pack advertisement with msgpack;
+note right 
+  msgpack structure:
+  [t, d, h, r, flags, m, l, q]
+end note
+:Create RESOURCE_ADV packet;
+:Set context = RESOURCE_ADV;
+
+:Send advertisement packet;
+:Store advertisementPacket;
+:advSent = current time;
+
+if (Create receipt?) then (yes)
+  :Set delivery callback;
+  :Set timeout callback;
+endif
+
+:Set status = ADVERTISED;
+:retriesLeft = maxAdvRetries;
+
+stop
+
+
+
+@enduml
+
+@startuml part_request_flow
+!theme plain
+start
+
+:requestNext() called;
+
+:Calculate consecutive height;
+note right
+  Find highest index where all
+  preceding parts are received
+end note
+
+:Set receiverMinConsecutiveHeight;
+
+:Initialize request data;
+:hashmapExhausted = NOT_EXHAUSTED;
+:requestedHashes = empty;
+:outstanding = 0;
+
+:pn = consecutive height;
+:i = 0;
+
+repeat
+  if (Part already received?) then (yes)
+    :Skip this part;
+  else (no)
+    if (Have hashmap entry?) then (yes)
+      :Get part hash from hashmap;
+      :Add to requestedHashes;
+      :outstanding++;
+      :i++;
+    else (no hashmap)
+      :Set hashmapExhausted = EXHAUSTED;
+      :waitingForHmu = true;
+      :Break loop;
+    endif
+  endif
+  
+  :pn++;
+  
+repeat while (i < window AND not exhausted?)
+
+if (Hashmap exhausted?) then (yes)
+  :Include last known map hash;
+endif
+
+:Build request packet;
+note right
+  [1 byte: exhausted flag]
+  [4 bytes: last map hash (if exhausted)]
+  [32 bytes: resource hash]
+  [N*4 bytes: requested map hashes]
+end note
+
+:Send RESOURCE_REQ packet;
+:reqSent = current time;
+:outstandingParts = outstanding;
+
+stop
+
+@enduml
+
+@startuml part_transmission_flow
+!theme plain
+start
+
+:Receive RESOURCE_REQ packet;
+
+:Parse request;
+partition "Request Parsing" {
+  :Extract exhausted flag;
+  :Extract resource hash;
+  :Extract requested map hashes;
+}
+
+if (First request?) then (yes)
+  :Calculate RTT;
+  :rtt = now - advSent;
+  :Set status = TRANSFERRING;
+  :Start watchdog;
+endif
+
+:Update receiverMinConsecutiveHeight;
+
+if (Wants more hashmap?) then (yes)
+  :Send hashmap update;
+  partition "Hashmap Update" {
+    :Find last map hash position;
+    :Extract next chunk of hashmap;
+    :Pack with msgpack;
+    :Send RESOURCE_HMU packet;
+  }
+endif
+
+:Define search scope;
+:searchStart = receiverMinConsecutiveHeight;
+:searchEnd = searchStart + COLLISION_GUARD_SIZE;
+
+:Match requested hashes to parts;
+note right
+  Search within collision guard
+  window for matching map hashes
+end note
+
+repeat
+  :Get next requested part;
+  
+  if (Part already sent?) then (yes)
+    :Resend part;
+  else (no)
+    :Send part;
+  endif
+  
+  :Update lastPartSent;
+  :sentParts++;
+  
+repeat while (More requested parts?)
+
+if (All parts sent?) then (yes)
+  :Set status = AWAITING_PROOF;
+endif
+
+stop
+
+@enduml
+
+@startuml part_reception_flow
+!theme plain
+start
+
+:Receive RESOURCE packet;
+
+if (receiveLock active?) then (yes)
+  :Drop packet;
+  note right
+    Prevent concurrent
+    part processing
+  end note
+  stop
+endif
+
+:Set receiveLock = true;
+:receivingPart = true;
+
+:Extract part data;
+:Calculate map hash;
+
+:Find matching hashmap entry;
+note right
+  Search hashmap for
+  matching 4-byte hash
+end note
+
+if (Map hash found?) then (no)
+  :Release lock;
+  :Log unknown part;
+  stop
+endif
+
+:Get part index;
+
+if (Part already received?) then (yes)
+  :Release lock;
+  :Log duplicate;
+  stop
+endif
+
+:Store part data at index;
+:receivedCount++;
+:rttRxdBytes += part size;
+
+:Calculate progress;
+:progress = receivedCount / totalParts;
+
+if (Progress callback set?) then (yes)
+  :Invoke progressCallback;
+endif
+
+if (All parts received?) then (yes)
+  :Set status = ASSEMBLING;
+  :Assemble resource;
+endif
+
+:Release receiveLock;
+:receivingPart = false;
+
+stop
+
+@enduml
+
+@startuml hashmap_update_flow
+!theme plain
+start
+
+:Receive RESOURCE_HMU packet;
+
+:lastActivity = now;
+:retriesLeft = maxRetries;
+
+:Extract resource hash;
+:Decode msgpack payload;
+
+partition "Update Data" {
+  :segmentHash = update[0];
+  :hashmapChunk = update[1];
+}
+
+:Validate segmentHash matches;
+
+if (Hash mismatch?) then (yes)
+  :Log error;
+  :Cancel resource;
+  stop
+endif
+
+:Extend hashmap array;
+note right
+  Append new map hashes
+  to existing hashmap
+end note
+
+repeat
+  :Extract 4-byte map hash;
+  :Add to hashmap;
+  :hashmapHeight++;
+repeat while (More hashes in chunk?)
+
+:waitingForHmu = false;
+:hmuRetryOk = true;
+
+if (Not assembling?) then (yes)
+  :Request next parts;
+endif
+
+stop
+
+@enduml
+
+@startuml assembly_flow
+!theme plain
+start
+
+:assemble() called;
+
+if (Already failed?) then (yes)
+  stop
+endif
+
+:Set status = ASSEMBLING;
+
+:Concatenate all parts;
+:stream = concat(parts);
+
+if (Encrypted?) then (yes)
+  :Decrypt with link;
+  :data = link.decrypt(stream);
+endif
+
+:Extract random hash;
+:randomHash = data[0:4];
+:Strip random hash from data;
+
+if (Compressed?) then (yes)
+  :Decompress with bzip2;
+  :data = decompress(data);
+endif
+
+:Calculate hash;
+:calculatedHash = hash(data + randomHash);
+
+if (Hash matches advertised?) then (no)
+  :Set status = CORRUPT;
+  :Log hash mismatch;
+  :Invoke callback;
+  stop
+endif
+
+if (Has metadata AND first segment?) then (yes)
+  partition "Metadata Extraction" {
+    :Read 3-byte metadata size;
+    :Extract metadata;
+    :Write to metaStoragepath;
+    :Strip metadata from data;
+  }
+endif
+
+if (Storage path set?) then (yes)
+  :Append data to file;
+  :Replace data with file stream;
+else (no)
+  :Keep data in memory;
+endif
+
+:Set status = COMPLETE;
+
+if (Multi-segment transfer?) then (yes)
+  if (More segments remaining?) then (yes)
+    :Prepare next segment;
+    stop
+  endif
+endif
+
+:Invoke callback;
+:Send proof;
+
+stop
+
+@enduml
+
+@startuml proof_flow
+!theme plain
+start
+
+:prove() called;
+
+if (Not initiator?) then (yes)
+  :Calculate proof;
+  note right
+    proof = hash(data + resourceHash)
+    
+    Proof validates receiver
+    successfully assembled and
+    verified the complete resource
+  end note
+  
+  :Create RESOURCE_PRF packet;
+  :Set destination to link;
+  :Send proof packet;
+  
+  :Log proof sent;
+  
+  stop
+else (initiator/sender)
+  :Ignore (sender doesn't prove);
+  stop
+endif
+
+@enduml
+
+@startuml proof_validation_flow
+!theme plain
+start
+
+:Receive RESOURCE_PRF packet;
+
+:Extract proof from packet;
+
+:Calculate expected proof;
+note right
+  expectedProof was calculated
+  during resource creation as
+  hash(data + resourceHash)
+end note
+
+if (Proof matches expected?) then (yes)
+  :Set status = COMPLETE;
+  :concludedAt = now;
+  
+  if (Callback set?) then (yes)
+    :Invoke callback;
+  endif
+  
+  if (Multi-segment?) then (yes)
+    if (More segments?) then (yes)
+      :Advertise next segment;
+    endif
+  endif
+  
+  :Log transfer complete;
+  
+else (no match)
+  :Log invalid proof;
+  :Cancel resource;
+endif
+
+stop
+
+@enduml
+
+@startuml window_management_flow
+!theme plain
+start
+
+:Window control active;
+
+:Initial state;
+note right
+  window = 4
+  windowMax = 10 (slow)
+  windowMin = 2
+end note
+
+repeat
+  :Transfer parts;
+  
+  if (Parts delivered successfully?) then (yes)
+    if (window < windowMax?) then (yes)
+      :window++;
+    endif
+    
+    :Measure transfer rate;
+    note right
+      Rate categories:
+      - Fast: RTT < 180ms
+      - Medium: 180ms-750ms
+      - Slow: > 750ms
+      - Very slow: < 2 Kbps
+    end note
+    
+    if (RTT < 0.18s?) then (fast)
+      :fastRateRounds++;
+      
+      if (fastRateRounds >= threshold?) then (yes)
+        :windowMax = 75;
+        :windowMin = 16;
+      endif
+      
+    else if (RTT < 0.75s?) then (medium)
+      :windowMax = 12;
+      :windowMin = 5;
+      
+    else (slow)
+      :windowMax = 10;
+      :windowMin = 2;
+    endif
+    
+  else (timeout/retry)
+    if (window > windowMin?) then (yes)
+      :window--;
+    endif
+    
+    if (windowMax > windowMin + flexibility?) then (yes)
+      :windowMax--;
+    endif
+  endif
+  
+repeat while (Transfer active?)
+
+stop
+
+@enduml
+
+@startuml watchdog_flow
+!theme plain
+start
+
+:Start watchdog;
+:watchdogJobId++;
+
+repeat
+  if (Status changed?) then (yes)
+    switch (Status?)
+    case (TRANSFERRING)
+      :Monitor transfer progress;
+      
+      if (Timeout exceeded?) then (yes)
+        :retriesLeft--;
+        
+        if (retriesLeft > 0?) then (yes)
+          if (Initiator?) then (yes)
+            :Retransmit last parts;
+          else (receiver)
+            :Re-request parts;
+          endif
+        else (exhausted)
+          :Set status = FAILED;
+          :Invoke callback;
+        endif
+      endif
+      
+    case (AWAITING_PROOF)
+      :Monitor proof timeout;
+      
+      if (Proof timeout?) then (yes)
+        :Set status = FAILED;
+        :Invoke callback;
+      endif
+      
+    case (COMPLETE)
+      :Stop watchdog;
+      stop
+      
+    case (FAILED)
+      :Stop watchdog;
+      stop
+    endswitch
+  endif
+  
+  :Calculate sleep time;
+  note right
+    Based on:
+    - RTT
+    - Outstanding parts
+    - Window size
+    - Retry state
+  end note
+  
+  :Sleep;
+  
+repeat while (Resource active?)
+
+@enduml
+
+@startuml compression_flow
+!theme plain
+start
+
+:Check autoCompress option;
+
+if (autoCompress disabled?) then (yes)
+  :Skip compression;
+  :compressed = false;
+  stop
+endif
+
+:Get data size;
+
+if (Size > autoCompressLimit?) then (yes)
+  :Skip compression;
+  note right
+    Data too large
+    Default limit: 64 MB
+  end note
+  :compressed = false;
+  stop
+endif
+
+:Compress with bzip2;
+:compressedData = bzip2(data);
+:compressedSize = compressed length;
+
+:Calculate compression ratio;
+note right
+  Typically effective for:
+  - Text data
+  - JSON/XML
+  - Repeated patterns
+  
+  Not effective for:
+  - Already compressed (images, video)
+  - Encrypted data
+  - Random data
+end note
+:ratio = compressedSize / originalSize;
+
+if (Compression effective?) then (yes)
+  :Use compressed data;
+  :compressed = true;
+  :uncompressedSize = original size;
+  :size = compressed size;
+else (no benefit)
+  :Use original data;
+  :compressed = false;
+endif
+
+stop
+
+@enduml
+
+@startuml multi_segment_flow
+!theme plain
+start
+
+:Create large resource;
+:totalSize > MAX_EFFICIENT_SIZE;
+
+:Calculate segments needed;
+:totalSegments = ceil(size / MAX_EFFICIENT_SIZE);
+
+:Set split = true;
+:segmentIndex = 1;
+
+repeat
+  :Prepare segment data;
+  note right
+    Each segment:
+    - Max 1 MB - 1 byte
+    - Independent transfer
+    - Own hashmap
+    - Shares original hash
+  end note
+  :segmentData = data.slice(offset, offset + segmentSize);
+  
+  if (First segment?) then (yes)
+    :Include metadata;
+    :hasMetadata = true;
+  else (subsequent)
+    :No metadata;
+    :hasMetadata = false;
+  endif
+  
+  :Create Resource for segment;
+  :Set segmentIndex;
+  :Set totalSegments;
+  :Set originalHash;
+  
+  :Advertise segment;
+  :Wait for completion;
+  
+  if (Segment failed?) then (yes)
+    :Cancel entire transfer;
+    stop
+  endif
+  
+  :segmentIndex++;
+  :offset += segmentSize;
+  
+repeat while (More segments?)
+
+:All segments complete;
+:Invoke final callback;
+
+stop
+
+@enduml
+
+@startuml metadata_handling_flow
+!theme plain
+start
+
+:Resource has metadata;
+:hasMetadata = true;
+
+if (Outgoing resource?) then (yes)
+  partition "Sender Metadata" {
+    :Pack metadata with msgpack;
+    note right
+      Metadata can contain:
+      - Filename
+      - File attributes
+      - Timestamps
+      - Custom application data
+      
+      Max size: 16 MB
+    end note
+    :packedMetadata = encode(metadata);
+    
+    :Get metadata size;
+    :metadataSize = packed length;
+    
+    if (Size > METADATA_MAX_SIZE?) then (yes)
+      :Throw error;
+      stop
+    endif
+    
+    :Create 3-byte size prefix;
+    :sizePrefix = Buffer(3);
+    :sizePrefix.writeUIntBE(size, 0, 3);
+    
+    :Prepend to data;
+    :data = concat(sizePrefix, packedMetadata, data);
+  }
+else (incoming)
+  partition "Receiver Metadata" {
+    :Assemble resource;
+    
+    if (First segment?) then (yes)
+      :Read 3-byte size;
+      :metadataSize = data.readUIntBE(0, 3);
+      
+      :Extract metadata;
+      :packedMetadata = data.slice(3, 3 + size);
+      
+      :Write to metaStoragepath;
+      :fs.writeFileSync(metaStoragepath, packed);
+      
+      :Strip from data;
+      :data = data.slice(3 + size);
+      
+      :Unpack if needed;
+      :metadata = decode(packedMetadata);
+    endif
+  }
+endif
+
+stop
+
+@enduml
+
+@startuml cancel_flow
+!theme plain
+start
+
+:cancel() called;
+
+:Set status = FAILED;
+
+if (Initiator?) then (yes)
+  partition "Sender Cancel" {
+    if (Advertised?) then (yes)
+      :Send RESOURCE_ICL packet;
+      note left
+        Initiator Cancel
+        Notify receiver
+      end note
+    endif
+  }
+else (receiver)
+  partition "Receiver Cancel" {
+    :Send RESOURCE_RCL packet;
+    note right
+      Receiver Cancel
+      Notify sender
+    end note
+  }
+endif
+
+:Close file handles;
+:Clear parts array;
+:Stop watchdog;
+
+if (Callback set?) then (yes)
+  :Invoke callback;
+endif
+
+:Log cancellation;
+
+stop
+
+@enduml
+
+@startuml error_handling_overview
+!theme plain
+start
+
+:Resource operation;
+
+if (Error occurs?) then (yes)
+  switch (Error type?)
+  case (Advertisement error)
+    :Handle advertisement error;
+  case (Hashmap error)
+    :Handle hashmap error;
+  case (Transfer error)
+    :Handle transfer error;
+  case (Assembly error)
+    :Handle assembly error;
+  case (Proof error)
+    :Handle proof error;
+  case (Timeout error)
+    :Handle timeout error;
+  endswitch
+else (success)
+  :Operation successful;
+endif
+
+stop
+
+@enduml
+
+@startuml error_advertisement
+!theme plain
+start
+
+:advertise() called;
+
+partition "Advertisement Errors" {
+  if (Link unavailable?) then (yes)
+    :Set status = FAILED;
+    :Log error;
+    stop
+  endif
+  
+  if (Advertisement too large?) then (yes)
+    :Set status = FAILED;
+    :Log "Advertisement exceeds MTU";
+    stop
+  endif
+  
+  if (Hashmap not ready?) then (yes)
+    :Set status = FAILED;
+    :Log "Hashmap not generated";
+    stop
+  endif
+  
+  :Send advertisement;
+  
+  if (Send failed?) then (yes)
+    :retriesLeft--;
+    
+    if (retriesLeft > 0?) then (yes)
+      :Wait and retry;
+    else (exhausted)
+      :Set status = FAILED;
+      :Invoke callback;
+      stop
+    endif
+  endif
+}
+
+:Advertisement successful;
+
+stop
+
+@enduml
+
+@startuml error_hashmap
+!theme plain
+start
+
+:Hashmap generation;
+
+partition "Hashmap Errors" {
+  repeat
+    :Generate map hashes;
+    
+    if (Hash collision detected?) then (yes)
+      :Regenerate random hash;
+      :Recalculate all hashes;
+      :collisionRetries++;
+      
+      if (collisionRetries > 100?) then (yes)
+        :Set status = FAILED;
+        :Log "Cannot resolve collisions";
+        stop
+      endif
+    else (no collision)
+      :Hashmap valid;
+      stop
+    endif
+  repeat while (Collision detected?)
+  
+  if (Hashmap too large?) then (yes)
+    :Set status = FAILED;
+    :Log "Too many parts";
+    stop
+  endif
+}
+
+stop
+
+@enduml
+
+@startuml error_transfer
+!theme plain
+start
+
+:Active transfer;
+
+partition "Transfer Errors" {
+  if (Part send failed?) then (yes)
+    :Log error;
+    :Continue (retry handled by watchdog);
+  endif
+  
+  if (Link closed?) then (yes)
+    :Set status = FAILED;
+    :Log "Link closed during transfer";
+    :Invoke callback;
+    stop
+  endif
+  
+  if (Timeout exceeded?) then (yes)
+    :retriesLeft--;
+    
+    if (retriesLeft > 0?) then (yes)
+      if (Initiator?) then (yes)
+        :Resend parts;
+      else (receiver)
+        :Re-request parts;
+      endif
+    else (exhausted)
+      :Set status = FAILED;
+      :Log "Max retries exceeded";
+      :Invoke callback;
+      stop
+    endif
+  endif
+  
+  if (Invalid part received?) then (yes)
+    :Log "Unknown part hash";
+    :Drop packet;
+  endif
+  
+  if (Duplicate part?) then (yes)
+    :Log "Duplicate part";
+    :Drop packet;
+  endif
+}
+
+:Continue transfer;
+
+stop
+
+@enduml
+
+@startuml error_assembly
+!theme plain
+start
+
+:assemble() called;
+
+partition "Assembly Errors" {
+  if (Decryption failed?) then (yes)
+    :Set status = FAILED;
+    :Log "Decryption error";
+    :Invoke callback;
+    stop
+  endif
+  
+  if (Decompression failed?) then (yes)
+    :Set status = FAILED;
+    :Log "Decompression error";
+    :Invoke callback;
+    stop
+  endif
+  
+  :Calculate hash;
+  
+  if (Hash mismatch?) then (yes)
+    :Set status = CORRUPT;
+    :Log "Data corruption detected";
+    note right
+      calculatedHash != advertisedHash
+      Data integrity violated
+    end note
+    :Invoke callback;
+    stop
+  endif
+  
+  if (Metadata extraction failed?) then (yes)
+    :Set status = FAILED;
+    :Log "Metadata error";
+    :Invoke callback;
+    stop
+  endif
+  
+  if (File write failed?) then (yes)
+    :Set status = FAILED;
+    :Log "Storage error";
+    :Invoke callback;
+    stop
+  endif
+}
+
+:Assembly successful;
+
+stop
+
+@enduml
+
+@startuml error_proof
+!theme plain
+start
+
+:Proof handling;
+
+partition "Proof Errors" {
+  if (Sender side?) then (yes)
+    if (Proof timeout?) then (yes)
+      :Set status = FAILED;
+      :Log "No proof received";
+      :Invoke callback;
+      stop
+    endif
+    
+    if (Invalid proof?) then (yes)
+      :Set status = FAILED;
+      :Log "Proof validation failed";
+      note right
+        receivedProof != expectedProof
+      end note
+      :Invoke callback;
+      stop
+    endif
+  endif
+  
+  if (Receiver side?) then (yes)
+    if (Proof send failed?) then (yes)
+      :Log error;
+      note right
+        Non-fatal: sender may
+        timeout and retry
+      end note
+    endif
+  endif
+}
+
+:Proof handled;
+
+stop
+
+@enduml
+
+@startuml error_timeout
+!theme plain
+start
+
+:Watchdog monitoring;
+
+partition "Timeout Errors" {
+  :Calculate elapsed time;
+  :elapsed = now - lastActivity;
+  
+  :Calculate timeout threshold;
+  note right
+    Timeout based on:
+    - RTT (if known)
+    - Outstanding parts
+    - Retry count
+    - Status
+  end note
+  
+  if (elapsed > timeout?) then (yes)
+    :Log timeout;
+    :retriesLeft--;
+    
+    if (retriesLeft > 0?) then (yes)
+      switch (Status?)
+      case (ADVERTISED)
+        :Resend advertisement;
+      case (TRANSFERRING - sender)
+        :Resend parts;
+      case (TRANSFERRING - receiver)
+        :Re-request parts;
+      case (AWAITING_PROOF)
+        :Request proof again;
+      endswitch
+      
+      :Update timeout;
+      :timeout *= 1.5;
+      note right
+        Exponential backoff
+      end note
+      
+    else (exhausted)
+      :Set status = FAILED;
+      :Invoke callback;
+      stop
+    endif
+  endif
+}
+
+:Continue monitoring;
+
+stop
+
+@enduml
+
+@enduml

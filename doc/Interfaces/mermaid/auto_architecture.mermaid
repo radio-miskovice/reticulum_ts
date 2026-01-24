@@ -1,0 +1,64 @@
+flowchart TB
+    subgraph Network["Local Area Network / Physical Layer"]
+        IF1["Interface: eth0<br/>fe80::1"]
+        IF2["Interface: wlan0<br/>fe80::2"]
+        IF3["Interface: en0<br/>fe80::3"]
+    end
+
+    subgraph AutoIface["AutoInterface (Coordinator)"]
+        Discovery["Discovery Service<br/>⚫ Multicast Beacon Sender<br/>⚫ Unicast Listener<br/>⚫ Multicast Listener"]
+        PeerMgmt["Peer Management<br/>⚫ Peer Tracking<br/>⚫ Timeout Detection<br/>⚫ Address Monitoring"]
+        DataServer["Data Servers<br/>⚫ UDP Socket per Interface<br/>⚫ Port: 42671"]
+    end
+
+    subgraph Peers["Discovered Peers"]
+        P1["AutoInterfacePeer<br/>fe80::a1 on eth0"]
+        P2["AutoInterfacePeer<br/>fe80::b2 on wlan0"]
+        P3["AutoInterfacePeer<br/>fe80::c3 on en0"]
+    end
+
+    subgraph Remote["Remote Nodes"]
+        R1["Node A<br/>fe80::a1"]
+        R2["Node B<br/>fe80::b2"]
+        R3["Node C<br/>fe80::c3"]
+    end
+
+    Network --> Discovery
+    Discovery -->|"Multicast Beacon<br/>ff12::/16"| Network
+    Discovery -->|"Peer Detected"| PeerMgmt
+    PeerMgmt -->|"Spawn Interface"| P1
+    PeerMgmt -->|"Spawn Interface"| P2
+    PeerMgmt -->|"Spawn Interface"| P3
+    
+    R1 -.->|"Discovery Response"| IF1
+    R2 -.->|"Discovery Response"| IF2
+    R3 -.->|"Discovery Response"| IF3
+    
+    IF1 --> DataServer
+    IF2 --> DataServer
+    IF3 --> DataServer
+    
+    DataServer -->|"Route to Peer"| P1
+    DataServer -->|"Route to Peer"| P2
+    DataServer -->|"Route to Peer"| P3
+    
+    P1 <-->|"Data Exchange<br/>UDP Port 42671"| R1
+    P2 <-->|"Data Exchange<br/>UDP Port 42671"| R2
+    P3 <-->|"Data Exchange<br/>UDP Port 42671"| R3
+    
+    PeerMgmt -->|"Timeout Check<br/>22 seconds"| P1
+    PeerMgmt -->|"Timeout Check<br/>22 seconds"| P2
+    PeerMgmt -->|"Timeout Check<br/>22 seconds"| P3
+
+    Transport["Reticulum Transport Layer"]
+    P1 --> Transport
+    P2 --> Transport
+    P3 --> Transport
+
+    style AutoIface fill:#e1f5ff
+    style Peers fill:#fff4e6
+    style Network fill:#f0f0f0
+    style Remote fill:#e8f5e9
+    style Discovery fill:#90caf9
+    style PeerMgmt fill:#ffcc80
+    style DataServer fill:#a5d6a7

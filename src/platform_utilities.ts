@@ -39,7 +39,6 @@
  */
 
 import * as os from 'os';
-import * as path from 'path';
 
 function getPlatform(): string {
   let platform = '';

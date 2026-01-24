@@ -1,0 +1,68 @@
+sequenceDiagram
+    participant T as Transport
+    participant PI as PipeInterface
+    participant HDLC as HDLC Encoder/Decoder
+    participant Stdin as Process stdin
+    participant Stdout as Process stdout
+    participant EP as External Process
+    
+    Note over PI,EP: Initialization Phase
+    PI->>EP: spawn(command, args)
+    EP-->>PI: process created
+    PI->>Stdout: setup data listener
+    PI->>EP: monitor exit/close events
+    Note over PI: pipeIsOpen = true
+    Note over PI: online = true
+    
+    Note over T,EP: Outgoing Data Flow
+    T->>PI: processOutgoing(data)
+    PI->>HDLC: escape(data)
+    HDLC-->>PI: escaped_data
+    PI->>PI: frame = [FLAG, escaped_data, FLAG]
+    PI->>Stdin: write(frame)
+    Stdin->>EP: piped data
+    EP->>EP: read stdin, process data
+    
+    Note over T,EP: Incoming Data Flow
+    EP->>EP: write to stdout
+    EP->>Stdout: data bytes
+    Stdout->>PI: emit('data', chunk)
+    
+    loop For each byte in chunk
+        PI->>PI: HDLC state machine parse
+        alt Byte is FLAG
+            alt inFrame = true
+                PI->>PI: end frame, process buffer
+                PI->>HDLC: validate frame
+                HDLC-->>PI: valid data
+                PI->>T: processIncoming(data)
+            else inFrame = false
+                PI->>PI: start new frame
+            end
+        else Byte is ESC
+            PI->>PI: escape = true
+        else Regular byte
+            alt escape = true
+                PI->>PI: unescape byte (XOR 0x20)
+                PI->>PI: escape = false
+            end
+            PI->>PI: append to buffer
+        end
+    end
+    
+    Note over PI,EP: Error Recovery
+    EP->>EP: crash/exit
+    EP-->>PI: emit('close')
+    Note over PI: online = false
+    Note over PI: pipeIsOpen = false
+    PI->>PI: wait respawnDelay
+    PI->>EP: spawn(command, args) [respawn]
+    EP-->>PI: process recreated
+    Note over PI: online = true
+    
+    Note over PI,EP: Shutdown
+    T->>PI: detach()
+    PI->>PI: shouldReconnect = false
+    PI->>EP: kill(SIGTERM)
+    EP-->>PI: emit('close')
+    PI->>PI: cleanup resources

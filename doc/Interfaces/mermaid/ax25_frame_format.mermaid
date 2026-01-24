@@ -1,0 +1,69 @@
+graph LR
+    subgraph "Complete AX.25 Frame Structure"
+        subgraph "Destination Address Field - 7 bytes"
+            D1[Call Byte 1<br/>ASCII left shift 1] --> D2[Call Byte 2<br/>ASCII left shift 1]
+            D2 --> D3[Call Byte 3<br/>ASCII left shift 1]
+            D3 --> D4[Call Byte 4<br/>ASCII left shift 1]
+            D4 --> D5[Call Byte 5<br/>ASCII left shift 1]
+            D5 --> D6[Call Byte 6<br/>ASCII left shift 1]
+            D6 --> D7[SSID Byte<br/>0x60 OR SSID left shift 1]
+        end
+        
+        subgraph "Source Address Field - 7 bytes"
+            S1[Call Byte 1<br/>ASCII left shift 1] --> S2[Call Byte 2<br/>ASCII left shift 1]
+            S2 --> S3[Call Byte 3<br/>ASCII left shift 1]
+            S3 --> S4[Call Byte 4<br/>ASCII left shift 1]
+            S4 --> S5[Call Byte 5<br/>ASCII left shift 1]
+            S5 --> S6[Call Byte 6<br/>ASCII left shift 1]
+            S6 --> S7[SSID Byte<br/>0x60 OR SSID left shift 1 OR 0x01]
+        end
+        
+        subgraph "Control and Protocol - 2 bytes"
+            C1[Control Field<br/>0x03 UI Frame]
+            P1[Protocol ID<br/>0xF0 No Layer 3]
+        end
+        
+        subgraph "Data Payload"
+            Data[User Data<br/>Variable Length<br/>Up to 564 bytes]
+        end
+        
+        D7 --> S1
+        S7 --> C1
+        C1 --> P1
+        P1 --> Data
+    end
+    
+    subgraph "KISS Encapsulation"
+        FEND1[FEND<br/>0xC0] --> CMD[CMD<br/>0x00]
+        CMD --> Frame[Escaped AX.25 Frame]
+        Frame --> FEND2[FEND<br/>0xC0]
+    end
+    
+    Data -.->|encapsulated in| Frame
+    
+    subgraph "SSID Encoding Details"
+        SSID[SSID Value 0-15]
+        Base[0x60 Base]
+        Shift[Left Shift 1<br/>SSID left shift 1]
+        Last[Add 0x01 if Last]
+        SSID --> Shift
+        Base --> Encoded
+        Shift --> Encoded[Encoded SSID]
+        Last -.-> Encoded
+    end
+    
+    subgraph "Callsign Encoding"
+        ASCII[ASCII Callsign<br/>e.g., N0CALL]
+        Shift2[Left Shift All<br/>char left shift 1]
+        Pad[Pad with 0x20<br/>if length less than 6]
+        ASCII --> Shift2
+        Shift2 --> Pad
+        Pad --> Bytes[7-byte Address]
+    end
+    
+    style D7 fill:#ffebee
+    style S7 fill:#ffebee
+    style C1 fill:#e8f5e9
+    style P1 fill:#e8f5e9
+    style Data fill:#e1f5ff
+    style Frame fill:#fff4e1

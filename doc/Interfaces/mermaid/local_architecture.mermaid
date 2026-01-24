@@ -1,0 +1,103 @@
+flowchart TB
+    subgraph Apps["Local Machine"]
+        subgraph App1["Application Process A"]
+            A1[Application Code]
+        end
+        
+        subgraph App2["Application Process B"]
+            A2[Application Code]
+        end
+        
+        subgraph Client1["LocalClientInterface Process A"]
+            C1_Conn[Connection Management]
+            C1_HDLC[HDLC Framing]
+            C1_Buf[Frame Buffer]
+            C1_Phys[PhysicalConnection]
+        end
+        
+        subgraph Client2["LocalClientInterface Process B"]
+            C2_Conn[Connection Management]
+            C2_HDLC[HDLC Framing]
+            C2_Buf[Frame Buffer]
+            C2_Phys[PhysicalConnection]
+        end
+        
+        subgraph IPC["IPC Transport Layer"]
+            Unix[Unix Domain Socket<br>/tmp/reticulum.sock]
+            TCP[TCP Localhost<br>127.0.0.1:37428]
+            Pipe[Windows Named Pipe<br>\\.\pipe\reticulum]
+        end
+        
+        subgraph Server["Shared Reticulum Instance"]
+            LS[LocalServerInterface]
+            LS_Listen[Connection Listener]
+            LS_Accept[Accept Loop]
+            LS_Pool[Spawned Interface Pool]
+            
+            subgraph Spawned["Spawned Interfaces"]
+                S1[LocalClientInterface A]
+                S2[LocalClientInterface B]
+            end
+        end
+        
+        subgraph Transport["Reticulum Transport"]
+            T_Route[Packet Router]
+            T_Fwd[Packet Forwarder]
+            T_Dest[Destination Registry]
+            T_Ident[Identity Store]
+        end
+    end
+
+    %% Application to Client connections
+    A1 -.->|uses| C1_Conn
+    A2 -.->|uses| C2_Conn
+    
+    %% Client internal flow
+    C1_Conn --> C1_HDLC
+    C1_HDLC --> C1_Buf
+    C1_Buf --> C1_Phys
+    
+    C2_Conn --> C2_HDLC
+    C2_HDLC --> C2_Buf
+    C2_Buf --> C2_Phys
+    
+    %% IPC connections
+    C1_Phys <-->|Unix/TCP/Pipe| Unix
+    C1_Phys <-->|Unix/TCP/Pipe| TCP
+    C1_Phys <-->|Unix/TCP/Pipe| Pipe
+    
+    C2_Phys <-->|Unix/TCP/Pipe| Unix
+    C2_Phys <-->|Unix/TCP/Pipe| TCP
+    C2_Phys <-->|Unix/TCP/Pipe| Pipe
+    
+    %% Server connections
+    Unix <--> LS_Listen
+    TCP <--> LS_Listen
+    Pipe <--> LS_Listen
+    
+    %% Server internal flow
+    LS --> LS_Listen
+    LS_Listen --> LS_Accept
+    LS_Accept -->|spawns| LS_Pool
+    LS_Pool --> S1
+    LS_Pool --> S2
+    
+    %% Transport connections
+    S1 <--> T_Route
+    S2 <--> T_Route
+    T_Route --> T_Fwd
+    T_Route --> T_Dest
+    T_Route --> T_Ident
+
+    %% Styling
+    classDef appStyle fill:#e1f5ff,stroke:#01579b,stroke-width:2px,color:#000
+    classDef clientStyle fill:#fff3e0,stroke:#e65100,stroke-width:2px,color:#000
+    classDef ipcStyle fill:#f3e5f5,stroke:#4a148c,stroke-width:2px,color:#000
+    classDef serverStyle fill:#e8f5e9,stroke:#1b5e20,stroke-width:2px,color:#000
+    classDef transportStyle fill:#fce4ec,stroke:#880e4f,stroke-width:2px,color:#000
+    
+    class A1,A2 appStyle
+    class C1_Conn,C1_HDLC,C1_Buf,C1_Phys,C2_Conn,C2_HDLC,C2_Buf,C2_Phys clientStyle
+    class Unix,TCP,Pipe ipcStyle
+    class LS,LS_Listen,LS_Accept,LS_Pool,S1,S2 serverStyle
+    class T_Route,T_Fwd,T_Dest,T_Ident transportStyle

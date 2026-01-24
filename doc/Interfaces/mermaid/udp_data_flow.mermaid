@@ -1,0 +1,87 @@
+flowchart LR
+    subgraph Outgoing["Outgoing Data Path"]
+        direction TB
+        OutApp[Application<br/>Sends Data]
+        OutDest[Destination.send]
+        OutTransport[Transport.outbound]
+        OutRoute[Route Selection]
+        OutSelect[Select UDP Interface]
+        OutProcess[processOutgoing data]
+        OutCheck{Interface<br/>Online?}
+        OutSocket[socket.send data,<br/>port, addr]
+        OutNetwork[UDP Datagram<br/>to Network]
+        OutTx[Update txb Counter]
+        OutCallback{Send<br/>Success?}
+        OutError[Log Error<br/>Set online=false]
+        OutDone([Sent])
+        OutDrop([Dropped])
+        
+        OutApp --> OutDest
+        OutDest --> OutTransport
+        OutTransport --> OutRoute
+        OutRoute --> OutSelect
+        OutSelect --> OutProcess
+        OutProcess --> OutCheck
+        OutCheck -->|Yes| OutSocket
+        OutCheck -->|No| OutDrop
+        OutSocket --> OutCallback
+        OutCallback -->|Success| OutTx
+        OutCallback -->|Error| OutError
+        OutTx --> OutNetwork
+        OutNetwork --> OutDone
+        OutError --> OutDrop
+    end
+
+    subgraph Incoming["Incoming Data Path"]
+        direction TB
+        InNetwork[UDP Datagram<br/>from Network]
+        InSocket[Socket Receives<br/>Datagram]
+        InEvent[message Event]
+        InProcess[processIncoming data]
+        InOnline{Interface<br/>Online?}
+        InRx[Update rxb Counter]
+        InTransport[transport.inbound<br/>data, interface]
+        InRoute[Transport Routing]
+        InDecode[Decode Packet]
+        InDeliver[Deliver to<br/>Destination]
+        InApp[Application<br/>Receives Data]
+        InError[Log Error]
+        InDrop([Dropped])
+        InDone([Delivered])
+        
+        InNetwork --> InSocket
+        InSocket --> InEvent
+        InEvent --> InProcess
+        InProcess --> InOnline
+        InOnline -->|Yes| InRx
+        InOnline -->|No| InDrop
+        InRx --> InTransport
+        InTransport -.error.-> InError
+        InTransport --> InRoute
+        InRoute --> InDecode
+        InDecode --> InDeliver
+        InDeliver --> InApp
+        InApp --> InDone
+        InError --> InDrop
+    end
+
+    subgraph Network["Network Layer"]
+        direction TB
+        NetIP[IP Layer]
+        NetUDP[UDP Layer<br/>28 byte header]
+        NetPhys[Physical Layer<br/>Ethernet/WiFi]
+        
+        NetIP --> NetUDP
+        NetUDP --> NetPhys
+    end
+
+    OutNetwork --> NetIP
+    NetPhys --> InNetwork
+
+    style Outgoing fill:#e1f5ff,stroke:#01579b,stroke-width:3px
+    style Incoming fill:#f3e5f5,stroke:#4a148c,stroke-width:3px
+    style Network fill:#fff3e0,stroke:#e65100,stroke-width:3px
+    style OutDone fill:#c8e6c9,stroke:#2e7d32,stroke-width:2px
+    style InDone fill:#c8e6c9,stroke:#2e7d32,stroke-width:2px
+    style OutDrop fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style InDrop fill:#ffcdd2,stroke:#c62828,stroke-width:2px

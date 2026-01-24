@@ -1,0 +1,66 @@
+graph TB
+    subgraph "Backbone Interface Classes"
+        BackboneInterface[BackboneInterface<br/>Backbone Server]
+        BackboneClientInterface[BackboneClientInterface<br/>Backbone Client]
+        BackboneHelpers[BackboneInterfaceHelpers<br/>Static Helpers]
+    end
+    
+    subgraph "Base TCP Classes"
+        TCPServerInterface[TCPServerInterface<br/>TCP Server Base]
+        TCPClientInterface[TCPClientInterface<br/>TCP Client Base]
+        Interface[Interface<br/>Abstract Base]
+    end
+    
+    subgraph "Node.js Runtime"
+        libuv[Node.js libuv<br/>Async I/O Engine]
+        NetModule[Node.js net module<br/>TCP Networking]
+    end
+    
+    subgraph "Platform I/O Multiplexing"
+        Linux[Linux: epoll]
+        macOS[macOS: kqueue]
+        Windows[Windows: IOCP]
+    end
+    
+    subgraph "Network Layer"
+        TCPServer[TCP Server Socket<br/>Port 4242]
+        TCPClient[TCP Client Socket<br/>Multiple Clients]
+    end
+    
+    %% Class inheritance
+    Interface -.->|extends| TCPServerInterface
+    Interface -.->|extends| TCPClientInterface
+    TCPServerInterface -.->|extends| BackboneInterface
+    TCPClientInterface -.->|extends| BackboneClientInterface
+    
+    %% Runtime usage
+    BackboneInterface -->|uses| NetModule
+    BackboneClientInterface -->|uses| NetModule
+    NetModule -->|powered by| libuv
+    
+    %% Platform-specific
+    libuv -.->|Linux| Linux
+    libuv -.->|macOS| macOS
+    libuv -.->|Windows| Windows
+    
+    %% Network connections
+    NetModule <-->|bind/listen| TCPServer
+    NetModule <-->|connect| TCPClient
+    TCPServer <-->|accepts| TCPClient
+    
+    %% Data flow
+    BackboneInterface -->|accepts connections| TCPServer
+    BackboneClientInterface -->|establishes connection| TCPClient
+    
+    %% Helpers (no-op)
+    BackboneHelpers -.->|API compat only| BackboneInterface
+    
+    style BackboneInterface fill:#e1f5ff,stroke:#01579b,stroke-width:3px
+    style BackboneClientInterface fill:#b3e5fc,stroke:#0277bd,stroke-width:2px
+    style libuv fill:#fff9c4,stroke:#f57f17,stroke-width:2px
+    style Linux fill:#c8e6c9
+    style macOS fill:#c8e6c9
+    style Windows fill:#c8e6c9
+    style TCPServer fill:#ffccbc
+    style TCPClient fill:#ffccbc
+    style BackboneHelpers fill:#f5f5f5,stroke:#9e9e9e,stroke-dasharray: 5 5

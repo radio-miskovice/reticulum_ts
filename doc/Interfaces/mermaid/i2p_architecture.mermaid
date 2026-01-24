@@ -1,0 +1,77 @@
+flowchart TB
+    subgraph App["Application Layer"]
+        RNS[Reticulum Network Stack]
+        Transport[Transport Layer]
+    end
+
+    subgraph I2P["I2P Interface Layer"]
+        I2PInt[I2PInterface<br/>Main Coordinator]
+        I2PCtrl[I2PController<br/>SAM Manager]
+        I2PPeer1[I2PInterfacePeer<br/>Peer Connection 1]
+        I2PPeer2[I2PInterfacePeer<br/>Peer Connection 2]
+        I2PPeerN[I2PInterfacePeer<br/>Peer Connection N]
+    end
+
+    subgraph Local["Local TCP Layer"]
+        LocalServer[Local TCP Server<br/>127.0.0.1:PORT]
+        TunClient1[Tunnel Client 1]
+        TunClient2[Tunnel Client 2]
+    end
+
+    subgraph SAM["I2P SAM Bridge"]
+        SAMBridge[SAM Protocol Handler<br/>Port 7656]
+        TunMgr[Tunnel Manager]
+        DestMgr[Destination Manager]
+    end
+
+    subgraph I2PNet["I2P Network"]
+        I2PRouter[I2P Router]
+        I2PTunnels[Anonymous Tunnels]
+        RemoteDest1[Remote Destination 1]
+        RemoteDest2[Remote Destination 2]
+    end
+
+    subgraph Storage["Persistent Storage"]
+        KeyStore[I2P Destination Keys<br/>~/.reticulum/i2p/]
+        SessionData[Session State]
+    end
+
+    RNS --> Transport
+    Transport --> I2PInt
+    
+    I2PInt --> I2PCtrl
+    I2PInt --> I2PPeer1
+    I2PInt --> I2PPeer2
+    I2PInt --> I2PPeerN
+    
+    I2PPeer1 --> TunClient1
+    I2PPeer2 --> TunClient2
+    
+    I2PInt --> LocalServer
+    
+    LocalServer --> I2PCtrl
+    TunClient1 --> I2PCtrl
+    TunClient2 --> I2PCtrl
+    
+    I2PCtrl <--> SAMBridge
+    I2PCtrl <--> KeyStore
+    
+    SAMBridge --> TunMgr
+    SAMBridge --> DestMgr
+    
+    TunMgr <--> I2PRouter
+    DestMgr <--> SessionData
+    
+    I2PRouter <--> I2PTunnels
+    
+    I2PTunnels <--> RemoteDest1
+    I2PTunnels <--> RemoteDest2
+
+    style I2PInt fill:#4a90e2,stroke:#2c5aa0,stroke-width:3px,color:#fff
+    style I2PCtrl fill:#50c878,stroke:#2d7a4a,stroke-width:2px,color:#fff
+    style I2PPeer1 fill:#f39c12,stroke:#d68910,stroke-width:2px,color:#fff
+    style I2PPeer2 fill:#f39c12,stroke:#d68910,stroke-width:2px,color:#fff
+    style I2PPeerN fill:#f39c12,stroke:#d68910,stroke-width:2px,color:#fff
+    style SAMBridge fill:#9b59b6,stroke:#6c3483,stroke-width:2px,color:#fff
+    style I2PRouter fill:#e74c3c,stroke:#a93226,stroke-width:2px,color:#fff
+    style I2PTunnels fill:#e67e22,stroke:#a04000,stroke-width:2px,color:#fff

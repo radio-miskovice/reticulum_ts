@@ -1,0 +1,966 @@
+@startuml architecture
+!theme plain
+skinparam componentStyle rectangle
+
+package "Link Layer" {
+  [Link] as LINK
+  [Link State Machine] as LSM
+  [Keepalive System] as KA
+  [Request/Response] as RR
+}
+
+package "Cryptography" {
+  [X25519 ECDH] as ECDH
+  [Ed25519 Signatures] as SIG
+  [HKDF] as HKDF
+  [Token (AES+HMAC)] as TOKEN
+}
+
+package "Network" {
+  [Packet] as PKT
+  [Transport] as TRANS
+  [Destination] as DEST
+}
+
+package "Resources" {
+  [Resource] as RES
+  [Resource Tracking] as RT
+}
+
+package "Channel" {
+  [Channel] as CH
+  [LinkChannelOutlet] as LCO
+}
+
+LINK --> LSM : manages state
+LINK --> KA : monitors activity
+LINK --> RR : handles requests
+LINK --> ECDH : key exchange
+LINK --> SIG : authentication
+LINK --> HKDF : derives keys
+LINK --> TOKEN : encrypt/decrypt
+LINK ..> PKT : creates
+LINK ..> TRANS : registers
+LINK <.. DEST : establishes
+LINK --> RES : transfers
+LINK --> RT : tracks resources
+CH --> LCO : uses
+LCO --> LINK : wraps
+
+note right of LINK
+  Encrypted bidirectional
+  communication channel
+  - Key exchange (X25519)
+  - Authentication (Ed25519)
+  - Keepalive monitoring
+  - Resource transfer
+  - Request/response
+end note
+
+note right of LSM
+  States:
+  PENDING → HANDSHAKE → ACTIVE
+  ↓
+  STALE → CLOSED
+end note
+@enduml
+
+@startuml link_states
+!theme plain
+title Link State Machine
+
+state "PENDING" as PENDING
+state "HANDSHAKE" as HANDSHAKE
+state "ACTIVE" as ACTIVE
+state "STALE" as STALE
+state "CLOSED" as CLOSED
+
+[*] --> PENDING : Link created
+
+PENDING --> HANDSHAKE : Proof validated,\nDH key exchange
+PENDING --> CLOSED : Timeout,\nInvalid proof
+
+HANDSHAKE --> ACTIVE : RTT packet,\nLink established
+HANDSHAKE --> CLOSED : Timeout
+
+ACTIVE --> STALE : Traffic timeout
+ACTIVE --> CLOSED : Teardown request,\nManual close
+
+STALE --> ACTIVE : Traffic resumes
+STALE --> CLOSED : Stale timeout
+
+CLOSED --> [*]
+
+note right of PENDING
+  Initial state
+  Waiting for link proof
+  Establishment timeout running
+end note
+
+note right of HANDSHAKE
+  Key exchange complete
+  Waiting for RTT packet
+  (Initiator side only)
+end note
+
+note right of ACTIVE
+  Link operational
+  Can send/receive data
+  Keepalive monitoring active
+end note
+
+note right of STALE
+  No traffic for 2x keepalive
+  Grace period active
+  Warning state
+end note
+
+note right of CLOSED
+  Link terminated
+  Resources released
+  No further communication
+end note
+@enduml
+
+@startuml link_establishment_overview
+!theme plain
+title Link Establishment Overview
+
+start
+:Client creates Link(destination);
+:Generate ephemeral keys;
+:Send LINKREQUEST packet;
+:Server receives request;
+:Validate request signature;
+:Server creates Link;
+:Perform key exchange;
+:Send LINKPROOF packet;
+:Client validates proof;
+:Client performs key exchange;
+:Send RTT packet;
+:Server receives RTT;
+:Link ACTIVE;
+stop
+@enduml
+
+@startuml link_request
+!theme plain
+title Link Request (Client Side)
+
+start
+:new Link(destination);
+:Generate X25519 key pair (ephemeral);
+:Generate Ed25519 key pair (signing);
+:Calculate establishment timeout;
+note right
+  timeout = first_hop_timeout + 
+  (hops × per_hop_timeout)
+end note
+:Create signalling bytes;
+note right
+  Encode MTU (21 bits) +
+  Mode (3 bits) = 3 bytes
+end note
+:Build request data;
+note right
+  [X25519 pub (32)]
+  [Ed25519 pub (32)]
+  [Signalling (3)] = 67 bytes
+end note
+:Create LINKREQUEST packet;
+:Set link ID from packet hash;
+:Register with Transport;
+:Start watchdog timer;
+:Send packet;
+:Status = PENDING;
+stop
+@enduml
+
+@startuml link_proof_validation
+!theme plain
+title Link Proof Validation (Client Side)
+
+start
+:Receive LINKPROOF packet;
+if (Status == PENDING?) then (no)
+  :Ignore;
+  stop
+endif
+:Extract mode from proof;
+if (Mode matches?) then (no)
+  :Reject proof;
+  stop
+endif
+:Extract peer X25519 public key;
+:Extract peer Ed25519 public key;
+:Load peer keys;
+:Perform ECDH key exchange;
+note right
+  shared_key = DH(client_prv, server_pub)
+end note
+:Derive encryption key via HKDF;
+note right
+  derived_key = HKDF(shared_key, 
+    salt=link_id, 
+    info=empty)
+end note
+:Status = HANDSHAKE;
+:Reconstruct signed data;
+:Verify Ed25519 signature;
+if (Signature valid?) then (no)
+  :Reject proof;
+  stop
+endif
+:Calculate RTT;
+:Update MTU/MDU;
+:Status = ACTIVE;
+:Register with Transport;
+:Send RTT packet;
+:Invoke linkEstablished callback;
+stop
+@enduml
+
+@startuml server_link_validation
+!theme plain
+title Server Link Request Validation
+
+start
+:Receive LINKREQUEST packet;
+:Extract request data;
+if (Data length valid?) then (no)
+  :Reject;
+  stop
+endif
+:Extract peer X25519 public key;
+:Extract peer Ed25519 public key;
+:Extract signalling bytes;
+:Decode MTU and mode;
+if (Mode enabled?) then (no)
+  :Reject;
+  stop
+endif
+:Create Link (server side);
+:Load peer keys;
+:Set link ID from packet;
+:Build signed data;
+note right
+  [link_id (32)]
+  [peer_X25519_pub (32)]
+  [peer_Ed25519_pub (32)]
+  [signalling (3)]
+end note
+:Sign with destination identity;
+:Verify signature;
+if (Signature valid?) then (no)
+  :Reject;
+  stop
+endif
+:Register with destination;
+:Return Link;
+stop
+@enduml
+
+@startuml server_link_proof
+!theme plain
+title Server Link Proof Generation
+
+start
+:Link validated and created;
+:Perform ECDH key exchange;
+note right
+  shared_key = DH(server_prv, client_pub)
+end note
+:Derive encryption key via HKDF;
+:Status = HANDSHAKE;
+:Create signalling bytes (MTU + mode);
+:Build signed data;
+note right
+  [link_id (32)]
+  [server_X25519_pub (32)]
+  [server_Ed25519_pub (32)]
+  [signalling (3)]
+end note
+:Sign with destination identity;
+:Build proof data;
+note right
+  [signature (64)]
+  [server_X25519_pub (32)]
+  [signalling (3)] = 99 bytes
+end note
+:Create LINKPROOF packet;
+:Send proof;
+stop
+@enduml
+
+@startuml rtt_packet_handling
+!theme plain
+title RTT Packet Handling (Server Side)
+
+start
+:Receive RTT packet;
+:Decrypt packet data;
+if (Decryption successful?) then (no)
+  :Drop packet;
+  stop
+endif
+:Parse RTT value;
+:Calculate measured RTT;
+note right
+  measured_rtt = now - request_time
+end note
+:Set RTT = max(measured, received);
+:Status = ACTIVE;
+:Set activatedAt timestamp;
+:Calculate establishment rate;
+note right
+  rate = establishment_cost / rtt
+end note
+:Update keepalive parameters;
+:Update traffic timeout;
+:Invoke linkEstablished callback;
+stop
+@enduml
+
+@startuml encryption_flow
+!theme plain
+title Link Encryption
+
+start
+:encrypt(plaintext);
+if (Status == ACTIVE?) then (no)
+  :Throw error;
+  stop
+endif
+if (Derived key exists?) then (no)
+  :Throw error;
+  stop
+endif
+:Create Token(derived_key);
+:token.encrypt(plaintext);
+note right
+  AES-256-CBC encryption
+  + HMAC-SHA256 authentication
+  Returns [IV][ciphertext][HMAC]
+end note
+:Return ciphertext;
+stop
+@enduml
+
+@startuml decryption_flow
+!theme plain
+title Link Decryption
+
+start
+:decrypt(ciphertext);
+if (Status == ACTIVE?) then (no)
+  :Return undefined;
+  stop
+endif
+if (Derived key exists?) then (no)
+  :Return undefined;
+  stop
+endif
+:Create Token(derived_key);
+:plaintext = token.decrypt(ciphertext);
+note right
+  Verify HMAC
+  Decrypt with AES-256-CBC
+  Returns plaintext or undefined
+end note
+if (Decryption successful?) then (yes)
+  :Update lastInbound;
+  :Return plaintext;
+else (no)
+  :Return undefined;
+endif
+stop
+@enduml
+
+@startuml signing_verification
+!theme plain
+title Link Signing and Verification
+
+start
+partition "Signing" {
+  :sign(message);
+  if (Signing key exists?) then (no)
+    :Throw error;
+    stop
+  endif
+  :signature = Ed25519.sign(sigPrv, message);
+  :Return signature (64 bytes);
+}
+stop
+
+start
+partition "Verification" {
+  :validate(signature, message);
+  if (Peer signing key exists?) then (no)
+    :Return false;
+    stop
+  endif
+  :valid = Ed25519.verify(peerSigPub, message, signature);
+  :Return valid;
+}
+stop
+@enduml
+
+@startuml keepalive_system
+!theme plain
+title Keepalive System
+
+start
+:Link becomes ACTIVE;
+:Calculate keepalive interval;
+note right
+  keepalive = max(KEEPALIVE_MIN, 
+    min(KEEPALIVE_MAX, 
+      rtt × KEEPALIVE_MAX_RTT))
+end note
+:Calculate stale timeout;
+note right
+  stale_time = keepalive × STALE_FACTOR
+  traffic_timeout = (rtt × timeout_factor) + stale_time
+end note
+repeat
+  :Wait for activity;
+  if (Time since last outbound > keepalive?) then (yes)
+    :Send keepalive REQUEST;
+  endif
+  if (Time since last inbound > traffic_timeout?) then (yes)
+    if (Status == ACTIVE?) then (yes)
+      :Status = STALE;
+      :Log warning;
+    else if (Status == STALE?) then (yes)
+      :Teardown link;
+      :Status = CLOSED;
+      stop
+    endif
+  endif
+  if (Status == STALE?) then (yes)
+    if (Received traffic?) then (yes)
+      :Status = ACTIVE;
+      :Log recovery;
+    endif
+  endif
+repeat while (Status != CLOSED?)
+stop
+@enduml
+
+@startuml request_response_send
+!theme plain
+title Send Request
+
+start
+:request(path, data);
+:Hash request path;
+:Build request data;
+note right
+  [timestamp, path_hash, data]
+end note
+:Pack as JSON;
+:Calculate timeout;
+note right
+  timeout = (rtt × timeout_factor) 
+    + grace_time
+end note
+if (Request size <= MDU?) then (yes)
+  :Create DATA packet;
+  :Set context = REQUEST;
+  :Send packet;
+  :Create RequestReceipt with packet;
+else (no)
+  :Create Resource for request;
+  :Create RequestReceipt with resource;
+endif
+:Add to pendingRequests;
+:Return receipt;
+stop
+@enduml
+
+@startuml request_response_receive
+!theme plain
+title Receive and Handle Request
+
+start
+:Receive REQUEST packet;
+:Decrypt packet data;
+:Unpack request data;
+:Extract timestamp, path_hash, data;
+:Find handler by path_hash;
+if (Handler exists?) then (no)
+  :Log no handler;
+  stop
+endif
+if (Handler has access policy?) then (yes)
+  :Check access policy;
+  if (Access denied?) then (yes)
+    :Log access denied;
+    stop
+  endif
+endif
+:Invoke handler(path, data, request_id, remote_identity);
+if (Handler returns response?) then (yes)
+  :Pack response data;
+  if (Response size <= MDU?) then (yes)
+    :Create RESPONSE packet;
+    :Send response;
+  else (no)
+    :Create Resource for response;
+    :Send as resource;
+  endif
+else (no)
+  :No response needed;
+endif
+stop
+@enduml
+
+@startuml resource_transfer_outgoing
+!theme plain
+title Outgoing Resource Transfer
+
+start
+:Create Resource(data, link);
+:Calculate segments;
+note right
+  segments = ceil(data.length / segment_size)
+  segment_size based on MDU
+end note
+:Create resource advertisement;
+note right
+  [hash (32)]
+  [size (8)]
+  [flags (1)]
+  [segments]
+end note
+:Send advertisement packet;
+:Status = TRANSFERRING;
+repeat
+  :Wait for segment request;
+  :Receive request packet;
+  :Parse requested segment indices;
+  repeat
+    :Get segment data;
+    :Create segment packet;
+    :Send segment;
+  repeat while (More segments requested?)
+repeat while (All segments not transferred?)
+:Status = COMPLETE;
+:Invoke resourceConcluded callback;
+stop
+@enduml
+
+@startuml resource_transfer_incoming
+!theme plain
+title Incoming Resource Transfer
+
+start
+:Receive resource advertisement;
+:Parse advertisement;
+note right
+  hash, size, flags, segments
+end note
+:Check resource strategy;
+if (Strategy == NONE?) then (yes)
+  :Reject resource;
+  stop
+else if (Strategy == APP?) then (yes)
+  :Invoke resourceCallback;
+  if (Callback returns false?) then (yes)
+    :Reject resource;
+    stop
+  endif
+endif
+:Accept resource;
+:Create Resource (incoming);
+:Status = TRANSFERRING;
+repeat
+  :Request missing segments;
+  :Send segment request;
+  :Wait for segments;
+  :Receive segment packet;
+  :Validate segment;
+  :Store segment;
+repeat while (Segments missing?)
+:Assemble complete data;
+:Verify hash;
+if (Hash matches?) then (yes)
+  :Status = COMPLETE;
+  :Invoke resourceConcluded callback;
+  :Return assembled data;
+else (no)
+  :Status = FAILED;
+  :Log error;
+  stop
+endif
+stop
+@enduml
+
+@startuml channel_integration
+!theme plain
+title Channel Integration with Link
+
+start
+:Create LinkChannelOutlet(link);
+:Create Channel(outlet);
+:Register message types;
+repeat
+  if (Want to send message?) then (yes)
+    :channel.send(message);
+    :Channel creates envelope;
+    :outlet.send(raw);
+    :LinkChannelOutlet creates Packet;
+    note right
+      Context = CHANNEL
+    end note
+    :packet.send();
+    :Track in TX ring;
+  endif
+  if (Receive CHANNEL packet?) then (yes)
+    :Link decrypts packet;
+    :Pass to Channel;
+    :Channel unpacks envelope;
+    :Extract sequence, type, data;
+    :Lookup message factory;
+    :Instantiate message;
+    :message.unpack(data);
+    :Add to RX ring;
+    :Deliver contiguous messages;
+    :Invoke message handler;
+  endif
+repeat while (Channel active?)
+stop
+@enduml
+
+@startuml link_teardown
+!theme plain
+title Link Teardown
+
+start
+:teardown() called;
+if (Status == CLOSED?) then (yes)
+  :Already closed;
+  stop
+endif
+:Set teardown reason;
+note right
+  INITIATOR_CLOSED
+  DESTINATION_CLOSED
+  or TIMEOUT
+end note
+if (Status == ACTIVE?) then (yes)
+  :Send teardown packet;
+  note right
+    Empty packet with
+    context = LINKCLOSE
+  end note
+endif
+:Status = CLOSED;
+:Stop watchdog timer;
+:Clear callbacks;
+:Unregister from Transport;
+:Unregister from Destination;
+:Cancel pending resources;
+:Clear request receipts;
+:Invoke linkClosed callback;
+stop
+@enduml
+
+@startuml identity_exchange
+!theme plain
+title Remote Identity Exchange
+
+start
+:identify(identity);
+if (Initiator and ACTIVE?) then (no)
+  :Reject;
+  stop
+endif
+:Build signed data;
+note right
+  [link_id (32)]
+  [identity.public_key (64)]
+end note
+:Sign with identity;
+:Build proof data;
+note right
+  [public_key (64)]
+  [signature (64)] = 128 bytes
+end note
+:Create LINKIDENTIFY packet;
+:Send packet;
+stop
+
+start
+:Receive LINKIDENTIFY packet;
+:Extract public key;
+:Extract signature;
+:Build signed data;
+note right
+  [link_id]
+  [public_key]
+end note
+:Create Identity from public key;
+:Verify signature;
+if (Signature valid?) then (yes)
+  :Set remoteIdentity;
+  :Invoke remoteIdentified callback;
+else (no)
+  :Reject;
+  :Log warning;
+endif
+stop
+@enduml
+
+@startuml traffic_timeout
+!theme plain
+title Traffic Timeout Calculation
+
+start
+:Link established;
+:Calculate traffic timeout;
+note right
+  timeout = max(TRAFFIC_TIMEOUT_MIN_MS,
+    (rtt × traffic_timeout_factor)
+    + stale_time)
+end note
+:Update keepalive;
+note right
+  keepalive = max(KEEPALIVE_MIN,
+    min(KEEPALIVE_MAX,
+      rtt × KEEPALIVE_MAX_RTT))
+end note
+:Calculate stale time;
+note right
+  stale_time = keepalive × STALE_FACTOR
+end note
+:Set watchdog intervals;
+stop
+@enduml
+
+@startuml mtu_negotiation
+!theme plain
+title MTU Discovery and Negotiation
+
+start
+:Client gets next hop interface MTU;
+if (MTU discovery enabled?) then (yes)
+  if (Interface MTU known?) then (yes)
+    :Use interface MTU;
+  else (no)
+    :Use default MTU;
+  endif
+else (no)
+  :Use default MTU;
+endif
+:Encode MTU in signalling bytes;
+note right
+  3 bytes: 21 bits MTU + 3 bits mode
+end note
+:Include in LINKREQUEST;
+:Server receives request;
+:Extract requested MTU;
+:Server confirms or adjusts MTU;
+:Include confirmed MTU in LINKPROOF;
+:Client validates confirmed MTU;
+:Set link.mtu;
+:Calculate MDU;
+note right
+  mdu = floor((mtu - overheads) / blocksize)
+    × blocksize - 1
+end note
+:Update link.mdu;
+stop
+@enduml
+
+@startuml physical_stats
+!theme plain
+title Physical Layer Statistics
+
+start
+:Receive packet on link;
+if (Packet has RSSI?) then (yes)
+  :Update link.rssi;
+endif
+if (Packet has SNR?) then (yes)
+  :Update link.snr;
+endif
+if (Packet has Q?) then (yes)
+  :Update link.q;
+endif
+:Calculate expected rate;
+note right
+  if q is known:
+    expected_rate = interface_bitrate × q
+end note
+:Increment rx counter;
+:Add to rxbytes;
+:Update lastInbound timestamp;
+stop
+@enduml
+
+@startuml watchdog_timer
+!theme plain
+title Watchdog Timer Operation
+
+start
+:startWatchdog();
+:Schedule periodic check;
+note right
+  Interval = WATCHDOG_MAX_SLEEP
+  (5 seconds)
+end note
+repeat
+  if (watchdogLock?) then (yes)
+    :Skip this iteration;
+  else (no)
+    :Set watchdogLock = true;
+    :Check if stale;
+    :Check if timeout;
+    :Send keepalive if needed;
+    :Set watchdogLock = false;
+  endif
+  :Sleep 5 seconds;
+repeat while (Status != CLOSED?)
+:Stop watchdog;
+stop
+@enduml
+
+@startuml error_handling_overview
+!theme plain
+title Link Error Handling Overview
+
+start
+if (Error type?) then (Establishment)
+  :Handle establishment errors;
+else if (Cryptographic)
+  :Handle crypto errors;
+else if (Timeout)
+  :Handle timeout errors;
+else if (Resource)
+  :Handle resource errors;
+endif
+:Determine if recoverable;
+if (Recoverable?) then (yes)
+  :Log warning;
+  :Retry or continue;
+else (no)
+  :Log error;
+  :Teardown link;
+  :Status = CLOSED;
+  :Invoke linkClosed callback;
+endif
+stop
+@enduml
+
+@startuml error_establishment
+!theme plain
+title Establishment Errors
+
+start
+:Link establishment in progress;
+if (Timeout exceeded?) then (yes)
+  :Log timeout;
+  :Status = CLOSED;
+  :Teardown;
+  stop
+endif
+if (Invalid proof signature?) then (yes)
+  :Log invalid signature;
+  :Reject proof;
+  :Status = CLOSED;
+  stop
+endif
+if (Mode mismatch?) then (yes)
+  :Log mode error;
+  :Status = CLOSED;
+  stop
+endif
+if (Key exchange fails?) then (yes)
+  :Log crypto error;
+  :Status = CLOSED;
+  stop
+endif
+:Continue establishment;
+stop
+@enduml
+
+@startuml error_cryptographic
+!theme plain
+title Cryptographic Errors
+
+start
+:Cryptographic operation;
+if (Decryption fails?) then (yes)
+  :Log debug message;
+  :Return undefined;
+  :Count as error;
+  if (Too many errors?) then (yes)
+    :Teardown link;
+  endif
+endif
+if (Signature verification fails?) then (yes)
+  :Log warning;
+  :Reject packet;
+endif
+if (Key derivation fails?) then (yes)
+  :Log error;
+  :Cannot establish;
+  :Teardown link;
+endif
+stop
+@enduml
+
+@startuml error_timeout
+!theme plain
+title Timeout Errors
+
+start
+:Monitor link activity;
+if (No inbound > traffic_timeout?) then (yes)
+  if (Status == ACTIVE?) then (yes)
+    :Status = STALE;
+    :Log stale warning;
+  else if (Status == STALE?) then (yes)
+    :Log timeout;
+    :teardown(TIMEOUT);
+    :Status = CLOSED;
+    stop
+  endif
+endif
+if (No response to keepalive?) then (yes)
+  :Increment missed keepalives;
+  if (Too many missed?) then (yes)
+    :teardown(TIMEOUT);
+  endif
+endif
+stop
+@enduml
+
+@startuml error_resource
+!theme plain
+title Resource Transfer Errors
+
+start
+:Resource transfer in progress;
+if (Segment timeout?) then (yes)
+  :Retry segment request;
+  if (Max retries exceeded?) then (yes)
+    :Resource failed;
+    :Invoke failedCallback;
+    :Remove from tracking;
+  endif
+endif
+if (Hash mismatch?) then (yes)
+  :Log corruption;
+  :Resource failed;
+  :Invoke failedCallback;
+endif
+if (Resource too large?) then (yes)
+  :Reject resource;
+  :Log size error;
+endif
+stop
+@enduml
+
+

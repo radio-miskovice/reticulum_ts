@@ -1,0 +1,55 @@
+flowchart TB
+    Interface["Interface<br/>(Base Class)<br/>────────────────<br/>• Ingress Control<br/>• Announce Queuing<br/>• MTU Optimization<br/>• IFAC Auth<br/>• State Management"]
+    
+    subgraph Network["Network Interfaces<br/>(TCP/IP Layer)"]
+        TCP["TCPClientInterface<br/>TCPServerInterface<br/>────────────────<br/>Reliable connections"]
+        UDP["UDPInterface<br/>────────────────<br/>Broadcast/Unicast"]
+        I2P["I2PInterface<br/>I2PInterfacePeer<br/>────────────────<br/>Anonymous routing"]
+        Backbone["BackboneInterface<br/>BackboneClientInterface<br/>────────────────<br/>High-capacity links"]
+    end
+    
+    subgraph Local["Local/IPC Interfaces<br/>(Process Communication)"]
+        LocalIface["LocalClientInterface<br/>LocalServerInterface<br/>────────────────<br/>Unix socket/Named pipe"]
+    end
+    
+    subgraph Serial["Serial/Radio Interfaces<br/>(Physical Layer)"]
+        SerialIface["SerialInterface<br/>────────────────<br/>Raw serial port"]
+        KISS["KISSInterface<br/>────────────────<br/>KISS TNC protocol"]
+        AX25["AX25KISSInterface<br/>────────────────<br/>AX.25 + KISS"]
+        RNode["RNodeInterface<br/>RNodeMultiInterface<br/>RNodeSubInterface<br/>────────────────<br/>LoRa radio hardware"]
+    end
+    
+    subgraph AutoDisc["Auto-Discovery<br/>(Mesh Networks)"]
+        Auto["AutoInterface<br/>AutoInterfacePeer<br/>────────────────<br/>Peer discovery"]
+    end
+    
+    subgraph Utility["Utility Interfaces<br/>(Specialized)"]
+        Pipe["PipeInterface<br/>────────────────<br/>Named pipes"]
+        PhysConn["PhysicalConnection<br/>────────────────<br/>Connection mgmt"]
+    end
+    
+    Interface --> Network
+    Interface --> Local
+    Interface --> Serial
+    Interface --> AutoDisc
+    Interface --> Utility
+    
+    style Interface fill:#e1f5ff,stroke:#01579b,stroke-width:3px
+    style Network fill:#fff4e1,stroke:#e65100,stroke-width:2px
+    style Local fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px
+    style Serial fill:#f3e5f5,stroke:#6a1b9a,stroke-width:2px
+    style AutoDisc fill:#fce4ec,stroke:#c2185b,stroke-width:2px
+    style Utility fill:#e0f2f1,stroke:#00695c,stroke-width:2px
+    
+    style TCP fill:#ffe0b2,stroke:#e65100
+    style UDP fill:#ffe0b2,stroke:#e65100
+    style I2P fill:#ffe0b2,stroke:#e65100
+    style Backbone fill:#ffe0b2,stroke:#e65100
+    style LocalIface fill:#c8e6c9,stroke:#2e7d32
+    style SerialIface fill:#e1bee7,stroke:#6a1b9a
+    style KISS fill:#e1bee7,stroke:#6a1b9a
+    style AX25 fill:#e1bee7,stroke:#6a1b9a
+    style RNode fill:#e1bee7,stroke:#6a1b9a
+    style Auto fill:#f8bbd0,stroke:#c2185b
+    style Pipe fill:#b2dfdb,stroke:#00695c
+    style PhysConn fill:#b2dfdb,stroke:#00695c

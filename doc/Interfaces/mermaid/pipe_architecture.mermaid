@@ -1,0 +1,63 @@
+graph TB
+    subgraph "Reticulum Core"
+        Transport[Transport Layer]
+        Interface[PipeInterface]
+    end
+    
+    subgraph "Process Management"
+        ProcessMgr[Process Manager]
+        LifecycleMgr[Lifecycle Monitor]
+        RespawnLogic[Respawn Logic]
+    end
+    
+    subgraph "HDLC Layer"
+        Encoder[HDLC Encoder]
+        Decoder[HDLC Decoder]
+        Parser[State Machine Parser]
+    end
+    
+    subgraph "Pipe I/O"
+        StdinWriter[stdin Writer]
+        StdoutReader[stdout Reader]
+        ErrorHandler[Error Handler]
+    end
+    
+    subgraph "External Process"
+        ExternalProg[External Program]
+        ProgramStdin[stdin]
+        ProgramStdout[stdout]
+        ProgramStderr[stderr]
+    end
+    
+    %% Data flow
+    Transport -->|processOutgoing| Interface
+    Interface -->|data| Encoder
+    Encoder -->|HDLC frame| StdinWriter
+    StdinWriter -->|pipe| ProgramStdin
+    
+    ProgramStdout -->|pipe| StdoutReader
+    StdoutReader -->|raw bytes| Parser
+    Parser -->|parsed frame| Decoder
+    Decoder -->|data| Interface
+    Interface -->|processIncoming| Transport
+    
+    %% Process management
+    Interface -->|spawn| ProcessMgr
+    ProcessMgr -->|create| ExternalProg
+    ExternalProg -->|exit/close| LifecycleMgr
+    LifecycleMgr -->|trigger| RespawnLogic
+    RespawnLogic -->|respawn after delay| ProcessMgr
+    
+    %% Error handling
+    ProgramStderr -->|error output| ErrorHandler
+    ErrorHandler -->|log| Interface
+    StdinWriter -.->|EPIPE| ErrorHandler
+    StdoutReader -.->|EOF| ErrorHandler
+    
+    style Transport fill:#e1f5ff
+    style Interface fill:#b3e5fc
+    style ExternalProg fill:#fff9c4
+    style Encoder fill:#c8e6c9
+    style Decoder fill:#c8e6c9
+    style ProcessMgr fill:#ffccbc
+    style RespawnLogic fill:#f8bbd0

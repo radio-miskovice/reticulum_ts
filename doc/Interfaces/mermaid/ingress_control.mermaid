@@ -1,0 +1,43 @@
+flowchart TB
+    Packet["Incoming Announce Packet"]
+    CheckIC{"Ingress Control<br/>Enabled?"}
+    CheckFreq{"Announce Frequency<br/>> Threshold?"}
+    BurstState{"Burst<br/>Active?"}
+    Hold["Hold Announce<br/>in Queue"]
+    Process["Process Announce<br/>Immediately"]
+    CheckHeld{"Held Announces<br/>Available?"}
+    SelectBest["Select Announce<br/>with Lowest Hops"]
+    ReleaseAnnounce["Release Announce<br/>for Processing"]
+    RecordFreq["Record Announce<br/>in Frequency Deque"]
+    Done["Done"]
+    
+    Packet --> RecordFreq
+    RecordFreq --> CheckIC
+    CheckIC -->|No| Process
+    CheckIC -->|Yes| CheckFreq
+    CheckFreq -->|No| BurstState
+    CheckFreq -->|Yes| Hold
+    BurstState -->|Yes| Hold
+    BurstState -->|No| Process
+    Hold --> Done
+    Process --> Done
+    
+    CheckHeld -->|Yes| SelectBest
+    CheckHeld -->|No| Done
+    SelectBest --> ReleaseAnnounce
+    ReleaseAnnounce --> Done
+    
+    Periodic[/"Periodic Timer<br/>(every 30s)"/] --> CheckHeld
+    
+    style Packet fill:#e3f2fd,stroke:#1565c0,stroke-width:2px
+    style Hold fill:#fff9c4,stroke:#f57f17,stroke-width:2px
+    style Process fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px
+    style ReleaseAnnounce fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px
+    style CheckIC fill:#fff3e0,stroke:#e65100,stroke-width:2px
+    style CheckFreq fill:#fff3e0,stroke:#e65100,stroke-width:2px
+    style BurstState fill:#fff3e0,stroke:#e65100,stroke-width:2px
+    style CheckHeld fill:#fff3e0,stroke:#e65100,stroke-width:2px
+    style SelectBest fill:#e1f5ff,stroke:#01579b,stroke-width:2px
+    style RecordFreq fill:#e1f5ff,stroke:#01579b,stroke-width:2px
+    style Periodic fill:#f3e5f5,stroke:#6a1b9a,stroke-width:2px
+    style Done fill:#e0f2f1,stroke:#00695c,stroke-width:2px

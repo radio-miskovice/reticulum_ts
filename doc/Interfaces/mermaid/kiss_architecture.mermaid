@@ -1,0 +1,49 @@
+graph TB
+    subgraph "Application Layer"
+        Transport[Reticulum Transport]
+    end
+    
+    subgraph "KISSInterface"
+        KISS[KISSInterface Class]
+        Parser[KISS Frame Parser]
+        Encoder[KISS Frame Encoder]
+        FlowCtrl[Flow Control Manager]
+        Queue[Packet Queue]
+        Beacon[Beacon Scheduler]
+        Config[Device Configuration]
+    end
+    
+    subgraph "Connection Layer"
+        Carrier{Carrier Type}
+        Serial[SerialConnection]
+        TCP[TCPConnection]
+    end
+    
+    subgraph "Physical Layer"
+        TNC[KISS TNC Device]
+        Radio[Radio Modem]
+    end
+    
+    Transport <-->|data| KISS
+    KISS -->|processOutgoing| Encoder
+    KISS -->|frame| Carrier
+    Carrier -->|serial| Serial
+    Carrier -->|tcp| TCP
+    Parser -->|CMD_DATA| Transport
+    Parser -->|CMD_READY| FlowCtrl
+    FlowCtrl -->|unlock| Queue
+    Queue -->|dequeue| Encoder
+    Beacon -.->|periodic| Encoder
+    Config -.->|commands| Encoder
+    Serial <-->|KISS frames| TNC
+    TCP <-->|KISS frames| TNC
+    TNC <-->|RF| Radio
+    
+    Serial -->|data event| Parser
+    TCP -->|data event| Parser
+    
+    style KISS fill:#e1f5ff
+    style Parser fill:#fff4e1
+    style Encoder fill:#fff4e1
+    style FlowCtrl fill:#ffebee
+    style Transport fill:#f3e5f5

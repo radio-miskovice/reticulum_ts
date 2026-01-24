@@ -1,0 +1,45 @@
+stateDiagram-v2
+    [*] --> Disconnected: new Connection(config)
+    
+    Disconnected --> Connecting: open()
+    
+    Connecting --> Connected: Connection established
+    Connecting --> Error: Connection failed
+    Connecting --> Disconnected: Timeout
+    
+    Connected --> Disconnected: close()
+    Connected --> Disconnected: Remote close
+    Connected --> Error: I/O error
+    Connected --> Connected: write(data) / read data
+    
+    Error --> Disconnected: Error handled
+    
+    Disconnected --> Connecting: open() [reconnect]
+    
+    note right of Disconnected
+        Status: DISCONNECTED
+        - No active connection
+        - Resources cleaned up
+        - Can call open()
+    end note
+    
+    note right of Connecting
+        Status: CONNECTING
+        - Connection in progress
+        - Timeout timer active
+        - Cannot write data
+    end note
+    
+    note right of Connected
+        Status: CONNECTED
+        - Connection established
+        - Can read/write data
+        - Emitting events
+    end note
+    
+    note right of Error
+        Status: ERROR
+        - Error occurred
+        - Connection unusable
+        - Transitions to Disconnected
+    end note

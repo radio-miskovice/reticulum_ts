@@ -1,0 +1,57 @@
+stateDiagram-v2
+    [*] --> Created: constructor()
+    Created --> Opening: performInitialization()
+    
+    Opening --> Configuring: Connection Established
+    Opening --> Failed: Connection Error
+    
+    Configuring --> SetPreamble: configureDevice()
+    SetPreamble --> SetTxTail: setPreamble()
+    SetTxTail --> SetPersistence: setTxTail()
+    SetPersistence --> SetSlotTime: setPersistence()
+    SetSlotTime --> SetFlowControl: setSlotTime()
+    SetFlowControl --> Online: setFlowControl()
+    
+    Online --> Ready: interfaceReady = true
+    
+    Ready --> Processing: processOutgoing()
+    Processing --> Locked: Flow Control Enabled
+    Processing --> Transmitting: Flow Control Disabled
+    
+    Locked --> Transmitting: Lock Interface
+    Transmitting --> WaitingReady: Write KISS Frame
+    WaitingReady --> Ready: Receive CMD_READY
+    WaitingReady --> Ready: Timeout (5s)
+    
+    Ready --> Queuing: Interface Locked
+    Queuing --> Ready: Interface Unlocked
+    
+    Online --> Receiving: Incoming Data
+    Receiving --> Online: Process Frame
+    
+    Online --> Beaconing: Beacon Interval
+    Beaconing --> Online: Transmit Beacon
+    
+    Online --> Disconnected: Connection Lost
+    Disconnected --> Reconnecting: Auto-reconnect
+    Reconnecting --> Opening: Retry Connection
+    Reconnecting --> Failed: Max Attempts
+    
+    Ready --> Detached: detach()
+    Failed --> Detached: Permanent Failure
+    Detached --> [*]
+    
+    note right of Configuring
+        Send KISS commands:
+        - CMD_TXDELAY
+        - CMD_TXTAIL
+        - CMD_P
+        - CMD_SLOTTIME
+        - CMD_READY
+    end note
+    
+    note right of WaitingReady
+        Flow control ensures
+        TNC is ready before
+        next transmission
+    end note

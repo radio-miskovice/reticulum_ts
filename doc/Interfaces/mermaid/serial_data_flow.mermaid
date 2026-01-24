@@ -1,0 +1,50 @@
+graph LR
+    subgraph "Outgoing Path"
+        O1[Transport.outbound] --> O2[SerialInterface.processOutgoing]
+        O2 --> O3[HDLC Frame<br/>Construction]
+        O3 --> O4[Add FLAG Delimiter<br/>0x7E]
+        O4 --> O5[HDLC.escape<br/>Byte Stuffing]
+        O5 --> O6[Add FLAG Delimiter<br/>0x7E]
+        O6 --> O7[SerialConnection.write]
+        O7 --> O8[Serial Port Hardware]
+    end
+    
+    subgraph "Incoming Path"
+        I1[Serial Port Hardware] --> I2[SerialConnection 'data' event]
+        I2 --> I3[handleHdlcData]
+        I3 --> I4{For Each Byte}
+        I4 -->|FLAG| I5[Start/End Frame]
+        I4 -->|ESC| I6[Set Escape Flag]
+        I4 -->|Data| I7[Add to Buffer]
+        I5 --> I8{Frame Complete?}
+        I8 -->|Yes| I9[processIncoming]
+        I8 -->|No| I10[Continue Reading]
+        I6 --> I10
+        I7 --> I10
+        I9 --> I11[Transport.inbound]
+        I10 --> I3
+    end
+    
+    subgraph "State Machine"
+        S1[inFrame: boolean]
+        S2[escape: boolean]
+        S3[dataBuffer: Array]
+        S1 -.-> I3
+        S2 -.-> I3
+        S3 -.-> I3
+    end
+    
+    subgraph "Error Handling"
+        E1{Buffer Size Check}
+        E2[Discard Oversized<br/>Frame]
+        E3[Reset State<br/>Machine]
+        I7 --> E1
+        E1 -->|> HDLC_BUFFER_MAX| E2
+        E2 --> E3
+        E3 --> I10
+    end
+    
+    style O2 fill:#e1f5ff
+    style I3 fill:#e1f5ff
+    style I9 fill:#fff4e1
+    style O3 fill:#fff4e1

@@ -1,0 +1,20 @@
+flowchart LR
+    CREATED["CREATED<br/>────────────<br/>Constructor<br/>completed<br/>Object created"]
+    INITIALIZING["INITIALIZING<br/>────────────<br/>Opening ports<br/>Connecting<br/>Async setup"]
+    ONLINE["ONLINE<br/>────────────<br/>Ready to TX/RX<br/>Fully operational<br/>Packet flow"]
+    OFFLINE["OFFLINE<br/>────────────<br/>Temporarily down<br/>May recover<br/>Retry possible"]
+    FAILED["FAILED<br/>────────────<br/>Init failed<br/>Permanent error<br/>Cannot recover"]
+    
+    CREATED -->|initialize| INITIALIZING
+    INITIALIZING -->|success| ONLINE
+    INITIALIZING -->|error| FAILED
+    ONLINE -->|connection lost| OFFLINE
+    OFFLINE -->|reconnect| ONLINE
+    OFFLINE -->|timeout| FAILED
+    FAILED -.->|restart| CREATED
+    
+    style CREATED fill:#e3f2fd,stroke:#1565c0,stroke-width:2px
+    style INITIALIZING fill:#fff3e0,stroke:#e65100,stroke-width:2px
+    style ONLINE fill:#e8f5e9,stroke:#2e7d32,stroke-width:3px
+    style OFFLINE fill:#fff9c4,stroke:#f57f17,stroke-width:2px
+    style FAILED fill:#ffebee,stroke:#c62828,stroke-width:2px

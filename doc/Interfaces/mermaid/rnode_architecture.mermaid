@@ -1,0 +1,70 @@
+%% RNode Hardware Interface Architecture
+%% Shows hierarchy of RNode interface classes and their relationships
+
+flowchart TB
+    subgraph "Physical Layer"
+        HW[RNode Hardware Device]
+        Serial[Serial/USB Connection]
+        TCP[TCP Network Connection]
+        BLE[Bluetooth LE Connection]
+    end
+    
+    subgraph "Connection Abstraction"
+        SC[SerialConnection]
+        TC[TCPConnection]
+        BC[BLEConnection]
+        PC[PhysicalConnection<br/>Base Class]
+    end
+    
+    subgraph "Interface Types"
+        RNI[RNodeInterface<br/>Single Channel]
+        RNMI[RNodeMultiInterface<br/>Multi-Channel Parent]
+        RNSI[RNodeSubInterface<br/>Logical Channel]
+    end
+    
+    subgraph "Protocol Layer"
+        KISS[KISS Protocol<br/>Frame Encoding/Decoding]
+        CMD[Command Processing<br/>Configuration & Control]
+        MUX[Channel Multiplexer<br/>Sub-interface Routing]
+    end
+    
+    subgraph "Transport Layer"
+        TL[Reticulum Transport]
+    end
+    
+    %% Physical connections
+    HW -->|USB/UART| Serial
+    HW -->|Network| TCP
+    HW -->|BLE| BLE
+    
+    %% Connection abstraction
+    Serial --> SC
+    TCP --> TC
+    BLE --> BC
+    SC --> PC
+    TC --> PC
+    BC --> PC
+    
+    %% Interface implementations
+    PC -->|Single device| RNI
+    PC -->|Multi-channel device| RNMI
+    RNMI -->|Manages| RNSI
+    
+    %% Protocol processing
+    RNI --> KISS
+    RNMI --> KISS
+    RNSI --> MUX
+    KISS --> CMD
+    MUX --> KISS
+    
+    %% Transport integration
+    RNI --> TL
+    RNSI --> TL
+    
+    style HW fill:#ff9999
+    style RNI fill:#99ccff
+    style RNMI fill:#99ccff
+    style RNSI fill:#99ccff
+    style KISS fill:#ffcc99
+    style TL fill:#99ff99
+    style PC fill:#cccccc

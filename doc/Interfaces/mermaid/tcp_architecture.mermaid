@@ -1,0 +1,71 @@
+flowchart TB
+    subgraph Internet["Internet / LAN / WAN"]
+        Network[TCP/IP Network]
+    end
+
+    subgraph Client["TCPClientInterface"]
+        ClientInit[Initialize Client]
+        ClientConnect[Connect to Server]
+        ClientHDLC[HDLC Frame Processing]
+        ClientSend[Send Data]
+        ClientRecv[Receive Data]
+        ClientReconnect[Auto Reconnection]
+        
+        ClientInit --> ClientConnect
+        ClientConnect --> ClientHDLC
+        ClientHDLC --> ClientSend
+        ClientHDLC --> ClientRecv
+        ClientConnect -.connection lost.-> ClientReconnect
+        ClientReconnect -.retry.-> ClientConnect
+    end
+
+    subgraph Server["TCPServerInterface"]
+        ServerInit[Initialize Server]
+        ServerListen[Listen on Port]
+        ServerAccept[Accept Connection]
+        ServerSpawn[Spawn Client Interface]
+        ServerManage[Manage Clients]
+        
+        ServerInit --> ServerListen
+        ServerListen --> ServerAccept
+        ServerAccept --> ServerSpawn
+        ServerSpawn --> ServerManage
+    end
+
+    subgraph Spawned["Spawned TCPClientInterface"]
+        SpawnedHDLC[HDLC Frame Processing]
+        SpawnedSend[Send Data]
+        SpawnedRecv[Receive Data]
+        SpawnedCleanup[Cleanup on Disconnect]
+        
+        SpawnedHDLC --> SpawnedSend
+        SpawnedHDLC --> SpawnedRecv
+        SpawnedRecv -.disconnect.-> SpawnedCleanup
+    end
+
+    subgraph Transport["Reticulum Transport Layer"]
+        TransportIn[Inbound Packets]
+        TransportOut[Outbound Packets]
+        TransportRoute[Packet Routing]
+        
+        TransportOut --> TransportRoute
+        TransportRoute --> TransportIn
+    end
+
+    Client -->|TCP Stream| Network
+    Network -->|TCP Stream| Server
+    Server -->|Creates| Spawned
+    
+    ClientSend -->|processOutgoing| TransportOut
+    ClientRecv -->|transport.inbound| TransportIn
+    SpawnedSend -->|processOutgoing| TransportOut
+    SpawnedRecv -->|transport.inbound| TransportIn
+    
+    TransportRoute -->|Select Interface| ClientSend
+    TransportRoute -->|Select Interface| SpawnedSend
+
+    style Client fill:#e1f5ff,stroke:#01579b,stroke-width:3px
+    style Server fill:#f3e5f5,stroke:#4a148c,stroke-width:3px
+    style Spawned fill:#fff3e0,stroke:#e65100,stroke-width:3px
+    style Transport fill:#e8f5e9,stroke:#1b5e20,stroke-width:3px
+    style Internet fill:#fce4ec,stroke:#880e4f,stroke-width:2px

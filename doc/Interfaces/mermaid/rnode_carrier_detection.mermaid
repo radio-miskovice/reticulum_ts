@@ -1,0 +1,68 @@
+%% RNode Carrier Sense and Detection Logic
+%% Shows listen-before-talk mechanism for collision avoidance
+
+flowchart TD
+    Start([Packet Ready for TX])
+    
+    Start --> Check{Interface Online?}
+    Check -->|No| Error[Log Error<br/>Return without TX]
+    Check -->|Yes| Connected{Connection<br/>Available?}
+    
+    Connected -->|No| Error
+    Connected -->|Yes| Build[Build KISS Frame<br/>Escape payload data]
+    
+    Build --> Frame[KISS Frame:<br/>FEND + CMD_DATA +<br/>escaped_payload + FEND]
+    
+    Frame --> PreCheck{Pre-TX<br/>Validation}
+    PreCheck -->|Invalid| Error
+    PreCheck -->|Valid| Write[Write to<br/>PhysicalConnection]
+    
+    Write --> Hardware{Hardware<br/>Accepts Frame?}
+    Hardware -->|Error| HandleErr[Connection Error<br/>Set online=false<br/>Trigger Reconnect]
+    Hardware -->|Success| CSMA[RNode Internal<br/>CSMA/CA]
+    
+    subgraph "RNode Hardware Carrier Sense"
+        CSMA --> Sense[Check Channel<br/>Activity]
+        Sense --> Busy{Channel<br/>Busy?}
+        Busy -->|Yes| Backoff[Random Backoff<br/>Wait Period]
+        Backoff --> Sense
+        Busy -->|No| Clear[Channel Clear]
+        Clear --> Modulate[LoRa Modulation]
+    end
+    
+    Modulate --> Transmit[RF Transmission<br/>Over LoRa]
+    
+    Transmit --> TxComplete{TX Complete?}
+    TxComplete -->|Success| UpdateStats[Update TX Byte Counter<br/>txb += data.length]
+    TxComplete -->|Failure| HandleErr
+    
+    UpdateStats --> Done([Done])
+    HandleErr --> ReconnectCheck{shouldReconnect?}
+    ReconnectCheck -->|Yes| Reconnect[Attempt Reconnection]
+    ReconnectCheck -->|No| Done
+    Reconnect --> Done
+    Error --> Done
+    
+    %% Parallel: Receive Path
+    RxStart([RF Signal Detected]) --> RxDemod[LoRa Demodulation]
+    RxDemod --> RxValid{Valid<br/>Packet?}
+    RxValid -->|No| RxDiscard[Discard]
+    RxValid -->|Yes| RxKISS[Encode in KISS<br/>FEND + CMD_DATA + payload + FEND]
+    RxKISS --> RxSerial[Send to Serial/Connection]
+    RxSerial --> RxParse[parseKISSData<br/>State Machine]
+    RxParse --> RxProcess[processKISSFrame]
+    RxProcess --> RxInbound[processIncoming<br/>Forward to Transport]
+    RxInbound --> RxDone([Received])
+    RxDiscard --> RxDone
+    
+    %% Styling
+    style Start fill:#99ff99
+    style Done fill:#99ff99
+    style RxStart fill:#99ccff
+    style RxDone fill:#99ccff
+    style CSMA fill:#ffcc99
+    style Sense fill:#ffffcc
+    style Clear fill:#ccffcc
+    style Transmit fill:#ff9999
+    style Error fill:#ffcccc
+    style HandleErr fill:#ffcccc

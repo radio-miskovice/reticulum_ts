@@ -1,0 +1,1404 @@
+@startuml architecture
+!theme plain
+skinparam componentStyle rectangle
+
+package "Packet System" {
+  [Packet] as PKT
+  [PacketReceipt] as RCPT
+  [ProofDestination] as PDST
+}
+
+package "Core Dependencies" {
+  [Destination] as DST
+  [Identity] as ID
+  [Link] as LNK
+  [Transport] as TRN
+  [Cryptography] as CRY
+}
+
+package "Network" {
+  [Interface] as IFC
+  [Reticulum] as RNS
+}
+
+PKT --> DST : addresses
+PKT --> LNK : over link
+PKT --> PDST : generates proof dest
+PKT --> RCPT : creates receipt
+PKT --> CRY : encrypt/hash
+PKT --> TRN : send via
+
+RCPT --> DST : validates with
+RCPT --> ID : verifies proof
+RCPT --> LNK : link proofs
+
+PKT --> IFC : attached to
+PKT --> RNS : physical stats
+
+note right of PKT
+  Core packet class
+  - Packing/unpacking
+  - Encryption
+  - Hashing
+  - Sending
+end note
+
+note right of RCPT
+  Delivery tracking
+  - Proof validation
+  - Timeout monitoring
+  - Callbacks
+end note
+
+@enduml
+
+@startuml packet_lifecycle
+!theme plain
+skinparam state {
+  BackgroundColor<<created>> LightGreen
+  BackgroundColor<<packed>> LightBlue
+  BackgroundColor<<sent>> Yellow
+  BackgroundColor<<delivered>> Green
+  BackgroundColor<<failed>> Red
+}
+
+[*] --> CREATED : new Packet()
+CREATED : Unpacked
+CREATED : destination set
+CREATED : data set
+
+CREATED --> PACKED : pack()
+PACKED : Header assembled
+PACKED : Data encrypted
+PACKED : Raw buffer created
+PACKED : Hash computed
+
+PACKED --> SENT : send()
+SENT : Transmitted
+SENT : Receipt created
+SENT : Awaiting proof
+
+SENT --> DELIVERED : proof received
+DELIVERED : Proof validated
+DELIVERED : Receipt concluded
+DELIVERED --> [*]
+
+SENT --> FAILED : timeout
+FAILED : No proof received
+FAILED : Receipt timeout
+FAILED --> [*]
+
+CREATED --> UNPACKED : from raw
+UNPACKED : Header parsed
+UNPACKED : Flags extracted
+UNPACKED : Hash computed
+
+note right of PACKED
+  Encryption applied:
+  - SINGLE: ephemeral key
+  - GROUP: pre-shared key
+  - LINK: link key
+end note
+
+note right of SENT
+  Transport layer:
+  - Routes packet
+  - Interface selection
+  - Retransmission
+end note
+
+@enduml
+
+@startuml packet_types
+!theme plain
+
+package "Packet Types" {
+  rectangle "DATA (0x00)" as DATA {
+    - Generic data packets
+    - Default type
+    - Most common
+  }
+  
+  rectangle "ANNOUNCE (0x01)" as ANN {
+    - Destination announcements
+    - Identity publication
+    - Path establishment
+  }
+  
+  rectangle "LINKREQUEST (0x02)" as LR {
+    - Link establishment
+    - Initiates handshake
+    - Not encrypted
+  }
+  
+  rectangle "PROOF (0x03)" as PROOF {
+    - Delivery confirmation
+    - Signature-based
+    - Explicit/implicit
+  }
+}
+
+package "Packet Contexts" {
+  rectangle "NONE (0x00)" as NONE {
+    - Generic data
+    - Default context
+  }
+  
+  rectangle "RESOURCE (0x01)" as RES {
+    - Resource transfer
+    - File segments
+  }
+  
+  rectangle "REQUEST (0x09)" as REQ {
+    - Request packet
+    - Query data
+  }
+  
+  rectangle "RESPONSE (0x0A)" as RESP {
+    - Response packet
+    - Answer to request
+  }
+  
+  rectangle "CHANNEL (0x0E)" as CHAN {
+    - Link channel
+    - Typed messages
+  }
+  
+  rectangle "KEEPALIVE (0xFA)" as KA {
+    - Link keepalive
+    - Connection test
+  }
+  
+  rectangle "LINKIDENTIFY (0xFB)" as LID {
+    - Link identification
+    - Peer info
+  }
+  
+  rectangle "LINKPROOF (0xFD)" as LP {
+    - Link packet proof
+    - ACK over link
+  }
+  
+  rectangle "LRRTT (0xFE)" as LRRTT {
+    - RTT measurement
+    - Latency test
+  }
+  
+  rectangle "LRPROOF (0xFF)" as LRP {
+    - Link request proof
+    - Handshake ACK
+  }
+}
+
+@enduml
+
+@startuml packet_creation
+!theme plain
+start
+
+:Application creates Packet;
+note right
+  new Packet(
+    destination,
+    data,
+    packetType,
+    context
+  )
+end note
+
+:Set packet properties;
+partition "Properties" {
+  :destination;
+  :data (plaintext);
+  :packetType (DATA/ANNOUNCE/etc);
+  :context (NONE/REQUEST/etc);
+  :transportType (BROADCAST/etc);
+  :headerType (HEADER_1/HEADER_2);
+  :createReceipt (true/false);
+}
+
+:Initialize packet state;
+note right
+  - hops = 0
+  - packed = false
+  - sent = false
+  - MTU from interface
+end note
+
+if (destination is Link?) then (yes)
+  :Set link reference;
+  :Use link encryption;
+else (no)
+  switch (destination type?)
+  case (SINGLE)
+    :Ephemeral key per packet;
+  case (GROUP)
+    :Pre-shared key;
+  case (PLAIN)
+    :No encryption;
+  endswitch
+endif
+
+:Packet ready for packing;
+
+stop
+
+@enduml
+
+@startuml packet_packing_overview
+!theme plain
+start
+
+:pack() called;
+
+:Get destination hash;
+
+:Create header;
+partition "Header Assembly" {
+  :Add flags byte;
+  :Add hops byte;
+  :Add destination/transport hash;
+  :Add context byte;
+}
+
+if (Needs encryption?) then (yes)
+  :Encrypt data;
+  note right
+    Encryption methods:
+    - Destination.encrypt()
+    - Link.encrypt()
+    - Identity encryption
+  end note
+else (no)
+  :Use plaintext;
+  note right
+    No encryption for:
+    - ANNOUNCE
+    - LINKREQUEST
+    - Some PROOF types
+    - RESOURCE (self-encrypted)
+  end note
+endif
+
+:Concatenate header + ciphertext;
+
+:Check MTU;
+if (Size > MTU?) then (yes)
+  :Throw error;
+  stop
+else (no)
+endif
+
+:Set packed = true;
+
+:Update hash;
+note right
+  Hash = SHA256(hashable_part)
+  Hashable = first_byte + data
+end note
+
+stop
+
+@enduml
+
+@startuml packet_packing_details
+!theme plain
+start
+
+:Get destination hash;
+
+:Create flags byte;
+note right
+  flags = (headerType << 6) |
+          (contextFlag << 5) |
+          (transportType << 4) |
+          (destinationType << 2) |
+          packetType
+end note
+
+:Create header buffer;
+:Add flags (1 byte);
+:Add hops (1 byte);
+
+if (Context is LRPROOF?) then (yes)
+  if (Link has linkId?) then (yes)
+    :Add linkId (16 bytes);
+  else (no)
+    :Add proofDestination.hash;
+  endif
+  :ciphertext = data (no encryption);
+else (no)
+  if (HeaderType == HEADER_1?) then (yes)
+    :Add destination hash (10 bytes);
+    
+    switch (Packet type?)
+    case (ANNOUNCE)
+      :No encryption;
+    case (LINKREQUEST)
+      :No encryption;
+    case (PROOF + RESOURCE_PRF)
+      :No encryption;
+    case (PROOF + Link)
+      :No encryption;
+    case (RESOURCE)
+      :No encryption (Resource handles it);
+    case (KEEPALIVE)
+      :No encryption (no data);
+    case (CACHE_REQUEST)
+      :No encryption;
+    case (default)
+      :Encrypt with destination/link;
+      if (Encryptor has ratchet?) then (yes)
+        :Store ratchetId;
+      endif
+    endswitch
+    
+  else (HEADER_2)
+    if (Has transportId?) then (yes)
+      :Add transportId (10 bytes);
+      :Add destination hash (10 bytes);
+      if (ANNOUNCE?) then (yes)
+        :No encryption;
+      endif
+    else (no)
+      :Throw error;
+      stop
+    endif
+  endif
+endif
+
+:Add context byte (1 byte);
+:Concatenate header + ciphertext;
+
+if (Size > MTU?) then (yes)
+  :Throw error;
+  stop
+endif
+
+:Set packed = true;
+:Update hash;
+
+stop
+
+@enduml
+
+@startuml packet_unpacking
+!theme plain
+start
+
+:Receive raw packet buffer;
+
+if (Length < 2?) then (yes)
+  :Throw "Packet too short";
+  stop
+endif
+
+:Extract flags = raw[0];
+:Extract hops = raw[1];
+
+:Parse flags byte;
+partition "Flag Parsing" {
+  :headerType = (flags & 0b01000000) >> 6;
+  :contextFlag = (flags & 0b00100000) >> 5;
+  :transportType = (flags & 0b00010000) >> 4;
+  :destinationType = (flags & 0b00001100) >> 2;
+  :packetType = flags & 0b00000011;
+}
+
+if (headerType == HEADER_2?) then (yes)
+  if (Length < 2 + 10 + 10 + 1?) then (yes)
+    :Throw "HEADER_2 packet too short";
+    stop
+  endif
+  :transportId = raw[2:12];
+  :destinationHash = raw[12:22];
+  :context = raw[22];
+  :data = raw[23:];
+else (HEADER_1)
+  if (Length < 2 + 10 + 1?) then (yes)
+    :Throw "HEADER_1 packet too short";
+    stop
+  endif
+  :destinationHash = raw[2:12];
+  :context = raw[12];
+  :data = raw[13:];
+endif
+
+:Set packed = false;
+:Update hash;
+
+:Return true;
+
+stop
+
+@enduml
+
+@startuml packet_encryption
+!theme plain
+start
+
+:Packet ready for encryption;
+
+switch (destinationType?)
+case (SINGLE)
+  partition "Single Destination" {
+    :Generate ephemeral key pair;
+    :Perform ECDH with recipient public key;
+    :Derive shared secret;
+    :Derive encryption key via HKDF;
+    :Encrypt with Fernet (AES-128-CBC + HMAC);
+    :Prepend ephemeral public key;
+  }
+  note right
+  Per-packet ephemeral keys
+  Perfect forward secrecy
+  Larger ciphertext (+32 bytes)
+end note
+case (GROUP)
+  partition "Group Destination" {
+    :Use pre-shared group key;
+    :Encrypt with Fernet;
+  }
+  note right 
+  Shared key for all members
+  Efficient for multicast
+  No forward secrecy
+end note
+case (LINK)
+  partition "Link Destination" {
+    :Use link's derived key;
+    :Encrypt with Link.encrypt();
+    :Store ratchet ID if ratcheting;
+  }
+  note right
+  Derived key from handshake
+  Forward secrecy via ratchets
+  Most efficient encryption
+end note
+case (PLAIN)
+  :No encryption;
+  :ciphertext = plaintext;
+endswitch
+
+:Return ciphertext;
+
+stop
+@enduml
+
+@startuml packet_sending
+!theme plain
+start
+
+:send() called;
+
+if (Already sent?) then (yes)
+  :Throw "Packet was already sent";
+  stop
+endif
+
+if (Destination is Link?) then (yes)
+  if (Link status == CLOSED?) then (yes)
+    :Log "Attempt to transmit over closed link";
+    :Return false;
+    stop
+  else (no)
+    :Update link.last_outbound;
+    :Increment link.tx;
+    :Add to link.txbytes;
+  endif
+endif
+
+if (Not packed?) then (yes)
+  :Call pack();
+endif
+
+:Call Transport.outbound(packet);
+
+if (Transport success?) then (yes)
+  :Set sent = true;
+  :Set sent_at = now;
+  :Return receipt;
+else (no)
+  :Log "No interfaces could process packet";
+  :Set sent = false;
+  :Clear receipt;
+  :Return false;
+endif
+
+stop
+
+@enduml
+
+@startuml packet_resending
+!theme plain
+start
+
+:resend() called;
+
+if (Not sent yet?) then (yes)
+  :Throw "Packet was not sent yet";
+  stop
+endif
+
+:Call pack() again;
+note right
+  Re-pack generates new ciphertext
+  Important for ephemeral encryption
+  Prevents replay detection
+end note
+
+:Call Transport.outbound(packet);
+
+if (Transport success?) then (yes)
+  :Return receipt;
+else (no)
+  :Log "No interfaces could process packet";
+  :Set sent = false;
+  :Clear receipt;
+  :Return false;
+endif
+
+stop
+
+@enduml
+
+@startuml proof_generation_overview
+!theme plain
+start
+
+:Packet delivered to destination;
+
+if (Proof required?) then (no)
+  stop
+else (yes)
+endif
+
+:Destination generates proof;
+
+if (Proof type?) then (Explicit)
+  note left 
+  Size: 32 + 64 = 96 bytes
+  Contains: hash + signature
+  Used by default
+  end note
+  partition "Explicit Proof" {
+    :proof_data = packet_hash + signature;
+    :signature = sign(packet_hash);
+    :Create PROOF packet;
+    :Send to proof destination;
+  }
+else (Implicit)
+  note right
+  Size: 64 bytes
+  Contains: signature only
+  Requires implicit proof mode
+  end note
+  partition "Implicit Proof" {
+    :proof_data = signature;
+    :signature = sign(packet_hash);
+    :Create PROOF packet;
+    :Send to proof destination;
+  }
+endif
+
+:Return proof packet;
+
+stop
+@enduml
+
+@startuml proof_generation_details
+!theme plain
+start
+
+:prove() called on packet;
+
+if (Packet from unpacking?) then (no)
+  :Log error "Not a received packet";
+  stop
+endif
+
+if (Has destination with identity?) then (yes)
+  partition "Destination Proof" {
+    :Generate proof destination;
+    note right
+      ProofDestination uses
+      packet hash as address
+    end note
+    
+    if (Explicit proof mode?) then (yes)
+      :Create proof = packet_hash + signature;
+      :signature = identity.sign(packet_hash);
+    else (implicit)
+      :Create proof = signature;
+      :signature = identity.sign(packet_hash);
+    endif
+    
+    :Create PROOF packet;
+    :Set context = LRPROOF;
+    :Set proof destination;
+    :Send proof packet;
+  }
+else if (Has link?) then (yes)
+  partition "Link Proof" {
+    :Call link.provePacket(packet);
+    
+    :proof = packet_hash + signature;
+    :signature = link.sign(packet_hash);
+    
+    :Create PROOF packet;
+    :Set destination = link;
+    :Send via link;
+  }
+else (no destination or link)
+  :Log error;
+  stop
+endif
+
+stop
+
+@enduml
+
+@startuml proof_validation_overview
+!theme plain
+start
+
+:Receive PROOF packet;
+
+:Extract proof data;
+
+if (Proof type?) then (Explicit)
+  :Extract packet_hash (32 bytes);
+  :Extract signature (64 bytes);
+  
+  if (Hash matches original?) then (yes)
+    :Validate signature;
+    if (Signature valid?) then (yes)
+      :Mark as DELIVERED;
+      :Set proved = true;
+      :Call delivery callback;
+      :Return true;
+    else (invalid)
+      :Return false;
+    endif
+  else (mismatch)
+    :Return false;
+  endif
+  
+else (Implicit)
+  :Extract signature (64 bytes);
+  
+  :Validate signature against original hash;
+  if (Signature valid?) then (yes)
+    :Mark as DELIVERED;
+    :Set proved = true;
+    :Call delivery callback;
+    :Return true;
+  else (invalid)
+    :Return false;
+  endif
+endif
+
+stop
+
+@enduml
+
+@startuml proof_validation_details
+!theme plain
+start
+
+:validateProof() called on receipt;
+
+switch (Proof length?)
+case (96 bytes - Explicit)
+  partition "Explicit Proof Validation" {
+    :proof_hash = proof[0:32];
+    :signature = proof[32:96];
+    
+    if (proof_hash == receipt.hash?) then (no)
+      :Return false;
+      stop
+    endif
+    
+    if (Has link?) then (yes)
+      :proof_valid = link.validate(signature, hash);
+    else (destination)
+      :proof_valid = identity.validate(signature, hash);
+    endif
+    
+    if (proof_valid?) then (yes)
+      :status = DELIVERED;
+      :proved = true;
+      :concludedAt = now;
+      :Store proofPacket;
+      
+      if (Has link?) then (yes)
+        :Update link.last_proof;
+      endif
+      
+      if (Has delivery callback?) then (yes)
+        :Call callbacks.delivery(receipt);
+      endif
+      
+      :Return true;
+    else (invalid)
+      :Return false;
+    endif
+  }
+  
+case (64 bytes - Implicit)
+  partition "Implicit Proof Validation" {
+    :signature = proof[0:64];
+    
+    if (Has destination identity?) then (no)
+      :Return false;
+      stop
+    endif
+    
+    :proof_valid = identity.validate(signature, hash);
+    
+    if (proof_valid?) then (yes)
+      :status = DELIVERED;
+      :proved = true;
+      :concludedAt = now;
+      :Store proofPacket;
+      
+      if (Has delivery callback?) then (yes)
+        :Call callbacks.delivery(receipt);
+      endif
+      
+      :Return true;
+    else (invalid)
+      :Return false;
+    endif
+  }
+case (invalid length)
+  :Return false;
+endswitch
+
+stop
+
+@enduml
+
+@startuml receipt_lifecycle
+!theme plain
+skinparam state {
+  BackgroundColor<<created>> LightGreen
+  BackgroundColor<<delivered>> Green
+  BackgroundColor<<failed>> Red
+  BackgroundColor<<culled>> Gray
+}
+
+[*] --> SENT : new PacketReceipt()
+SENT : status = SENT
+SENT : Awaiting proof
+SENT : Timeout monitoring active
+
+SENT --> DELIVERED : proof validated
+DELIVERED : status = DELIVERED
+DELIVERED : proved = true
+DELIVERED : Callbacks invoked
+DELIVERED --> [*]
+
+SENT --> FAILED : timeout expired
+FAILED : status = FAILED
+FAILED : No proof received
+FAILED : Timeout callback
+FAILED --> [*]
+
+SENT --> CULLED : timeout = -1
+CULLED : status = CULLED
+CULLED : Special case
+CULLED --> [*]
+
+note right of SENT
+  Timeout calculation:
+  - Link: RTT * traffic_timeout_factor
+  - Destination: per_hop_timeout * hops
+end note
+
+note left of DELIVERED
+  Proof validation:
+  - Hash match
+  - Signature verification
+  - Identity/Link validation
+end note
+
+@enduml
+
+@startuml receipt_timeout_monitoring
+!theme plain
+start
+
+:Receipt created;
+:Set timeout value;
+
+if (Destination type?) then (LINK)
+  :timeout = rtt * traffic_timeout_factor;
+  :Min timeout = 5ms;
+else (other)
+  :timeout = first_hop_timeout + (per_hop * hops);
+  :Default per_hop = 6 seconds;
+  :Fetch first_hop_timeout async;
+endif
+
+repeat
+  :Wait;
+  
+  :checkTimeout() called;
+  note right
+    Called periodically by
+    Transport watchdog
+  end note
+  
+  if (status == SENT?) then (yes)
+    if (isTimedOut()?) then (yes)
+      if (timeout == -1?) then (yes)
+        :status = CULLED;
+      else (normal timeout)
+        :status = FAILED;
+      endif
+      
+      :concludedAt = now;
+      
+      if (Has timeout callback?) then (yes)
+        :Call callbacks.timeout(receipt);
+      endif
+      
+      stop
+    endif
+  else (not SENT)
+    stop
+  endif
+  
+repeat while (status == SENT)
+
+@enduml
+
+@startuml receipt_callbacks
+!theme plain
+start
+
+:Create PacketReceipt;
+
+partition "Callback Registration" {
+  :setDeliveryCallback(callback);
+  note right
+    Called when proof validated
+  end note
+  
+  :setTimeoutCallback(callback);
+  note right
+    Called when timeout expires
+  end note
+}
+
+fork
+  :Wait for proof;
+  if (Proof received?) then (yes)
+    :Validate proof;
+    if (Valid?) then (yes)
+      :status = DELIVERED;
+      :proved = true;
+      if (Has delivery callback?) then (yes)
+        :Invoke callbacks.delivery(receipt);
+        note right
+          Callback receives receipt
+          Can access:
+          - getRtt()
+          - proofPacket
+          - destination
+        end note
+      endif
+    endif
+  endif
+fork again
+  :Monitor timeout;
+  if (Timeout expired?) then (yes)
+    :status = FAILED;
+    if (Has timeout callback?) then (yes)
+      :Invoke callbacks.timeout(receipt);
+      note right
+        Callback receives receipt
+        Application can retry
+        or handle failure
+      end note
+    endif
+  endif
+end fork
+
+stop
+
+@enduml
+
+@startuml packet_hashing
+!theme plain
+start
+
+:Packet packed or unpacked;
+
+:updateHash() called;
+
+:Get hashable part;
+
+partition "Extract Hashable Part" {
+  :first_byte = raw[0] & 0b00001111;
+  note right
+    Mask out header/context flags
+    Keep only transport, dest, packet type
+  end note
+  
+  if (headerType == HEADER_2?) then (yes)
+    :hashable = first_byte + raw[12:];
+    note right
+      Skip transport ID (10 bytes)
+    end note
+  else (HEADER_1)
+    :hashable = first_byte + raw[2:];
+    note right
+      Skip flags and hops
+    end note
+  endif
+}
+
+:Calculate full hash;
+:packetHash = SHA256(hashable);
+note right
+  32-byte hash
+  Used for identification
+  Used in proofs
+end note
+
+:Calculate truncated hash;
+:truncatedHash = packetHash[0:10];
+note right
+  10-byte hash
+  Used for transport
+  Saves bandwidth
+end note
+
+stop
+
+@enduml
+
+@startuml physical_stats_tracking
+!theme plain
+start
+
+:Packet received by interface;
+
+if (Interface supports physical stats?) then (yes)
+  partition "Extract Stats" {
+    :rssi = interface.getPacketRssi(packet);
+    note right
+      RSSI: Received Signal Strength
+      Unit: dBm
+      Example: -60 dBm (strong)
+    end note
+    
+    :snr = interface.getPacketSnr(packet);
+    note right
+      SNR: Signal-to-Noise Ratio
+      Unit: dB
+      Higher is better
+    end note
+    
+    :q = interface.getPacketQ(packet);
+    note right
+      Q: Link Quality
+      Range: 0-100
+      Percentage value
+    end note
+  }
+  
+  :Store in packet;
+  :packet.rssi = rssi;
+  :packet.snr = snr;
+  :packet.q = q;
+  
+  :Store in Reticulum cache;
+  note right
+    Reticulum maintains cache
+    of packet physical stats
+    keyed by packet hash
+  end note
+else (no)
+  :Stats unavailable;
+endif
+
+:Application can query stats;
+partition "Query Methods" {
+  :packet.getRssi();
+  :packet.getSnr();
+  :packet.getQ();
+}
+
+if (Stats in packet?) then (yes)
+  :Return from packet;
+else (no)
+  :Query Reticulum cache;
+  :Return cached value or undefined;
+endif
+
+stop
+
+@enduml
+
+@startuml announce_packet_flow
+!theme plain
+start
+
+:Create announce packet;
+:Packet.createAnnouncePacket(destination, data);
+
+partition "Announce Packet Properties" {
+  :packetType = ANNOUNCE;
+  :context = NONE or RESPONSE;
+  :transportType = BROADCAST;
+  :headerType = HEADER_1;
+  :No encryption (plaintext);
+}
+
+:Pack packet;
+partition "Announce Packing" {
+  :Add flags (packet type = ANNOUNCE);
+  :Add hops (initially 0);
+  :Add destination hash;
+  :Add context byte;
+  :Add announce data;
+  note right
+    Announce data contains:
+    - Identity public keys
+    - Name hash
+    - Random hash
+    - Signature
+  end note
+}
+
+:Send via Transport;
+:Transport.outbound(packet);
+
+:Interface broadcasts packet;
+note right
+  Broadcast to all peers
+  No specific recipient
+  Propagates through network
+end note
+
+:Peers receive announce;
+
+fork
+  :Validate announce;
+  partition "Validation" {
+    :Check signature;
+    :Verify destination hash;
+    :Check identity;
+  }
+  if (Valid?) then (yes)
+    :Store in path table;
+    :Update destination knowledge;
+  endif
+fork again
+  if (Should rebroadcast?) then (yes)
+    :Increment hops;
+    :Rebroadcast packet;
+  endif
+end fork
+
+stop
+
+@enduml
+
+@startuml error_handling_overview
+!theme plain
+start
+
+:Packet operation;
+
+if (Error occurs?) then (yes)
+  switch (Error type?)
+  case (Packing error)
+    :Handle packing error;
+  case (Encryption error)
+    :Handle encryption error;
+  case (Sending error)
+    :Handle sending error;
+  case (Unpacking error)
+    :Handle unpacking error;
+  case (Proof validation error)
+    :Handle proof error;
+  case (Timeout error)
+    :Handle timeout error;
+  endswitch
+else (no error)
+  :Operation successful;
+endif
+
+stop
+
+@enduml
+
+@startuml error_packing
+!theme plain
+start
+
+:pack() called;
+
+partition "Packing Errors" {
+  if (No destination hash?) then (yes)
+    :Throw "Cannot determine destination";
+    stop
+  endif
+  
+  if (LRPROOF without linkId/proofDest?) then (yes)
+    :Throw "LRPROOF requires linkId or proofDestination";
+    stop
+  endif
+  
+  if (HEADER_2 without transportId?) then (yes)
+    :Throw "Header type 2 must have transport ID";
+    stop
+  endif
+  
+  if (No valid encryptor?) then (yes)
+    :Throw "No valid encryptor found";
+    stop
+  endif
+  
+  :Encrypt/prepare ciphertext;
+  
+  if (Encryption fails?) then (yes)
+    :Throw encryption error;
+    stop
+  endif
+  
+  :Assemble packet;
+  
+  if (Size > MTU?) then (yes)
+    :Throw "Packet size exceeds MTU";
+    note right
+      Packet size: raw.length
+      MTU: interface MTU or default
+    end note
+    stop
+  endif
+}
+
+:Packing successful;
+
+stop
+
+@enduml
+
+@startuml error_unpacking
+!theme plain
+start
+
+:unpack() called;
+
+partition "Unpacking Errors" {
+  if (raw == null or length < 2?) then (yes)
+    :Log "Packet too short";
+    :Return false;
+    stop
+  endif
+  
+  :Parse flags and hops;
+  
+  if (headerType == HEADER_2?) then (yes)
+    if (length < 2 + 10 + 10 + 1?) then (yes)
+      :Log "HEADER_2 packet too short";
+      :Return false;
+      stop
+    endif
+  else (HEADER_1)
+    if (length < 2 + 10 + 1?) then (yes)
+      :Log "HEADER_1 packet too short";
+      :Return false;
+      stop
+    endif
+  endif
+  
+  :Extract destination hash;
+  :Extract context;
+  :Extract data;
+  
+  if (Any parsing error?) then (yes)
+    :Log "Malformed packet";
+    :Return false;
+    stop
+  endif
+}
+
+:Set packed = false;
+:Update hash;
+:Return true;
+
+stop
+
+@enduml
+
+@startuml error_sending
+!theme plain
+start
+
+:send() called;
+
+partition "Sending Errors" {
+  if (Already sent?) then (yes)
+    :Throw "Packet was already sent";
+    stop
+  endif
+  
+  if (Destination is Link?) then (yes)
+    if (Link status == CLOSED?) then (yes)
+      :Log "Attempt to transmit over closed link";
+      :sent = false;
+      :receipt = undefined;
+      :Return false;
+      stop
+    endif
+  endif
+  
+  if (Not packed?) then (yes)
+    :Call pack();
+    if (Pack fails?) then (yes)
+      :Return false;
+      stop
+    endif
+  endif
+  
+  :Call Transport.outbound();
+  
+  if (No interfaces available?) then (yes)
+    :Log "No interfaces could process packet";
+    :sent = false;
+    :receipt = undefined;
+    :Return false;
+    stop
+  endif
+}
+
+:Send successful;
+:Return receipt;
+
+stop
+
+@enduml
+
+@startuml error_proof_validation
+!theme plain
+start
+
+:validateProof() called;
+
+partition "Proof Validation Errors" {
+  if (Proof length invalid?) then (yes)
+    :Log "Invalid proof length";
+    :Return false;
+    stop
+  endif
+  
+  if (Explicit proof?) then (yes)
+    :Extract hash and signature;
+    
+    if (Hash mismatch?) then (yes)
+      :Log "Proof hash does not match";
+      :Return false;
+      stop
+    endif
+  endif
+  
+  if (No destination/link identity?) then (yes)
+    :Log "No identity for validation";
+    :Return false;
+    stop
+  endif
+  
+  :Validate signature;
+  
+  if (Signature invalid?) then (yes)
+    :Log "Signature validation failed";
+    :Return false;
+    stop
+  endif
+  
+  if (Callback execution fails?) then (yes)
+    :Log "Error in delivery callback";
+    :Trace exception;
+    note left
+      Callback errors are caught
+      and logged but don't affect
+      proof validation result
+    end note
+  endif
+}
+
+:Validation successful;
+:Return true;
+
+stop
+
+@enduml
+
+@startuml error_timeout_handling
+!theme plain
+start
+
+:Receipt monitoring;
+
+repeat
+  :checkTimeout() called;
+  
+  if (status == SENT?) then (yes)
+    :current_time = now;
+    :elapsed = current_time - sentAt;
+    
+    if (elapsed > timeout?) then (yes)
+      partition "Timeout Handling" {
+        if (timeout == -1?) then (yes)
+          :status = CULLED;
+          note right
+            Special case: intentionally
+            culled without failure
+          end note
+        else (normal timeout)
+          :status = FAILED;
+          note right
+            No proof received
+            within timeout period
+          end note
+        endif
+        
+        :concludedAt = now;
+        
+        if (Has timeout callback?) then (yes)
+          :Schedule callback;
+          note right
+            Use setImmediate()
+            to avoid blocking
+          end note
+          
+          :Execute callbacks.timeout(receipt);
+          
+          if (Callback error?) then (yes)
+            :Log "Timeout callback error";
+            :Trace exception;
+            note right
+              Errors in user callbacks
+              are caught and logged
+            end note
+          endif
+        endif
+      }
+      
+      stop
+    endif
+  else (not SENT)
+    stop
+  endif
+  
+repeat while (monitoring)
+
+@enduml
+
+@enduml

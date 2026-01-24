@@ -1,0 +1,62 @@
+sequenceDiagram
+    participant Remote as Remote Client
+    participant BackboneServer as BackboneInterface<br/>(Server)
+    participant Transport as Transport Layer
+    participant BackboneClient as BackboneClientInterface<br/>(Spawned)
+    participant LocalNet as Local Network
+    
+    Note over BackboneServer: Server Initialization
+    BackboneServer->>BackboneServer: bind to 0.0.0.0:4242
+    BackboneServer->>BackboneServer: listen for connections
+    Note over BackboneServer: Status: Listening
+    
+    Note over Remote,BackboneServer: Client Connection
+    Remote->>BackboneServer: TCP SYN (connect)
+    BackboneServer->>Remote: TCP SYN-ACK
+    Remote->>BackboneServer: TCP ACK
+    Note over Remote,BackboneServer: TCP Connection Established
+    
+    BackboneServer->>BackboneClient: spawn client interface
+    BackboneClient->>Transport: register interface
+    Note over BackboneClient: Client online
+    
+    Note over Remote,LocalNet: Outgoing Data Flow
+    LocalNet->>Transport: packet destined for remote
+    Transport->>Transport: route packet
+    Transport->>BackboneClient: processOutgoing(packet)
+    BackboneClient->>Remote: TCP send
+    Remote->>Remote: receive and process
+    
+    Note over Remote,LocalNet: Incoming Data Flow
+    Remote->>BackboneClient: TCP send (packet)
+    BackboneClient->>BackboneClient: receive data
+    BackboneClient->>Transport: processIncoming(packet)
+    Transport->>Transport: route packet
+    Transport->>LocalNet: deliver to destination
+    
+    Note over Remote,LocalNet: Bidirectional Communication
+    loop Active Communication
+        LocalNet->>Transport: outbound packet
+        Transport->>BackboneClient: processOutgoing()
+        BackboneClient->>Remote: send
+        
+        Remote->>BackboneClient: receive
+        BackboneClient->>Transport: processIncoming()
+        Transport->>LocalNet: deliver
+    end
+    
+    Note over Remote,BackboneServer: Client Disconnect
+    Remote->>BackboneClient: TCP FIN (close)
+    BackboneClient->>Remote: TCP ACK
+    BackboneClient->>Transport: unregister interface
+    Note over BackboneClient: Client offline
+    BackboneClient->>BackboneServer: cleanup client
+    
+    Note over BackboneServer: Server continues listening
+    
+    Note over BackboneServer,Transport: Server Shutdown
+    BackboneServer->>BackboneServer: detach()
+    BackboneServer->>BackboneClient: close all clients
+    BackboneClient->>Remote: TCP FIN
+    BackboneServer->>BackboneServer: close server socket
+    Note over BackboneServer: Status: Stopped

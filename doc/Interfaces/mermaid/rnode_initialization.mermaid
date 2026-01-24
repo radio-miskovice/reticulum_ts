@@ -1,0 +1,72 @@
+%% RNode Device Initialization and Configuration Sequence
+%% Shows the complete initialization flow from connection to ready state
+
+sequenceDiagram
+    participant App as Application
+    participant RNI as RNodeInterface
+    participant Conn as PhysicalConnection
+    participant RNode as RNode Hardware
+    
+    App->>RNI: constructor(config)
+    activate RNI
+    RNI->>RNI: detectCarrierType()
+    Note over RNI: Parse port string<br/>Determine serial/tcp/ble
+    
+    App->>RNI: initialize()
+    RNI->>RNI: performInitialization()
+    RNI->>RNI: openPort()
+    
+    alt Serial Connection
+        RNI->>Conn: new SerialConnection(config)
+        RNI->>Conn: open()
+    else TCP Connection
+        RNI->>Conn: new TCPConnection(config)
+        RNI->>Conn: open()
+    else BLE Connection
+        RNI->>Conn: new BLEConnection(config)
+        RNI->>Conn: open()
+    end
+    
+    Conn-->>RNI: connection established
+    RNI->>RNI: setupConnectionHandlers()
+    Note over RNI: Register data, disconnect,<br/>error, connect handlers
+    
+    RNI->>RNI: configureDevice()
+    Note over RNI: Send configuration<br/>commands via KISS
+    
+    RNI->>RNode: KISS CMD_FREQUENCY<br/>(4 bytes, big-endian)
+    RNode-->>RNI: ACK
+    
+    RNI->>RNode: KISS CMD_BANDWIDTH<br/>(4 bytes, big-endian)
+    RNode-->>RNI: ACK
+    
+    RNI->>RNode: KISS CMD_TXPOWER<br/>(1 byte)
+    RNode-->>RNI: ACK
+    
+    RNI->>RNode: KISS CMD_SF<br/>(spreading factor, 1 byte)
+    RNode-->>RNI: ACK
+    
+    RNI->>RNode: KISS CMD_CR<br/>(coding rate, 1 byte)
+    RNode-->>RNI: ACK
+    
+    RNI->>RNode: KISS CMD_RADIO_STATE<br/>(RADIO_STATE_ON)
+    RNode-->>RNI: ACK
+    
+    RNode->>RNI: KISS CMD_READY
+    Note over RNode: Device configured<br/>and ready for data
+    
+    RNI->>RNI: online = true
+    deactivate RNI
+    
+    Note over App,RNode: Interface ready for<br/>packet transmission
+    
+    App->>RNI: processOutgoing(data)
+    RNI->>RNI: Build KISS frame
+    RNI->>Conn: write(frame)
+    Conn->>RNode: Transmit over LoRa
+    
+    RNode->>Conn: Received data
+    Conn->>RNI: data event
+    RNI->>RNI: parseKISSData()
+    RNI->>RNI: processKISSFrame()
+    RNI->>App: processIncoming(data)

@@ -1,0 +1,63 @@
+graph TB
+    subgraph "Transmission Flow"
+        T1[processOutgoing] --> T2{Flow Control<br/>Enabled?}
+        T2 -->|Yes| T3{Interface<br/>Ready?}
+        T2 -->|No| T6
+        T3 -->|Yes| T4[Lock Interface]
+        T3 -->|No| T5[Queue Packet]
+        T4 --> T6[KISS.escape Data]
+        T6 --> T7[Add Frame Markers<br/>FEND + CMD_DATA]
+        T7 --> T8[Write to Connection]
+        T8 --> T9[Wait for CMD_READY]
+        T9 --> T10[Unlock Interface]
+        T10 --> T11{Queue<br/>Empty?}
+        T11 -->|No| T12[Dequeue Next]
+        T11 -->|Yes| T13[Stay Ready]
+        T12 --> T1
+        
+        T14[Flow Control<br/>Timeout] -.->|5s| T10
+    end
+    
+    subgraph "Reception Flow"
+        R1[Connection 'data' Event] --> R2[Parse KISS Bytes]
+        R2 --> R3{Byte Type}
+        R3 -->|FEND| R4{In Frame?}
+        R3 -->|FESC| R5[Set Escape Flag]
+        R3 -->|Data| R6[Process Data Byte]
+        R4 -->|Yes| R7[End Frame]
+        R4 -->|No| R8[Start Frame]
+        R7 --> R9{Command?}
+        R9 -->|CMD_DATA| R10[Process Incoming]
+        R9 -->|CMD_READY| R11[Process Queue]
+        R5 --> R2
+        R6 --> R12{Escape?}
+        R12 -->|Yes| R13[Unescape Byte]
+        R12 -->|No| R14[Add to Buffer]
+        R13 --> R14
+        R14 --> R2
+        R8 --> R15[Reset Command<br/>Clear Buffer]
+        R15 --> R2
+    end
+    
+    subgraph "State Variables"
+        S1[inFrame: boolean]
+        S2[escape: boolean]
+        S3[command: number]
+        S4[dataBuffer: Buffer]
+        S5[interfaceReady: boolean]
+        S6[packetQueue: Buffer Array]
+    end
+    
+    R2 -.-> S1
+    R2 -.-> S2
+    R2 -.-> S3
+    R2 -.-> S4
+    T3 -.-> S5
+    T5 -.-> S6
+    
+    style T1 fill:#e1f5ff
+    style R10 fill:#e1f5ff
+    style T6 fill:#fff4e1
+    style R2 fill:#fff4e1
+    style T3 fill:#ffebee
+    style R11 fill:#ffebee

@@ -1,0 +1,85 @@
+flowchart TB
+    Start([Application Start]) --> CreateClient[Create TCPClientInterface]
+    CreateClient --> StoreConfig[Store Host/Port Config]
+    StoreConfig --> SetDefaults[Set Defaults<br/>mode=FULL<br/>hwMtu=262144<br/>bitrate=10Mbps]
+    SetDefaults --> InitEmpty[Initialize Empty State<br/>online=false<br/>framebuffer empty]
+    InitEmpty --> WaitInit[Wait for initialize call]
+    
+    WaitInit --> Initialize[initialize called]
+    Initialize --> PerformInit[performInitialization]
+    PerformInit --> CheckConn{Connection<br/>exists?}
+    CheckConn -->|No| ConnectAsync[connectAsync]
+    CheckConn -->|Yes| AlreadyConn[Already Connected]
+    
+    ConnectAsync --> CheckConnecting{Already<br/>connecting?}
+    CheckConnecting -->|Yes| SkipConnect[Skip Duplicate]
+    CheckConnecting -->|No| SetConnecting[Set isConnecting=true]
+    
+    SetConnecting --> CreateConn[Create TCPConnection<br/>with config]
+    CreateConn --> SetupHandlers[Setup Event Handlers<br/>data, disconnect, error, connect]
+    SetupHandlers --> OpenSocket[connection.open]
+    
+    OpenSocket --> ConnResult{Connection<br/>Result?}
+    ConnResult -->|Success| ConnSuccess[Set online=true<br/>isConnecting=false]
+    ConnResult -->|Failure| ConnFail[Set online=false<br/>isConnecting=false<br/>Throw error]
+    
+    ConnSuccess --> ActiveState[Active State<br/>Processing Data]
+    AlreadyConn --> ActiveState
+    
+    ActiveState --> Monitor[Monitor Connection]
+    Monitor --> CheckStatus{Connection<br/>Status?}
+    CheckStatus -->|Connected| ProcessData[Process Incoming/Outgoing]
+    CheckStatus -->|Disconnected| DetectDisconnect[Disconnect Event]
+    
+    DetectDisconnect --> SetOffline[Set online=false]
+    SetOffline --> CheckSpawned{Spawned from<br/>server?}
+    CheckSpawned -->|Yes| NoReconnect[No Reconnection]
+    CheckSpawned -->|No| CheckReconnect{shouldReconnect?}
+    
+    CheckReconnect -->|Yes| StartReconnect[Start Reconnection Loop]
+    CheckReconnect -->|No| NoReconnect
+    
+    StartReconnect --> SetReconnecting[Set reconnecting=true]
+    SetReconnecting --> WaitDelay[Wait 5 Seconds]
+    WaitDelay --> IncAttempt[Increment reconnectAttempts]
+    IncAttempt --> CheckMaxAttempts{Attempts < 100?}
+    CheckMaxAttempts -->|Yes| RetryConnect[Retry connection.open]
+    CheckMaxAttempts -->|No| MaxReached[Max Attempts Reached<br/>Log Error]
+    
+    RetryConnect --> RetryResult{Connection<br/>Result?}
+    RetryResult -->|Success| ReconnSuccess[Set online=true<br/>reconnectAttempts=0<br/>reconnecting=false]
+    RetryResult -->|Failure| CheckContinue{shouldReconnect<br/>still true?}
+    
+    CheckContinue -->|Yes| WaitDelay
+    CheckContinue -->|No| StopReconnect[Stop Reconnection<br/>reconnecting=false]
+    
+    ReconnSuccess --> ActiveState
+    MaxReached --> StopReconnect
+    
+    ProcessData --> DataLoop[Continue Processing]
+    DataLoop --> Monitor
+    
+    ConnFail --> CheckReconnect
+    
+    NoReconnect --> Inactive[Inactive State]
+    StopReconnect --> Inactive
+    
+    ActiveState --> DetachCall{detach<br/>called?}
+    DetachCall -->|Yes| Detach[Detach Process]
+    DetachCall -->|No| Monitor
+    
+    Detach --> StopReconnectFlag[Set shouldReconnect=false<br/>online=false]
+    StopReconnectFlag --> RemoveHandlers[Remove Event Handlers]
+    RemoveHandlers --> CloseConn[Close Connection]
+    CloseConn --> ClearRef[Clear connection=undefined]
+    ClearRef --> End([Interface Detached])
+
+    style Start fill:#c8e6c9,stroke:#2e7d32,stroke-width:2px
+    style End fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style ActiveState fill:#e1f5ff,stroke:#01579b,stroke-width:3px
+    style ConnSuccess fill:#a5d6a7,stroke:#388e3c,stroke-width:2px
+    style ConnFail fill:#ef9a9a,stroke:#d32f2f,stroke-width:2px
+    style StartReconnect fill:#fff59d,stroke:#f57f17,stroke-width:2px
+    style ReconnSuccess fill:#a5d6a7,stroke:#388e3c,stroke-width:2px
+    style MaxReached fill:#ef9a9a,stroke:#d32f2f,stroke-width:2px
+    style Inactive fill:#e0e0e0,stroke:#616161,stroke-width:2px

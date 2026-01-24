@@ -1,6 +1,11 @@
 {
   "workbench.colorTheme": "Default Light Modern",
   "chat.tools.terminal.autoApprove": {
-    "npx tsc": true
+    "npx tsc": true,
+    "/^node tst/test-profiler\\.js$/": {
+      "approve": true,
+      "matchCommandLine": true
+    },
+    "npx @mermaid-js": true
   }
 }

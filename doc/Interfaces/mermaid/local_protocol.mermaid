@@ -1,0 +1,125 @@
+flowchart TB
+    subgraph Protocol["HDLC Frame Protocol"]
+        subgraph FrameStructure["Frame Structure"]
+            FS_Start[Start FLAG: 0x7E]
+            FS_Data[Escaped Packet Data]
+            FS_End[End FLAG: 0x7E]
+        end
+        
+        subgraph Escaping["Byte Stuffing Rules"]
+            E1[Original: 0x7E<br>Escaped: 0x7D 0x5E]
+            E2[Original: 0x7D<br>Escaped: 0x7D 0x5D]
+            E3[All other bytes:<br>Unchanged]
+        end
+        
+        subgraph Example["Example Packet"]
+            EX_Raw[Raw Packet:<br>0x01 0x7E 0x02 0x7D 0x03]
+            EX_Escaped[Escaped:<br>0x01 0x7D 0x5E 0x02 0x7D 0x5D 0x03]
+            EX_Framed[Framed:<br>0x7E 0x01 0x7D 0x5E 0x02 0x7D 0x5D 0x03 0x7E]
+        end
+    end
+    
+    subgraph Transmission["Transmission Flow"]
+        subgraph Sender["Sender (processOutgoing)"]
+            S1[Receive Packet<br>from Transport]
+            S2[Create Frame Buffer]
+            S3[Add Start FLAG: 0x7E]
+            S4[Escape Packet Data]
+            S5[Add Escaped Data]
+            S6[Add End FLAG: 0x7E]
+            S7[Write to Socket]
+        end
+        
+        subgraph Stream["IPC Stream"]
+            Stream_Data[...0x7E 0x01 0x7D 0x5E 0x02 0x7D 0x5D 0x03 0x7E...]
+        end
+        
+        subgraph Receiver["Receiver (handleHdlc)"]
+            R1[Read Data Chunk<br>from Socket]
+            R2[Append to<br>frameBuffer]
+            R3[Search for<br>Start FLAG]
+            R4[Search for<br>End FLAG]
+            R5{Complete<br>Frame?}
+            R6[Extract Frame<br>Between FLAGs]
+            R7[Unescape Data]
+            R8{Size ><br>HEADER_MINSIZE?}
+            R9[Process Packet via<br>processIncoming]
+            R10[Remove from Buffer]
+            R11[Wait for<br>More Data]
+        end
+    end
+    
+    subgraph BufferManagement["Buffer Management"]
+        B1[frameBuffer = Empty]
+        B2[Chunk 1: 0x7E 0x01 0x7D]
+        B3[frameBuffer += Chunk 1<br>Incomplete frame]
+        B4[Chunk 2: 0x5E 0x02 0x7D 0x5D 0x03 0x7E]
+        B5[frameBuffer += Chunk 2<br>Complete frame found]
+        B6[Process Frame<br>Clear buffer]
+    end
+    
+    subgraph ErrorHandling["Error Handling"]
+        ERR1[Invalid Escape Sequence<br>→ Log warning, discard frame]
+        ERR2[Frame Too Small<br>→ Discard, continue parsing]
+        ERR3[Buffer > 1MB<br>→ Reset buffer, log warning]
+        ERR4[No Start FLAG Found<br>→ Discard data, reset buffer]
+    end
+
+    %% Frame structure flow
+    FS_Start --> FS_Data
+    FS_Data --> FS_End
+    
+    %% Example flow
+    EX_Raw --> EX_Escaped
+    EX_Escaped --> EX_Framed
+    
+    %% Sender flow
+    S1 --> S2
+    S2 --> S3
+    S3 --> S4
+    S4 --> S5
+    S5 --> S6
+    S6 --> S7
+    S7 --> Stream_Data
+    
+    %% Receiver flow
+    Stream_Data --> R1
+    R1 --> R2
+    R2 --> R3
+    R3 --> R4
+    R4 --> R5
+    R5 -->|Yes| R6
+    R5 -->|No| R11
+    R11 -.->|Next chunk| R1
+    R6 --> R7
+    R7 --> R8
+    R8 -->|Yes| R9
+    R8 -->|No| R10
+    R9 --> R10
+    R10 -.->|Loop| R3
+    
+    %% Buffer management flow
+    B1 --> B2
+    B2 --> B3
+    B3 --> B4
+    B4 --> B5
+    B5 --> B6
+
+    %% Styling
+    classDef structureStyle fill:#e1f5ff,stroke:#01579b,stroke-width:2px,color:#000
+    classDef escapeStyle fill:#fff3e0,stroke:#e65100,stroke-width:2px,color:#000
+    classDef exampleStyle fill:#e8f5e9,stroke:#1b5e20,stroke-width:2px,color:#000
+    classDef senderStyle fill:#f3e5f5,stroke:#4a148c,stroke-width:2px,color:#000
+    classDef streamStyle fill:#fce4ec,stroke:#880e4f,stroke-width:2px,color:#000
+    classDef receiverStyle fill:#fff9c4,stroke:#f57f17,stroke-width:2px,color:#000
+    classDef bufferStyle fill:#e0f2f1,stroke:#004d40,stroke-width:2px,color:#000
+    classDef errorStyle fill:#ffebee,stroke:#b71c1c,stroke-width:2px,color:#000
+    
+    class FS_Start,FS_Data,FS_End structureStyle
+    class E1,E2,E3 escapeStyle
+    class EX_Raw,EX_Escaped,EX_Framed exampleStyle
+    class S1,S2,S3,S4,S5,S6,S7 senderStyle
+    class Stream_Data streamStyle
+    class R1,R2,R3,R4,R5,R6,R7,R8,R9,R10,R11 receiverStyle
+    class B1,B2,B3,B4,B5,B6 bufferStyle
+    class ERR1,ERR2,ERR3,ERR4 errorStyle

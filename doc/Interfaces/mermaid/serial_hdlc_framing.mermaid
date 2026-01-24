@@ -1,0 +1,41 @@
+sequenceDiagram
+    participant App as Application
+    participant SI as SerialInterface
+    participant HDLC as HDLC Encoder
+    participant Port as Serial Port
+    
+    Note over App,Port: Outgoing Data (Transmission)
+    App->>SI: processOutgoing(data)
+    SI->>HDLC: escape(data)
+    Note over HDLC: Replace FLAG (0x7E) with<br/>ESC+TFLAG (0x7D 0x5E)
+    Note over HDLC: Replace ESC (0x7D) with<br/>ESC+TESC (0x7D 0x5D)
+    HDLC->>SI: escapedData
+    SI->>Port: [FLAG][escapedData][FLAG]
+    Note over Port: 0x7E [data] 0x7E
+    
+    Note over App,Port: Incoming Data (Reception)
+    Port->>SI: chunk (raw bytes)
+    
+    loop For each byte in chunk
+        alt byte == FLAG and inFrame
+            SI->>SI: End of frame
+            SI->>App: processIncoming(dataBuffer)
+            SI->>SI: Reset state
+        else byte == FLAG and not inFrame
+            SI->>SI: Start of frame
+            SI->>SI: Clear buffer
+        else byte == ESC and inFrame
+            SI->>SI: Set escape flag
+        else escape flag set
+            alt byte == 0x5E
+                SI->>SI: Add FLAG to buffer
+            else byte == 0x5D
+                SI->>SI: Add ESC to buffer
+            end
+            SI->>SI: Clear escape flag
+        else inFrame
+            SI->>SI: Add byte to buffer
+        end
+    end
+    
+    Note over SI: State preserved<br/>across chunks

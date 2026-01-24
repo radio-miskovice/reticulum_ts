@@ -34,13 +34,28 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as fsPromises from "fs/promises";
 import * as path from "path";
-import { encode, decode } from '@msgpack/msgpack';
-import { Transport, TransportType } from "./Transport";
-import { Token, NAME_HASH_LENGTH, NAME_HASH_BYTES, DERIVED_KEY_LENGTH, loadX25519PrivateKey, TRUNCATED_HASH_BYTES, exportPrivateBytes, exportPublicBytes, fullHash, truncatedHash, loadEd25519PrivateKey, publicKeyFromBytes, hkdf, SIG_BYTES } from "./Cryptography";
-import { Reticulum } from "./Reticulum";
-import { LogLevel, prettyHexrep, rnsLog, traceException } from "./RNS";
-import { Packet, ProofDestination, PacketType, PacketHeader, PacketContext, ContextFlag } from "./Packet";
+import { decode, encode } from '@msgpack/msgpack';
+import {
+  DERIVED_KEY_LENGTH,
+  exportPrivateBytes,
+  exportPublicBytes,
+  fullHash,
+  hkdf,
+  loadEd25519PrivateKey,
+  loadX25519PrivateKey,
+  NAME_HASH_BYTES,
+  NAME_HASH_LENGTH,
+  publicKeyFromBytes,
+  SIG_BYTES,
+  Token,
+  TRUNCATED_HASH_BYTES,
+  truncatedHash
+} from "./Cryptography";
 import { Destination } from "./Destination";
+import { ContextFlag, Packet, PacketContext, PacketHeader, PacketType, ProofDestination } from "./Packet";
+import { LogLevel, prettyHexrep, rnsLog, traceException } from "./RNS";
+import { Reticulum } from "./Reticulum";
+import { Transport, TransportType } from "./Transport";
 
 type StoredDestinations = Map<string, [number, Buffer, Buffer, Buffer | undefined]>;
 // value is [timestamp (seconds), packet_hash (Buffer), public_key (Buffer), app_data (Buffer or undefined)]
@@ -368,7 +383,7 @@ export class Identity {
    * @param destinationHash
    * @param ratchet
    */
-  static async _storeRatchet(destinationHash: Buffer, ratchet: Buffer) {
+  private static async _storeRatchet(destinationHash: Buffer, ratchet: Buffer) {
     const hexhash = destinationHash.toString("hex");
     const ratchetData = {
       ratchet: ratchet,
@@ -444,7 +459,7 @@ export class Identity {
    * Periodically cleans up expired ratchets from storage. Ratchets are retained for a limited
    * time (RATCHET_EXPIRY seconds, default 30 days). This method removes stale or corrupted ratchet files.
    */
-  static _cleanRatchets(): void {
+  private static _cleanRatchets(): void {
     rnsLog("Cleaning ratchets...", LogLevel.DEBUG);
     try {
       const now = Date.now() / 1000;

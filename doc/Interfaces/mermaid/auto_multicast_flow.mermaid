@@ -1,0 +1,136 @@
+flowchart TB
+    Start([AutoInterface Initialization])
+    
+    Start --> EnumIfaces[Enumerate Network Interfaces]
+    EnumIfaces --> FilterIfaces{Filter Interfaces}
+    
+    FilterIfaces -->|Skip| SkipLoopback[Skip: lo0, dummy0, etc.]
+    FilterIfaces -->|Skip| SkipDarwin[Skip: awdl0, llw0 on macOS]
+    FilterIfaces -->|Skip| SkipIgnored[Skip: ignored_devices]
+    FilterIfaces -->|Keep| ValidIface[Valid Interface]
+    
+    SkipLoopback --> EnumIfaces
+    SkipDarwin --> EnumIfaces
+    SkipIgnored --> EnumIfaces
+    
+    ValidIface --> FindLinkLocal{Has fe80::<br/>address?}
+    FindLinkLocal -->|No| EnumIfaces
+    FindLinkLocal -->|Yes| DescopeAddr[Remove scope specifier]
+    
+    DescopeAddr --> ComputeMcast[Compute Multicast Address]
+    
+    subgraph McastComputation["Multicast Address Computation"]
+        HashGroup[Hash group_id]
+        BuildAddr["Build ff&lt;type&gt;&lt;scope&gt;:0:&lt;hash_bytes&gt;"]
+        HashGroup --> BuildAddr
+    end
+    
+    ComputeMcast --> McastComputation
+    McastComputation --> CreateSockets[Create UDP Sockets]
+    
+    subgraph Sockets["Socket Setup per Interface"]
+        UniSocket["Unicast Socket<br/>Bind to link-local<br/>Port 29717"]
+        McastSocket["Multicast Socket<br/>Join multicast group<br/>Port 29716"]
+        DataSocket["Data Socket<br/>Bind to link-local<br/>Port 42671"]
+    end
+    
+    CreateSockets --> Sockets
+    Sockets --> StartAnnounce[Start Announce Loop]
+    
+    subgraph AnnounceLoop["Announcement Process (Every 1.6s)"]
+        BeaconTimer[Wait 1.6 seconds]
+        CreateBeacon["Create Beacon:<br/>hash(group_id + local_addr)"]
+        SendMcast["Send to multicast address<br/>ff12::xxxx port 29716"]
+        BeaconTimer --> CreateBeacon
+        CreateBeacon --> SendMcast
+        SendMcast --> BeaconTimer
+    end
+    
+    StartAnnounce --> AnnounceLoop
+    
+    subgraph Reception["Packet Reception"]
+        RxMcast[Multicast packet received<br/>on port 29716]
+        RxUnicast[Unicast packet received<br/>on port 29717]
+        
+        RxMcast --> ValidateHash{Verify hash<br/>matches group_id}
+        RxUnicast --> ValidateHash
+        
+        ValidateHash -->|Invalid| Drop[Drop packet]
+        ValidateHash -->|Valid| CheckSource{Source address}
+        
+        CheckSource -->|Own address| EchoDetect[Multicast Echo]
+        CheckSource -->|Remote address| PeerDetect[New/Existing Peer]
+        
+        EchoDetect --> UpdateEcho[Update multicastEchoes timestamp]
+        EchoDetect --> SetInitial{First echo<br/>on interface?}
+        SetInitial -->|Yes| MarkInitial[Set initialEchoes]
+        SetInitial -->|No| Complete1[Continue]
+        MarkInitial --> Complete1
+        UpdateEcho --> Complete1
+        
+        PeerDetect --> CheckPeerExists{Peer exists<br/>in map?}
+        CheckPeerExists -->|Yes| RefreshPeer[Update lastHeard timestamp]
+        CheckPeerExists -->|No| CreatePeer[Create peer record]
+        
+        CreatePeer --> SpawnInterface[Spawn AutoInterfacePeer]
+        SpawnInterface --> ConfigPeer["Configure peer:<br/>• Bitrate<br/>• MTU<br/>• Auth params<br/>• Rate limits"]
+        ConfigPeer --> RegisterPeer[Add to spawnedInterfaces<br/>and Transport layer]
+        RegisterPeer --> SendReverse[Send unicast reverse beacon]
+        
+        RefreshPeer --> Complete2[Continue]
+        SendReverse --> Complete2
+    end
+    
+    Sockets --> Reception
+    
+    subgraph PeerJobs["Peer Management Jobs (Every 4s)"]
+        JobTimer[Wait 4 seconds]
+        CheckTimeouts{Check all peers<br/>for timeout}
+        CheckReverse{Check reverse<br/>announce due?}
+        CheckAddrs{Check link-local<br/>address changes}
+        CheckEchoes{Check multicast<br/>echo timeouts}
+        
+        JobTimer --> CheckTimeouts
+        CheckTimeouts -->|Timed out| RemovePeer[Remove peer<br/>Detach interface]
+        CheckTimeouts -->|Active| CheckReverse
+        RemovePeer --> CheckReverse
+        
+        CheckReverse -->|Due| SendUnicast[Send unicast beacon<br/>to peer]
+        CheckReverse -->|Not due| CheckAddrs
+        SendUnicast --> CheckAddrs
+        
+        CheckAddrs -->|Changed| RebuildSocket[Close old socket<br/>Create new socket]
+        CheckAddrs -->|Unchanged| CheckEchoes
+        RebuildSocket --> CheckEchoes
+        
+        CheckEchoes -->|Timeout| WarnCarrier[Warn carrier loss<br/>Set timedOutInterfaces]
+        CheckEchoes -->|OK| ClearTimeout[Clear timeout status]
+        WarnCarrier --> JobTimer
+        ClearTimeout --> JobTimer
+    end
+    
+    Sockets --> PeerJobs
+    
+    subgraph DataFlow["Data Transmission"]
+        TxRequest[processOutgoing called]
+        TxRequest --> FindPeer{Find spawned<br/>peer interface}
+        FindPeer -->|Found| PeerTx[AutoInterfacePeer.processOutgoing]
+        FindPeer -->|Not found| TxDrop[Drop packet]
+        
+        PeerTx --> FormatAddr[Format address with zone:<br/>fe80::addr%ifname]
+        FormatAddr --> UdpSend[Send via UDP to peer<br/>port 42671]
+        UdpSend --> UpdateStats[Update txb counters]
+    end
+    
+    Reception --> DataFlow
+    
+    style Start fill:#4caf50
+    style Drop fill:#f44336
+    style Complete1 fill:#4caf50
+    style Complete2 fill:#4caf50
+    style McastComputation fill:#e1f5ff
+    style Sockets fill:#fff4e6
+    style AnnounceLoop fill:#f3e5f5
+    style Reception fill:#e8f5e9
+    style PeerJobs fill:#fff9c4
+    style DataFlow fill:#fce4ec

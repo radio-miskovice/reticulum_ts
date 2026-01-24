@@ -1,0 +1,101 @@
+graph TB
+    subgraph "Single Connection Pattern"
+        Interface1[Interface]
+        Conn1[PhysicalConnection]
+        
+        Interface1 -->|owns| Conn1
+        Conn1 -.->|events| Interface1
+    end
+    
+    subgraph "Multi-Connection Pattern (Server)"
+        Interface2[TCPServerInterface]
+        Server[TCP Server]
+        ClientMap[Map: clientId → Connection]
+        
+        Client1[TCPConnection 1]
+        Client2[TCPConnection 2]
+        Client3[TCPConnection N]
+        
+        Interface2 -->|creates| Server
+        Server -->|on new client| ClientMap
+        ClientMap -->|manages| Client1
+        ClientMap -->|manages| Client2
+        ClientMap -->|manages| Client3
+        
+        Client1 -.->|data events| Interface2
+        Client2 -.->|data events| Interface2
+        Client3 -.->|data events| Interface2
+    end
+    
+    subgraph "Connection Pool Pattern"
+        Pool[ConnectionPool]
+        PoolConn1[Connection 1]
+        PoolConn2[Connection 2]
+        PoolConn3[Connection N]
+        
+        Pool -->|manages| PoolConn1
+        Pool -->|manages| PoolConn2
+        Pool -->|manages| PoolConn3
+        
+        PoolConn1 -.->|disconnect| Pool
+        PoolConn2 -.->|disconnect| Pool
+        PoolConn3 -.->|disconnect| Pool
+    end
+    
+    subgraph "Reconnection Management"
+        ReconnMgr[Reconnection Manager]
+        ConnState{Connection<br/>State}
+        Reconnector[Reconnection Logic]
+        
+        ReconnMgr -->|monitors| ConnState
+        ConnState -->|disconnected| Reconnector
+        Reconnector -->|wait delay| Reconnector
+        Reconnector -->|open| ConnState
+        ConnState -->|connected| ReconnMgr
+    end
+    
+    subgraph "Lifecycle Management"
+        LifecycleMgr[Lifecycle Manager]
+        
+        Init[Initialize]
+        Open[Open Connection]
+        Operate[Operational]
+        Close[Close Connection]
+        Cleanup[Cleanup Resources]
+        
+        LifecycleMgr -->|1| Init
+        Init -->|2| Open
+        Open -->|3| Operate
+        Operate -->|4| Close
+        Close -->|5| Cleanup
+        
+        Operate -.->|error| Close
+    end
+    
+    subgraph "Event Flow Management"
+        EventRouter[Event Router]
+        
+        ConnectEvent[connect event]
+        DisconnectEvent[disconnect event]
+        DataEvent[data event]
+        ErrorEvent[error event]
+        
+        EventRouter -->|routes| ConnectEvent
+        EventRouter -->|routes| DisconnectEvent
+        EventRouter -->|routes| DataEvent
+        EventRouter -->|routes| ErrorEvent
+        
+        ConnectEvent -->|handler| Interface1
+        DisconnectEvent -->|handler| Interface1
+        DataEvent -->|handler| Interface1
+        ErrorEvent -->|handler| Interface1
+    end
+    
+    style Interface1 fill:#fff9c4
+    style Interface2 fill:#fff9c4
+    style Conn1 fill:#b3e5fc
+    style ClientMap fill:#c8e6c9
+    style Pool fill:#f8bbd0
+    style ReconnMgr fill:#ffccbc
+    style LifecycleMgr fill:#e1bee7
+    style EventRouter fill:#d1c4e9

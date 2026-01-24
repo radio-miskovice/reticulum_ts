@@ -1,0 +1,76 @@
+%% RNode Multi-Interface Management
+%% Shows how RNodeMultiInterface manages multiple logical channels
+
+flowchart TB
+    subgraph "Application Layer"
+        T[Reticulum Transport Layer]
+    end
+    
+    subgraph "RNodeMultiInterface Parent"
+        direction TB
+        PMI[RNodeMultiInterface]
+        PM[Multiplexer/Demultiplexer]
+        PC[PhysicalConnection<br/>Shared Serial Port]
+        
+        PMI --> PM
+        PM --> PC
+    end
+    
+    subgraph "Sub-Interfaces (Logical Channels)"
+        direction LR
+        SI1[SubInterface 0<br/>868 MHz, SF7, BW125]
+        SI2[SubInterface 1<br/>433 MHz, SF9, BW125]
+        SI3[SubInterface 2<br/>915 MHz, SF12, BW500]
+    end
+    
+    subgraph "RNode Hardware"
+        direction TB
+        RH[Multi-Channel RNode Device]
+        CH1[Channel 0<br/>Radio 1]
+        CH2[Channel 1<br/>Radio 2]
+        CH3[Channel 2<br/>Radio 3]
+        
+        RH --> CH1
+        RH --> CH2
+        RH --> CH3
+    end
+    
+    %% Transport to sub-interfaces
+    T <-->|Packet routing| SI1
+    T <-->|Packet routing| SI2
+    T <-->|Packet routing| SI3
+    
+    %% Sub-interfaces to parent multiplexer
+    SI1 -->|processOutgoing<br/>index=0| PM
+    SI2 -->|processOutgoing<br/>index=1| PM
+    SI3 -->|processOutgoing<br/>index=2| PM
+    
+    PM -->|processIncoming<br/>demux by index| SI1
+    PM -->|processIncoming<br/>demux by index| SI2
+    PM -->|processIncoming<br/>demux by index| SI3
+    
+    %% Physical connection to hardware
+    PC <-->|KISS Protocol<br/>with CMD_SEL_INT| RH
+    
+    %% Hardware channels
+    CH1 -.->|LoRa TX/RX| SI1
+    CH2 -.->|LoRa TX/RX| SI2
+    CH3 -.->|LoRa TX/RX| SI3
+    
+    %% Notes
+    Note1[KISS Frame Format<br/>with Sub-Interface Index:<br/>FEND + CMD_SEL_INT + idx + FEND<br/>+ FEND + CMD_DATA + idx + payload + FEND]
+    
+    Note1 -.-> PM
+    
+    style T fill:#99ff99
+    style PMI fill:#99ccff
+    style PM fill:#ffcc99
+    style PC fill:#cccccc
+    style SI1 fill:#ccffcc
+    style SI2 fill:#ccffcc
+    style SI3 fill:#ccffcc
+    style RH fill:#ff9999
+    style CH1 fill:#ffcccc
+    style CH2 fill:#ffcccc
+    style CH3 fill:#ffcccc
+    style Note1 fill:#ffffcc

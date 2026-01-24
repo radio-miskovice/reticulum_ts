@@ -1,0 +1,80 @@
+stateDiagram-v2
+    [*] --> Undiscovered: AutoInterface starts
+
+    Undiscovered --> Discovering: Multicast beacon sent
+    
+    Discovering --> PeerDetected: Valid response received<br/>with matching group hash
+    Discovering --> Discovering: Invalid response<br/>(wrong group)
+    Discovering --> Discovering: Multicast echo<br/>(own address)
+
+    PeerDetected --> PeerCreated: Create peer record<br/>{addr, ifname, lastHeard}
+    
+    PeerCreated --> InterfaceSpawned: Spawn AutoInterfacePeer<br/>Configure parameters
+    
+    InterfaceSpawned --> Active: Set online = true<br/>Add to Transport layer
+    
+    state Active {
+        [*] --> Receiving
+        Receiving --> Processing: Data packet arrives
+        Processing --> Deduplication: Check mifDeque
+        Deduplication --> Forwarding: New packet (not duplicate)
+        Deduplication --> Dropping: Duplicate packet
+        Forwarding --> Receiving: Forward to Transport
+        Dropping --> Receiving
+        
+        Transmitting --> Sending: processOutgoing()
+        Sending --> Transmitting: UDP send complete
+    }
+
+    Active --> TimestampRefresh: Peer activity detected
+    TimestampRefresh --> Active: Update lastHeard
+
+    Active --> HealthCheck: Peer job interval (4s)
+    
+    state HealthCheck {
+        [*] --> CheckTimeout
+        CheckTimeout --> TimeoutOK: lastHeard < 22s ago
+        CheckTimeout --> TimeoutExpired: lastHeard > 22s ago
+        
+        TimeoutOK --> CheckReverse
+        CheckReverse --> SendReverse: lastOutbound > 5.2s ago
+        CheckReverse --> SkipReverse: Recent outbound
+        SendReverse --> [*]: Unicast beacon sent
+        SkipReverse --> [*]
+    }
+
+    HealthCheck --> Active: Peer healthy
+    HealthCheck --> TimedOut: Timeout expired
+
+    TimedOut --> Detaching: Remove from peers map
+    
+    Detaching --> TearingDown: Call detach()
+    
+    TearingDown --> Removed: Remove from spawnedInterfaces<br/>Remove from Transport layer
+    
+    Removed --> [*]
+
+    Active --> ManualDetach: detach() called externally
+    ManualDetach --> TearingDown
+
+    Active --> CarrierLoss: Interface address changed<br/>or multicast timeout
+    CarrierLoss --> Reconnecting: Rebuild socket
+    Reconnecting --> Active: Socket restored
+    Reconnecting --> Detaching: Unable to recover
+
+    note right of Undiscovered
+        No peers known
+        Discovery beacons starting
+    end note
+
+    note right of Active
+        Peer fully operational
+        Data flowing bidirectionally
+        Health monitored continuously
+    end note
+
+    note right of TimedOut
+        No activity for 22+ seconds
+        Peer presumed unavailable
+        Cleanup initiated
+    end note
