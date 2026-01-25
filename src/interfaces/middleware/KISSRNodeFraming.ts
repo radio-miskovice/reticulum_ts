@@ -20,8 +20,25 @@ export const KISS_CONSTANTS = {
   TFESC: KISSFraming.TFESC,
   CMD_DATA: KISSFraming.CMD_DATA,
   CMD_SEL_INT: 0x10, // Select sub-interface command for multi-interface RNode
-  CMD_READY: 0x0F,
   CMD_UNKNOWN: 0xFE,
+  CMD_FREQUENCY: 0x01,
+  CMD_BANDWIDTH: 0x02,
+  CMD_TXPOWER: 0x03,
+  CMD_SF: 0x04,
+  CMD_CR: 0x05,
+  CMD_RADIO_STATE: 0x06,
+  CMD_RADIO_LOCK: 0x07,
+  CMD_DETECT: 0x08,
+  CMD_READY: 0x0F,
+  CMD_STAT_RX: 0x21,
+  CMD_STAT_TX: 0x22,
+  CMD_STAT_RSSI: 0x23,
+  CMD_STAT_SNR: 0x24,
+  CMD_BLINK: 0x30,
+  CMD_RANDOM: 0x40,
+  CMD_FB_EXT: 0x41,
+  CMD_FB_READ: 0x42,
+  CMD_FB_WRITE: 0x43,
   escape(data: Buffer): Buffer {
     const result: number[] = [];
     for (const byte of data) {
@@ -38,25 +55,6 @@ export const KISS_CONSTANTS = {
 };
 
 export class KISSRNodeFraming extends KISSFraming {
-  // RNode-specific command codes
-  static readonly CMD_FREQUENCY = 0x01;
-  static readonly CMD_BANDWIDTH = 0x02;
-  static readonly CMD_TXPOWER = 0x03;
-  static readonly CMD_SF = 0x04;
-  static readonly CMD_CR = 0x05;
-  static readonly CMD_RADIO_STATE = 0x06;
-  static readonly CMD_RADIO_LOCK = 0x07;
-  static readonly CMD_DETECT = 0x08;
-  static readonly CMD_READY = 0x0F;
-  static readonly CMD_STAT_RX = 0x21;
-  static readonly CMD_STAT_TX = 0x22;
-  static readonly CMD_STAT_RSSI = 0x23;
-  static readonly CMD_STAT_SNR = 0x24;
-  static readonly CMD_BLINK = 0x30;
-  static readonly CMD_RANDOM = 0x40;
-  static readonly CMD_FB_EXT = 0x41;
-  static readonly CMD_FB_READ = 0x42;
-  static readonly CMD_FB_WRITE = 0x43;
 
   /**
    * Set radio frequency
@@ -66,7 +64,7 @@ export class KISSRNodeFraming extends KISSFraming {
     const freq = Math.floor(hz);
     return Buffer.from([
       KISSFraming.FEND,
-      KISSRNodeFraming.CMD_FREQUENCY,
+      KISS_CONSTANTS.CMD_FREQUENCY,
       (freq >> 24) & 0xFF,
       (freq >> 16) & 0xFF,
       (freq >> 8) & 0xFF,
@@ -83,7 +81,7 @@ export class KISSRNodeFraming extends KISSFraming {
     const bw = Math.floor(hz);
     return Buffer.from([
       KISSFraming.FEND,
-      KISSRNodeFraming.CMD_BANDWIDTH,
+      KISS_CONSTANTS.CMD_BANDWIDTH,
       (bw >> 24) & 0xFF,
       (bw >> 16) & 0xFF,
       (bw >> 8) & 0xFF,
@@ -98,7 +96,7 @@ export class KISSRNodeFraming extends KISSFraming {
    */
   setTXPower(dbm: number): Buffer {
     const power = Math.min(17, Math.max(0, dbm));
-    return this.createCommand(KISSRNodeFraming.CMD_TXPOWER, power);
+    return this.createCommand(KISS_CONSTANTS.CMD_TXPOWER, power);
   }
 
   /**
@@ -107,7 +105,7 @@ export class KISSRNodeFraming extends KISSFraming {
    */
   setSpreadingFactor(sf: number): Buffer {
     const spreadingFactor = Math.min(12, Math.max(7, sf));
-    return this.createCommand(KISSRNodeFraming.CMD_SF, spreadingFactor);
+    return this.createCommand(KISS_CONSTANTS.CMD_SF, spreadingFactor);
   }
 
   /**
@@ -116,7 +114,7 @@ export class KISSRNodeFraming extends KISSFraming {
    */
   setCodingRate(cr: number): Buffer {
     const codingRate = Math.min(8, Math.max(5, cr));
-    return this.createCommand(KISSRNodeFraming.CMD_CR, codingRate);
+    return this.createCommand(KISS_CONSTANTS.CMD_CR, codingRate);
   }
 
   /**
@@ -124,13 +122,13 @@ export class KISSRNodeFraming extends KISSFraming {
    * @param enabled True to enable radio
    */
   setRadioState(enabled: boolean): Buffer {
-    return this.createCommand(KISSRNodeFraming.CMD_RADIO_STATE, enabled ? 1 : 0);
+    return this.createCommand(KISS_CONSTANTS.CMD_RADIO_STATE, enabled ? 1 : 0);
   }
 
   /**
    * Detect RNode device
    */
   detect(): Buffer {
-    return this.createCommand(KISSRNodeFraming.CMD_DETECT);
+    return this.createCommand(KISS_CONSTANTS.CMD_DETECT);
   }
 }
