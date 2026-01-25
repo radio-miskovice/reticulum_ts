@@ -357,7 +357,7 @@ export class WeaveInterface extends Interface {
         this.mifDequeTimes.shift();
       }
       
-      this.transport.inbound(data, this);
+      this.emit('data', data);
     }
   }
 

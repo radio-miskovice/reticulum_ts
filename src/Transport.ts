@@ -308,6 +308,8 @@ export class Transport {
       return Transport.instance;
     } catch (e) {
       rnsLog(`Critical error initializing Transport: ${(e as Error).message}`, LogLevel.CRITICAL);
+      // Clear instance on failure
+      Transport.instance = undefined;
       throw e;
     }
   }

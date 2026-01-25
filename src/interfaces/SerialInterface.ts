@@ -30,10 +30,11 @@
 
 // TypeScript implementation of SerialInterface.py from Reticulum
 
-import { Interface, HDLC } from './Interface';
+import { Interface } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import { ValidatedConfig } from '../ConfigSchema';
 import { SerialConnection, SerialConfig } from './PhysicalConnection';
+import { HDLCFraming } from './middleware/HDLCFraming';
 
 /**
  * Generic serial interface using HDLC framing protocol.
@@ -62,7 +63,6 @@ import { SerialConnection, SerialConfig } from './PhysicalConnection';
 export class SerialInterface extends Interface {
   static readonly MAX_CHUNK = 32768;
   static readonly DEFAULT_IFAC_SIZE = 8;
-  static readonly HDLC_BUFFER_MAX = 1048576; // 1MB hard limit for HDLC frame buffer
 
   port: string;
   speed: number = 9600;
@@ -76,6 +76,7 @@ export class SerialInterface extends Interface {
   private shouldReconnect: boolean = true;
   private reconnecting: boolean = false;
   private handlersSetup: boolean = false;
+  private hdlc: HDLCFraming = new HDLCFraming();
 
   /**
    * Creates a SerialInterface instance
@@ -171,9 +172,12 @@ export class SerialInterface extends Interface {
     this.connection.removeAllListeners();
     this.handlersSetup = true;
 
-    // Handle incoming data - parse HDLC frames
+    // Handle incoming data - decode HDLC frames
     this.connection.on('data', (chunk: Buffer) => {
-      this.handleHdlcData(chunk);
+      const frames = this.hdlc.decode(chunk);
+      for (const frame of frames) {
+        this.processIncoming(frame);
+      }
     });
 
     // Handle disconnect - trigger reconnection
@@ -220,7 +224,7 @@ export class SerialInterface extends Interface {
    */
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
-    this.transport.inbound(data, this);
+    this.emit('data', data);
   }
 
   /**
@@ -231,11 +235,7 @@ export class SerialInterface extends Interface {
   processOutgoing(data: Buffer): void {
     if (!this.online || !this.connection || !this.connection.isConnected()) return;
 
-    const frameData = Buffer.concat([
-      Buffer.from([HDLC.FLAG]),
-      HDLC.escape(data),
-      Buffer.from([HDLC.FLAG])
-    ]);
+    const frameData = this.hdlc.encode(data);
 
     this.connection.write(frameData).catch(err => {
       rnsLog(`Error writing to serial port: ${err.message}`, LogLevel.ERROR);
@@ -245,96 +245,55 @@ export class SerialInterface extends Interface {
     this.txb += data.length;  // Count original data bytes, not frame overhead
   }
 
-  // State machine variables for HDLC parsing (persisted across chunks)
-  private inFrame: boolean = false;
-  private escape: boolean = false;
-  private dataBuffer: number[] = [];
-
   /**
-   * Handles incoming HDLC data chunks from connection
-   * @param {Buffer} chunk - Data chunk received from serial connection
+   * Initiates serial port reconnection.
+   * Schedules reconnection attempts recursively without blocking.
    * @returns {void}
    * @private
    */
-  private handleHdlcData(chunk: Buffer): void {
-    try {
-      for (let i = 0; i < chunk.length; i++) {
-        const byte = chunk[i];
-
-        if (this.inFrame && byte === HDLC.FLAG) {
-          // End of frame
-          this.inFrame = false;
-          if (this.dataBuffer.length > 0) {
-            this.processIncoming(Buffer.from(this.dataBuffer));
-            this.dataBuffer = [];
-          }
-        } else if (byte === HDLC.FLAG) {
-          // Start of frame
-          this.inFrame = true;
-          this.dataBuffer = [];
-          this.escape = false;
-        } else if (this.inFrame) {
-          // Check buffer size limits
-          if (this.dataBuffer.length >= SerialInterface.HDLC_BUFFER_MAX) {
-            // Discard oversized frame
-            rnsLog(
-              `Discarding oversized HDLC frame (${this.dataBuffer.length} bytes) for ${this}`,
-              LogLevel.WARNING
-            );
-            this.inFrame = false;
-            this.dataBuffer = [];
-            this.escape = false;
-          } else if (this.dataBuffer.length < this.hwMtu) {
-            // Normal processing within MTU
-            if (byte === HDLC.ESC) {
-              this.escape = true;
-            } else {
-              let actualByte = byte;
-              if (this.escape) {
-                if (byte === (HDLC.FLAG ^ HDLC.ESC_MASK)) {
-                  actualByte = HDLC.FLAG;
-                } else if (byte === (HDLC.ESC ^ HDLC.ESC_MASK)) {
-                  actualByte = HDLC.ESC;
-                }
-                this.escape = false;
-              }
-              this.dataBuffer.push(actualByte);
-            }
-          }
-          // If dataBuffer.length >= hwMtu but < HDLC_BUFFER_MAX, continue buffering
-          // (frame may be slightly over MTU due to escape expansion)
-        }
-      }
-    } catch (e) {
-      rnsLog(`Error processing HDLC data: ${(e as Error).message}`, LogLevel.ERROR);
-      this.online = false;
-      // Reset state machine on error
-      this.inFrame = false;
-      this.escape = false;
-      this.dataBuffer = [];
-    }
-  }
-
-  /**
-   * Attempts to reconnect the serial port
-   * @returns {Promise<void>}
-   */
-  private async reconnectPort(): Promise<void> {
+  private reconnectPort(): void {
     if (this.reconnecting) return;
 
     this.reconnecting = true;
+    this.attemptPortReconnect(0);
+  }
+
+  /**
+   * Attempts one port reconnection cycle.
+   * Recursively schedules itself until connected or max attempts reached.
+   * @param {number} attempts Current attempt count
+   * @returns {void}
+   * @private
+   */
+  private attemptPortReconnect(attempts: number): void {
     const RECONNECT_DELAY = 5000; // 5 seconds
     const MAX_RECONNECT_ATTEMPTS = 100;
-    let attempts = 0;
 
-    while (!this.online && this.shouldReconnect && attempts < MAX_RECONNECT_ATTEMPTS) {
-      attempts++;
-      
+    // Check if reconnected or should stop
+    if (this.online) {
+      rnsLog(`Reconnected serial port for ${this} after ${attempts} attempts`, LogLevel.INFO);
+      this.reconnecting = false;
+      return;
+    }
+
+    if (!this.shouldReconnect) {
+      rnsLog(`Reconnection cancelled for ${this}`, LogLevel.DEBUG);
+      this.reconnecting = false;
+      return;
+    }
+
+    // Check if max attempts reached
+    if (attempts >= MAX_RECONNECT_ATTEMPTS) {
+      rnsLog(`Failed to reconnect serial port for ${this} after ${MAX_RECONNECT_ATTEMPTS} attempts`, LogLevel.ERROR);
+      this.reconnecting = false;
+      return;
+    }
+
+    // Schedule reconnection attempt after delay
+    setTimeout(async () => {
       try {
-        await new Promise(resolve => setTimeout(resolve, RECONNECT_DELAY));
-
         rnsLog(
-          `Attempting to reconnect serial port ${this.port} for ${this} (attempt ${attempts}/${MAX_RECONNECT_ATTEMPTS})...`,
+          `Attempting to reconnect serial port ${this.port} for ${this} (attempt ${attempts + 1}/${MAX_RECONNECT_ATTEMPTS})...`,
           LogLevel.VERBOSE
         );
 
@@ -347,21 +306,18 @@ export class SerialInterface extends Interface {
             this.configureDevice();
           }
         }
+
+        // Schedule next check immediately to see if we're online
+        setImmediate(() => this.attemptPortReconnect(attempts + 1));
       } catch (e) {
         rnsLog(
-          `Error while reconnecting port (attempt ${attempts}): ${(e as Error).message}`,
+          `Error while reconnecting port (attempt ${attempts + 1}): ${(e as Error).message}`,
           LogLevel.DEBUG
         );
+        // Schedule next attempt after delay
+        setTimeout(() => this.attemptPortReconnect(attempts + 1), RECONNECT_DELAY);
       }
-    }
-
-    this.reconnecting = false;
-
-    if (this.online) {
-      rnsLog(`Reconnected serial port for ${this} after ${attempts} attempts`, LogLevel.INFO);
-    } else if (attempts >= MAX_RECONNECT_ATTEMPTS) {
-      rnsLog(`Failed to reconnect serial port for ${this} after ${MAX_RECONNECT_ATTEMPTS} attempts`, LogLevel.ERROR);
-    }
+    }, attempts === 0 ? 0 : RECONNECT_DELAY);
   }
 
   /**

@@ -417,15 +417,17 @@ export class AutoInterface extends Interface {
    * @returns {Promise<void>}
    */
   private async announceHandler(ifname: string): Promise<void> {
-    while (true) {
-      try {
-        await this.peerAnnounce(ifname);
-        await this.sleep(this.announceInterval * 1000);
-      } catch (e) {
-        rnsLog(`Error in announce handler for ${ifname}: ${(e as Error).message}`, LogLevel.ERROR);
-        // Continue announcing despite errors
-        await this.sleep(this.announceInterval * 1000);
-      }
+    try {
+      await this.peerAnnounce(ifname);
+    } catch (e) {
+      rnsLog(`Error in announce handler for ${ifname}: ${(e as Error).message}`, LogLevel.ERROR);
+    }
+    
+    // Schedule next announcement if interface is still online
+    if (this.online) {
+      setTimeout(() => {
+        this.announceHandler(ifname);
+      }, this.announceInterval * 1000);
     }
   }
 
@@ -543,18 +545,16 @@ export class AutoInterface extends Interface {
    * @returns {Promise<void>}
    */
   private async peerJobs(): Promise<void> {
-    while (true) {
-      try {
-        await this.sleep(this.peerJobInterval * 1000);
-        const now = Date.now() / 1000;
-        const timedOutPeers: string[] = [];
+    try {
+      const now = Date.now() / 1000;
+      const timedOutPeers: string[] = [];
 
-        // Check for timed out peers
-        for (const [peerAddr, peer] of this.peers) {
-          if (now > peer.lastHeard + this.peeringTimeout) {
-            timedOutPeers.push(peerAddr);
-          }
+      // Check for timed out peers
+      for (const [peerAddr, peer] of this.peers) {
+        if (now > peer.lastHeard + this.peeringTimeout) {
+          timedOutPeers.push(peerAddr);
         }
+      }
 
       // Remove timed out peers
       for (const peerAddr of timedOutPeers) {
@@ -670,10 +670,15 @@ export class AutoInterface extends Interface {
         rnsLog(`${this} Carrier status changed, resetting flag`, LogLevel.DEBUG);
         this.carrierChanged = false;
       }
-      } catch (e) {
-        rnsLog(`Error in peer jobs: ${(e as Error).message}`, LogLevel.ERROR);
-        // Continue peer management despite errors
-      }
+    } catch (e) {
+      rnsLog(`Error in peer jobs: ${(e as Error).message}`, LogLevel.ERROR);
+    }
+    
+    // Schedule next peer job run if interface is still online
+    if (this.online) {
+      setTimeout(() => {
+        this.peerJobs();
+      }, this.peerJobInterval * 1000);
     }
   }
 
@@ -740,7 +745,7 @@ export class AutoInterface extends Interface {
         spawnedInterface.hwMtu = this.hwMtu;
         spawnedInterface.online = true;
 
-        this.transport.interfaces.push(spawnedInterface);
+        this.emit('interface-spawned', spawnedInterface);
 
         const existingInterface = (this.spawnedInterfaces! as AutoInterfacePeerMap).get(addr);
         if (existingInterface) {
@@ -958,7 +963,7 @@ export class AutoInterfacePeer extends Interface {
 
         this.rxb += _data.length;
         (this.parentInterface as AutoInterface).rxb += _data.length;
-        this.transport.inbound(_data, this);
+        this.emit('data', _data);
       }
     }
   }
@@ -1039,10 +1044,7 @@ export class AutoInterfacePeer extends Interface {
 
     (this.parentInterface as AutoInterface).spawnedInterfaces!.delete(this.addr);
 
-    const index = this.transport.interfaces.indexOf(this);
-    if (index > -1) {
-      this.transport.interfaces.splice(index, 1);
-    }
+    this.emit('offline', 'teardown');
   }
 
   /**

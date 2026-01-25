@@ -34,37 +34,9 @@ import { Interface } from './Interface';
 import { PhysicalConnection, TCPConnection, TCPConfig, SerialConnection, SerialConfig } from './PhysicalConnection';
 import { ValidatedConfig } from '../ConfigSchema';
 import { rnsLog, LogLevel } from '../RNS';
-
-/**
- * KISS protocol constants for AX25 radio communication.
- * KISS (Keep It Simple Stupid) is a framing protocol used for serial communication with TNCs.
- */
-class KISS {
-  static readonly FEND = 0xC0;
-  static readonly FESC = 0xDB;
-  static readonly TFEND = 0xDC;
-  static readonly TFESC = 0xDD;
-  static readonly CMD_UNKNOWN = 0xFE;
-  static readonly CMD_DATA = 0x00;
-  static readonly CMD_TXDELAY = 0x01;
-  static readonly CMD_P = 0x02;
-  static readonly CMD_SLOTTIME = 0x03;
-  static readonly CMD_TXTAIL = 0x04;
-  static readonly CMD_FULLDUPLEX = 0x05;
-  static readonly CMD_SETHARDWARE = 0x06;
-  static readonly CMD_READY = 0x0F;
-  static readonly CMD_RETURN = 0xFF;
-}
-
-/**
- * AX.25 frame protocol constants used in amateur radio packet communications.
- */
-class AX25 {
-  static readonly PID_NOLAYER3 = 0xF0;
-  static readonly CTRL_UI = 0x03;
-  static readonly CRC_CORRECT = Buffer.from([0xF0, 0xB8]);
-  static readonly HEADER_SIZE = 16;
-}
+import { MiddlewarePipeline } from './middleware/FramingMiddleware';
+import { KISSTNCFraming } from './middleware/KISSTNCFraming';
+import { AX25Protocol, AX25Packet } from './middleware/AX25Protocol';
 
 /**
  * AX25KISSInterface provides communication with AX.25 radio TNCs via KISS protocol.
@@ -103,6 +75,12 @@ export class AX25KISSInterface extends Interface {
 
   /** The physical connection (Serial or TCP) */
   private connection?: PhysicalConnection;
+  
+  /** Middleware pipeline for KISS framing + AX.25 protocol */
+  private pipeline: MiddlewarePipeline;
+  
+  /** Direct reference to KISS middleware for command access */
+  private kissMiddleware: KISSTNCFraming;
   
   /** Type of physical carrier: 'tcp' or 'serial' */
   private carrierType: 'tcp' | 'serial';
@@ -170,15 +148,6 @@ export class AX25KISSInterface extends Interface {
   /** Slot time (inter-frame delay) */
   private slottime: number;
   
-  /** KISS state machine for frame parsing */
-  private kissState: {
-    inFrame: boolean;
-    escape: boolean;
-    command: number;
-    dataBuffer: number[]; // Array for O(n) efficiency
-    lastReadMs: number;
-  };
-  
   /** Whether event handlers have been set up */
   private handlersSetup: boolean = false;
   
@@ -225,6 +194,13 @@ export class AX25KISSInterface extends Interface {
     this.txtail = txtail;
     this.persistence = persistence;
     this.slottime = slottime;
+    
+    // Initialize middleware pipeline: KISS framing + AX.25 protocol
+    this.kissMiddleware = new KISSTNCFraming();
+    const ax25Protocol = new AX25Protocol();
+    this.pipeline = new MiddlewarePipeline();
+    this.pipeline.add(this.kissMiddleware);
+    this.pipeline.add(ax25Protocol);
 
     if (this.srcCall.length < 3 || this.srcCall.length > 6) {
       throw new Error(`Invalid callsign for ${this.toString()}`);
@@ -233,15 +209,6 @@ export class AX25KISSInterface extends Interface {
     if (this.srcSsid < 0 || this.srcSsid > 15) {
       throw new Error(`Invalid SSID for ${this.toString()}`);
     }
-
-    // Initialize KISS state machine
-    this.kissState = {
-      inFrame: false,
-      escape: false,
-      command: KISS.CMD_UNKNOWN,
-      dataBuffer: [], // Use array for O(n) efficiency
-      lastReadMs: Date.now()
-    };
 
     // Detect carrier type
     this.carrierType = this.detectCarrierType(carrier);
@@ -435,9 +402,7 @@ export class AX25KISSInterface extends Interface {
   private async setPreamble(preamble: number): Promise<void> {
     const preambleMs = preamble;
     let preambleValue = Math.floor(preambleMs / 10);
-    preambleValue = Math.max(0, Math.min(255, preambleValue));
-
-    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_TXDELAY, preambleValue, KISS.FEND]);
+    const kissCommand = this.kissMiddleware.setTXDelay(preambleValue);
     await this.writeConnection(kissCommand);
   }
 
@@ -451,7 +416,7 @@ export class AX25KISSInterface extends Interface {
     let txtailValue = Math.floor(txtailMs / 10);
     txtailValue = Math.max(0, Math.min(255, txtailValue));
 
-    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_TXTAIL, txtailValue, KISS.FEND]);
+    const kissCommand = this.kissMiddleware.setTXTail(txtailValue);
     await this.writeConnection(kissCommand);
   }
 
@@ -462,7 +427,7 @@ export class AX25KISSInterface extends Interface {
    */
   private async setPersistence(persistence: number): Promise<void> {
     const persistenceValue = Math.max(0, Math.min(255, persistence));
-    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_P, persistenceValue, KISS.FEND]);
+    const kissCommand = this.kissMiddleware.setPersistence(persistenceValue);
     await this.writeConnection(kissCommand);
   }
 
@@ -476,7 +441,7 @@ export class AX25KISSInterface extends Interface {
     let slottimeValue = Math.floor(slottimeMs / 10);
     slottimeValue = Math.max(0, Math.min(255, slottimeValue));
 
-    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_SLOTTIME, slottimeValue, KISS.FEND]);
+    const kissCommand = this.kissMiddleware.setSlotTime(slottimeValue);
     await this.writeConnection(kissCommand);
   }
 
@@ -486,7 +451,8 @@ export class AX25KISSInterface extends Interface {
    * @returns {Promise<void>}
    */
   private async setFlowControl(flowControl: boolean): Promise<void> {
-    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_READY, 0x01, KISS.FEND]);
+    // Flow control uses a simple command - not in standard TNC framing
+    const kissCommand = Buffer.from([0xC0, 0x0F, 0x01, 0xC0]); // FEND + CMD_READY + value + FEND
     await this.writeConnection(kissCommand);
   }
 
@@ -508,10 +474,9 @@ export class AX25KISSInterface extends Interface {
    * @returns {void}
    */
   private processIncoming(data: Buffer): void {
-    if (data.length > AX25.HEADER_SIZE) {
-      this.rxb += data.length;
-      this.transport.inbound(data.subarray(AX25.HEADER_SIZE), this);
-    }
+    // Data already decoded by middleware pipeline
+    this.rxb += data.length;
+    this.emit('data', data);
   }
 
   /**
@@ -528,44 +493,27 @@ export class AX25KISSInterface extends Interface {
         this.flowControlLocked = Date.now() / 1000;
       }
 
-      const encodedDstSsid = 0x60 | (this.dstSsid << 1);
-      const encodedSrcSsid = 0x60 | (this.srcSsid << 1) | 0x01;
-
-      const addr: number[] = [];
-
-      // Destination callsign
-      for (let i = 0; i < 6; i++) {
-        if (i < this.dstCall.length) {
-          addr.push(this.dstCall[i] << 1);
-        } else {
-          addr.push(0x20);
-        }
-      }
-      addr.push(encodedDstSsid);
-
-      // Source callsign
-      for (let i = 0; i < 6; i++) {
-        if (i < this.srcCall.length) {
-          addr.push(this.srcCall[i] << 1);
-        } else {
-          addr.push(0x20);
-        }
-      }
-      addr.push(encodedSrcSsid);
-
-      const frameData = Buffer.concat([
-        Buffer.from(addr),
-        Buffer.from([AX25.CTRL_UI]),
-        Buffer.from([AX25.PID_NOLAYER3]),
-        data
-      ]);
-
-      const escapedFrame = this.escapeKissData(frameData);
-      const kissFrame = Buffer.concat([
-        Buffer.from([KISS.FEND, 0x00]),
-        escapedFrame,
-        Buffer.from([KISS.FEND])
-      ]);
+      // Create AX.25 packet structure
+      const packet: AX25Packet = {
+        destination: {
+          callsign: this.dstCall.toString('ascii'),
+          ssid: this.dstSsid
+        },
+        source: {
+          callsign: this.srcCall.toString('ascii'),
+          ssid: this.srcSsid
+        },
+        digipeaters: [],
+        control: 0x03, // UI frame
+        pid: 0xF0,     // No layer 3
+        info: data
+      };
+      
+      // Encode through middleware pipeline (AX.25 -> KISS framing)
+      // Pipeline will handle AX.25 encoding then KISS framing
+      const ax25Protocol = new AX25Protocol();
+      const ax25Frame = ax25Protocol.encode(packet);
+      const kissFrame = this.kissMiddleware.encode(ax25Frame);
 
       this.connection?.write(kissFrame).catch(e => {
         rnsLog(`Error writing to ${this.toString()}: ${(e as Error).message}`, LogLevel.ERROR);
@@ -625,52 +573,25 @@ export class AX25KISSInterface extends Interface {
    * @returns {void}
    */
   private handleKissData(chunk: Buffer): void {
-    const state = this.kissState;
-
-    for (let i = 0; i < chunk.length; i++) {
-      const byte = chunk[i];
-      state.lastReadMs = Date.now();
-
-      if (state.inFrame && byte === KISS.FEND && state.command === KISS.CMD_DATA) {
-        state.inFrame = false;
-        this.processIncoming(Buffer.from(state.dataBuffer));
-      } else if (byte === KISS.FEND) {
-        state.inFrame = true;
-        state.command = KISS.CMD_UNKNOWN;
-        state.dataBuffer = [];
-      } else if (state.inFrame && state.dataBuffer.length < AX25KISSInterface.HW_MTU + AX25.HEADER_SIZE) {
-        if (state.dataBuffer.length === 0 && state.command === KISS.CMD_UNKNOWN) {
-          state.command = byte & 0x0F;
-        } else if (state.command === KISS.CMD_DATA) {
-          if (byte === KISS.FESC) {
-            state.escape = true;
-          } else if (state.escape) {
-            // Handle escape sequences with mutual exclusion
-            if (byte === KISS.TFEND) {
-              state.dataBuffer.push(KISS.FEND);
-            } else if (byte === KISS.TFESC) {
-              state.dataBuffer.push(KISS.FESC);
-            } else {
-              // Invalid escape sequence - log and skip
-              rnsLog(`Invalid KISS escape sequence: 0x${byte.toString(16)}`, LogLevel.WARNING);
-            }
-            state.escape = false;
-          } else {
-            state.dataBuffer.push(byte);
+    try {
+      // Decode KISS frames first
+      const kissFrames = this.kissMiddleware.decode(chunk);
+      
+      // Then decode AX.25 from each KISS frame
+      const ax25Protocol = new AX25Protocol();
+      for (const kissFrame of kissFrames) {
+        try {
+          const ax25Packet = ax25Protocol.decode(kissFrame);
+          if (ax25Packet) {
+            this.processIncoming(ax25Packet.info);
           }
-        } else if (state.command === KISS.CMD_READY) {
-          this.processQueue();
+        } catch (e) {
+          // Frame might not be valid AX.25, skip it
+          rnsLog(`Invalid AX.25 frame: ${(e as Error).message}`, LogLevel.DEBUG);
         }
       }
-    }
-
-    // Check for timeout
-    const timeSinceLast = Date.now() - state.lastReadMs;
-    if (state.dataBuffer.length > 0 && timeSinceLast > this.timeout) {
-      state.dataBuffer = [];
-      state.inFrame = false;
-      state.command = KISS.CMD_UNKNOWN;
-      state.escape = false;
+    } catch (e) {
+      rnsLog(`Error processing KISS data: ${(e as Error).message}`, LogLevel.ERROR);
     }
 
     // Check flow control timeout
@@ -683,33 +604,38 @@ export class AX25KISSInterface extends Interface {
   }
 
   /**
-   * Attempt to reconnect the connection with exponential backoff
+   * Attempt to reconnect the connection
    * @returns {Promise<void>}
    */
   private async reconnect(): Promise<void> {
-    this.reconnectAttempts = 0;
-    
-    while (!this.online && this.reconnectAttempts < AX25KISSInterface.MAX_RECONNECT_ATTEMPTS) {
-      this.reconnectAttempts++;
-      await new Promise(resolve => setTimeout(resolve, 5000));
-      rnsLog(`Attempting to reconnect ${this.toString()} (attempt ${this.reconnectAttempts}/${AX25KISSInterface.MAX_RECONNECT_ATTEMPTS})...`, LogLevel.INFO);
-      try {
-        if (this.connection) {
-          await this.connection.open();
-          await this.configureDevice();
-          this.reconnectAttempts = 0; // Reset on success
-        } else {
-          await this.openConnection();
-        }
-      } catch (e) {
-        rnsLog(`Error while reconnecting ${this.toString()}: ${(e as Error).message}`, LogLevel.DEBUG);
-      }
+    // Initialize attempt counter on first call
+    if (!this.reconnectAttempts) {
+      this.reconnectAttempts = 0;
     }
     
-    if (this.online) {
-      rnsLog(`Reconnected ${this.toString()}`, LogLevel.INFO);
-    } else {
-      rnsLog(`Maximum reconnection attempts (${AX25KISSInterface.MAX_RECONNECT_ATTEMPTS}) reached for ${this.toString()}`, LogLevel.ERROR);
+    this.reconnectAttempts++;
+    rnsLog(`Attempting to reconnect ${this.toString()} (attempt ${this.reconnectAttempts}/${AX25KISSInterface.MAX_RECONNECT_ATTEMPTS})...`, LogLevel.INFO);
+    
+    try {
+      if (this.connection) {
+        await this.connection.open();
+        await this.configureDevice();
+        this.reconnectAttempts = 0; // Reset on success
+        rnsLog(`Reconnected ${this.toString()}`, LogLevel.INFO);
+      } else {
+        await this.openConnection();
+      }
+    } catch (e) {
+      rnsLog(`Error while reconnecting ${this.toString()}: ${(e as Error).message}`, LogLevel.DEBUG);
+      
+      // Schedule next reconnection attempt if not online and haven't exceeded max attempts
+      if (!this.online && this.reconnectAttempts < AX25KISSInterface.MAX_RECONNECT_ATTEMPTS) {
+        setTimeout(() => {
+          this.reconnect();
+        }, 5000);
+      } else if (this.reconnectAttempts >= AX25KISSInterface.MAX_RECONNECT_ATTEMPTS) {
+        rnsLog(`Maximum reconnection attempts (${AX25KISSInterface.MAX_RECONNECT_ATTEMPTS}) reached for ${this.toString()}`, LogLevel.ERROR);
+      }
     }
   }
 

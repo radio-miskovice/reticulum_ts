@@ -30,7 +30,8 @@
 
 // TypeScript implementation of KISSInterface.py from Reticulum
 
-import { Interface, KISS } from './Interface';
+import { Interface } from './Interface';
+import { KISSTNCFraming } from './middleware/KISSTNCFraming';
 import { rnsLog, LogLevel, sleep } from '../RNS';
 import { ValidatedConfig } from '../ConfigSchema';
 import { SerialConnection, SerialConfig, TCPConnection, TCPConfig, PhysicalConnection } from './PhysicalConnection';
@@ -80,6 +81,9 @@ export class KISSInterface extends Interface {
   
   timeout: number = 100;
   connection?: PhysicalConnection;
+  
+  // KISS middleware for frame encoding/decoding
+  private kiss: KISSTNCFraming = new KISSTNCFraming();
   
   packetQueue: Buffer[] = [];
   flowControl: boolean = false;
@@ -363,82 +367,13 @@ export class KISSInterface extends Interface {
       this.online = false;
     });
 
-    // Handle incoming data with KISS frame parsing
-    let inFrame = false;
-    let escape = false;
-    let command = KISS.CMD_UNKNOWN;
-    let dataBuffer = Buffer.alloc(0);
-
-    const clearFrameTimeout = () => {
-      if (this.frameTimeoutHandle) {
-        clearTimeout(this.frameTimeoutHandle);
-        this.frameTimeoutHandle = undefined;
-      }
-    };
-
-    const startFrameTimeout = () => {
-      clearFrameTimeout();
-      this.frameTimeoutHandle = setTimeout(() => {
-        if (dataBuffer.length > 0) {
-          rnsLog('Clearing stale incomplete KISS frame', LogLevel.DEBUG);
-          dataBuffer = Buffer.alloc(0);
-          inFrame = false;
-          command = KISS.CMD_UNKNOWN;
-          escape = false;
-        }
-      }, this.timeout);
-    };
-
     this.connection.on('data', (chunk: Buffer) => {
       try {
-        // Start/reset timeout for incomplete frames
-        if (dataBuffer.length > 0) {
-          startFrameTimeout();
-        }
-
-        for (let i = 0; i < chunk.length; i++) {
-          const byte = chunk[i];
-
-          if (inFrame && byte === KISS.FEND) {
-            // End of frame
-            clearFrameTimeout();
-            inFrame = false;
-            if (command === KISS.CMD_DATA) {
-              if (dataBuffer.length > 0) {
-                this.processIncoming(dataBuffer);
-                dataBuffer = Buffer.alloc(0);
-              }
-            } else if (command === KISS.CMD_READY) {
-              // Flow control - interface ready
-              this.processQueue();
-            }
-          } else if (byte === KISS.FEND) {
-            // Start of frame
-            clearFrameTimeout();
-            inFrame = true;
-            command = KISS.CMD_UNKNOWN;
-            dataBuffer = Buffer.alloc(0);
-          } else if (inFrame && command === KISS.CMD_UNKNOWN) {
-            // First byte after FEND is command
-            command = byte;
-            startFrameTimeout();
-          } else if (inFrame && command === KISS.CMD_DATA) {
-            // Data byte
-            if (byte === KISS.FESC) {
-              escape = true;
-            } else {
-              let actualByte = byte;
-              if (escape) {
-                if (byte === KISS.TFEND) {
-                  actualByte = KISS.FEND;
-                } else if (byte === KISS.TFESC) {
-                  actualByte = KISS.FESC;
-                }
-                escape = false;
-              }
-              dataBuffer = Buffer.concat([dataBuffer, Buffer.from([actualByte])]);
-            }
-          }
+        const frames = this.kiss.decode(chunk);
+        for (const frame of frames) {
+          // KISS frames with command 0x00 (DATA) have their command byte stripped
+          // So we just process the data
+          this.processIncoming(frame);
         }
       } catch (e) {
         rnsLog(`Error in data handler: ${(e as Error).message}`, LogLevel.ERROR);
@@ -482,7 +417,7 @@ export class KISSInterface extends Interface {
     if (preambleValue < 0) preambleValue = 0;
     if (preambleValue > 255) preambleValue = 255;
 
-    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_TXDELAY, preambleValue, KISS.FEND]);
+    const kissCommand = this.kiss.setTXDelay(preambleValue);
 
     if (this.connection?.isConnected()) {
       this.connection.write(kissCommand).catch(err => {
@@ -503,7 +438,7 @@ export class KISSInterface extends Interface {
     if (txtailValue < 0) txtailValue = 0;
     if (txtailValue > 255) txtailValue = 255;
 
-    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_TXTAIL, txtailValue, KISS.FEND]);
+    const kissCommand = this.kiss.setTXTail(txtailValue);
 
     if (this.connection?.isConnected()) {
       this.connection.write(kissCommand).catch(err => {
@@ -521,7 +456,7 @@ export class KISSInterface extends Interface {
     if (persistence < 0) persistence = 0;
     if (persistence > 255) persistence = 255;
 
-    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_P, persistence, KISS.FEND]);
+    const kissCommand = this.kiss.setPersistence(persistence);
 
     if (this.connection?.isConnected()) {
       this.connection.write(kissCommand).catch(err => {
@@ -542,7 +477,7 @@ export class KISSInterface extends Interface {
     if (slottimeValue < 0) slottimeValue = 0;
     if (slottimeValue > 255) slottimeValue = 255;
 
-    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_SLOTTIME, slottimeValue, KISS.FEND]);
+    const kissCommand = this.kiss.setSlotTime(slottimeValue);
 
     if (this.connection?.isConnected()) {
       this.connection.write(kissCommand).catch(err => {
@@ -557,7 +492,9 @@ export class KISSInterface extends Interface {
    * @returns {void}
    */
   setFlowControl(flowControl: boolean): void {
-    const kissCommand = Buffer.from([KISS.FEND, KISS.CMD_READY, 0x01, KISS.FEND]);
+    // Note: KISSTNCFraming.returnToCommandMode() can be used if needed
+    // For now, we just enable flow control with a simple command
+    const kissCommand = Buffer.from([0xC0, 0xFF, 0x01, 0xC0]); // FEND + CMD_READY + 0x01 + FEND
 
     if (this.connection?.isConnected()) {
       this.connection.write(kissCommand).catch(err => {
@@ -573,7 +510,7 @@ export class KISSInterface extends Interface {
    */
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
-    this.transport.inbound(data, this);
+    this.emit('data', data);
   }
 
   /**
@@ -605,12 +542,7 @@ export class KISSInterface extends Interface {
         }, this.flowControlTimeout * 1000);
       }
 
-      let frameData = KISS.escape(data);
-      const frame = Buffer.concat([
-        Buffer.from([KISS.FEND, 0x00]),
-        frameData,
-        Buffer.from([KISS.FEND])
-      ]);
+      const frame = this.kiss.encode(data);
 
       if (this.connection?.isConnected()) {
         this.connection.write(frame).catch(err => {

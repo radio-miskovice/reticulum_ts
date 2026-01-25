@@ -147,7 +147,8 @@ export class Link extends EventEmitter {
     ResourceAccept.APP,
     ResourceAccept.ALL,
   ];
-  static readonly CURVE = Identity.CURVE;
+  // Inlined to avoid circular dependency: Identity → Packet → Link → Identity
+  static readonly CURVE = "Curve25519";
   static readonly ECPUBSIZE = 64;
   static readonly KEYSIZE = 32;
   static readonly LINK_MTU_SIZE = 3;

@@ -30,7 +30,7 @@
 
 // TypeScript implementation of the original Interface.py from Reticulum
 
-import { Transport } from '../Transport';
+import { EventEmitter } from 'events';
 import * as Cryptography from '../Cryptography';
 import { rnsLog, LogLevel } from '../RNS';
 import { MTU, ANNOUNCE_CAP, QUEUED_ANNOUNCE_LIFE } from '../Constants';
@@ -206,10 +206,16 @@ export enum IFMode {
  * Base class for all Reticulum network interfaces
  * 
  * An Interface represents a communication channel for sending and receiving packets.
- * All concrete interface implementations (TCP, UDP, Serial, etc.) inherit from this class
- * and implement the required abstract methods.
+ * All concrete interface implementations (TCP, UDP, Serial, etc.) inherit from this class.
+ * 
+ * Extends EventEmitter to emit lifecycle and data events:
+ * - 'ready': Interface is initialized and operational
+ * - 'data': Incoming packet data received (payload: Buffer)
+ * - 'error': Error occurred (payload: Error)
+ * - 'offline': Interface went offline
  * 
  * Features:
+ * - Event-driven architecture for decoupling from Transport
  * - Ingress control to prevent network flooding
  * - Announce rate limiting and queuing
  * - Automatic MTU optimization based on bitrate
@@ -218,7 +224,7 @@ export enum IFMode {
  * 
  * @class
  */
-export class Interface {
+export class Interface extends EventEmitter {
   IN: boolean = false;
   OUT: boolean = false;
   FWD: boolean = false;
@@ -247,7 +253,6 @@ export class Interface {
   online: boolean = false;
   state: InterfaceState = InterfaceState.CREATED;
   initializationError?: Error;
-  transport: Transport;
   bitrate: number = 62500;
   hwMtu: number = MTU ; // use default MTU in base class to prevent `undefined` issues
                         // the actual value will be set in subclasses
@@ -296,11 +301,11 @@ export class Interface {
 
   /**
    * Creates a new Interface instance
-   * Automatically registers with the Transport layer
+   * Interfaces are now independent EventEmitters that emit lifecycle and data events
    */
   constructor() {
+    super(); // Initialize EventEmitter
     this.created = Date.now() / 1000;
-    this.transport = Transport.getInstance();
   }
 
   /**
@@ -417,7 +422,8 @@ export class Interface {
         
         if (iaFreq < freqThreshold) {
           let selectedAnnouncePacket: AnnouncePacket | undefined = undefined;
-          let minHops = Transport.PATHFINDER_M;
+          // Use a large constant for PATHFINDER_M (avoid Transport dependency)
+          let minHops = 128; // Transport.PATHFINDER_M equivalent
           
           for (const [, announcePacket] of this.heldAnnounces) {
             if (announcePacket.hops < minHops) {
@@ -432,14 +438,14 @@ export class Interface {
             this.heldAnnounces.delete(selectedAnnouncePacket.destinationHash);
             
             setImmediate(() => {
-              this.transport.inbound(selectedAnnouncePacket!.raw, selectedAnnouncePacket!.receivingInterface);
+              // Emit data event instead of calling transport.inbound directly
+              this.emit('data', selectedAnnouncePacket!.raw);
             });
           }
         }
       }
     } catch (e) {
-      rnsLog(`An error occurred while processing held announces for ${this}`, LogLevel.ERROR);
-      rnsLog(`The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
+      rnsLog(`Error processing held announces: ${(e as Error).message}`, LogLevel.ERROR);
     }
   }
 
@@ -601,6 +607,7 @@ export class Interface {
       this.state = InterfaceState.ONLINE;
       this.online = true;
       rnsLog(`Interface ${this.name} initialized successfully`, LogLevel.VERBOSE);
+      this.emit('ready');
     } catch (e) {
       this.state = InterfaceState.FAILED;
       this.online = false;

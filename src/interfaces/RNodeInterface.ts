@@ -32,100 +32,10 @@
 // NOTE: RNode is a LoRa radio interface with extensive parameter configuration
 
 import { Interface } from './Interface';
+import { KISSRNodeFraming, KISS_CONSTANTS } from './middleware/KISSRNodeFraming';
 import { rnsLog, LogLevel } from '../RNS';
 import { ValidatedConfig } from '../ConfigSchema';
 import { PhysicalConnection, SerialConnection, SerialConfig, TCPConnection, TCPConfig, BLEConnection, BLEConfig } from './PhysicalConnection';
-
-/**
- * KISS protocol constants for RNode communication.
- * 
- * KISS (Keep It Simple, Stupid) is a protocol for communicating with packet radio TNCs
- * and radio modems. RNode uses an extended KISS protocol for configuration and data transfer.
- * 
- * Protocol structure:
- * - Frame format: FEND + command + data + FEND
- * - Escape sequences: FESC + TFEND/TFESC for data transparency
- * - Commands: Configuration (frequency, power, etc.) and data transfer
- * 
- * Frame escaping rules:
- * - FEND (0xC0) in data → FESC (0xDB) + TFEND (0xDC)
- * - FESC (0xDB) in data → FESC (0xDB) + TFESC (0xDD)
- * 
- * This ensures frame delimiters never appear in payload data.
- */
-export class KISS {
-  /** Frame End delimiter - marks start and end of KISS frames (0xC0) */
-  static readonly FEND = 0xC0;
-  
-  /** Frame Escape byte - indicates next byte is escaped (0xDB) */
-  static readonly FESC = 0xDB;
-  
-  /** Transposed Frame End - escaped representation of FEND (0xDC) */
-  static readonly TFEND = 0xDC;
-  
-  /** Transposed Frame Escape - escaped representation of FESC (0xDD) */
-  static readonly TFESC = 0xDD;
-  
-  /** Unknown command response from RNode (0xFE) */
-  static readonly CMD_UNKNOWN = 0xFE;
-  
-  /** Data frame command - transmit/receive data packets (0x00) */
-  static readonly CMD_DATA = 0x00;
-  
-  /** Set LoRa frequency command (0x01) */
-  static readonly CMD_FREQUENCY = 0x01;
-  
-  /** Set LoRa bandwidth command (0x02) */
-  static readonly CMD_BANDWIDTH = 0x02;
-  
-  /** Set transmit power command (0x03) */
-  static readonly CMD_TXPOWER = 0x03;
-  
-  /** Set spreading factor command (0x04) */
-  static readonly CMD_SF = 0x04;
-  
-  /** Set coding rate command (0x05) */
-  static readonly CMD_CR = 0x05;
-  
-  /** Radio state command - turn radio on/off (0x09) */
-  static readonly CMD_RADIO_STATE = 0x09;
-  
-  /** Ready signal from RNode - device initialized and ready (0x0F) */
-  static readonly CMD_READY = 0x0F;
-  
-  /** Radio off state value (0x00) */
-  static readonly RADIO_STATE_OFF = 0x00;
-  
-  /** Radio on state value (0x01) */
-  static readonly RADIO_STATE_ON = 0x01;
-  
-  /** Select sub-interface command (0x10) - used in multi-interface mode */
-  static readonly CMD_SEL_INT = 0x10;
-  
-  /**
-   * Escapes special KISS bytes in data for transmission.
-   * 
-   * Replaces:
-   * - FESC (0xDB) → FESC + TFESC (0xDB 0xDD)
-   * - FEND (0xC0) → FESC + TFEND (0xDB 0xDC)
-   * 
-   * @param {Buffer} data - Raw data to escape
-   * @returns {Buffer} Escaped data ready for KISS framing
-   */
-  static escape(data: Buffer): Buffer {
-    const result: number[] = [];
-    for (const byte of data) {
-      if (byte === KISS.FESC) {
-        result.push(KISS.FESC, KISS.TFESC);
-      } else if (byte === KISS.FEND) {
-        result.push(KISS.FESC, KISS.TFEND);
-      } else {
-        result.push(byte);
-      }
-    }
-    return Buffer.from(result);
-  }
-}
 
 /**
  * RNode LoRa radio interface for long-range wireless communication.
@@ -268,14 +178,8 @@ export class RNodeInterface extends Interface {
   /** Flag indicating if reconnection attempt is currently in progress */
   private reconnecting: boolean = false;
   
-  /** Buffer for accumulating incomplete KISS frames during reception (as array for efficiency) */
-  private frameBuffer: number[] = [];
-  
-  /** Flag indicating if we're currently inside a KISS frame */
-  private inFrame: boolean = false;
-  
-  /** Flag indicating if next byte should be unescaped */
-  private escape: boolean = false;
+  /** KISS middleware for RNode frame encoding/decoding */
+  private kiss: KISSRNodeFraming = new KISSRNodeFraming();
 
   /**
    * Creates an RNodeInterface instance and initializes the radio connection.
@@ -543,7 +447,15 @@ export class RNodeInterface extends Interface {
     
     // Handle incoming data - parse KISS frames
     this.connection.on('data', (data: Buffer) => {
-      this.parseKISSData(data);
+      try {
+        const frames = this.kiss.decode(data);
+        for (const frame of frames) {
+          // Process data frames (command byte stripped by middleware)
+          this.processIncoming(frame);
+        }
+      } catch (e) {
+        rnsLog(`Error processing KISS data: ${(e as Error).message}`, LogLevel.ERROR);
+      }
     });
     
     // Handle disconnect - trigger reconnection if not intentional
@@ -588,166 +500,33 @@ export class RNodeInterface extends Interface {
     
     this.reconnecting = true;
     const RECONNECT_DELAY = 5000; // 5 seconds
-    const MAX_ATTEMPTS = 100;
-    let attempts = 0;
     
-    while (!this.online && this.shouldReconnect && attempts < MAX_ATTEMPTS) {
-      try {
-        await new Promise(resolve => setTimeout(resolve, RECONNECT_DELAY));
+    try {
+      rnsLog(`Reconnecting RNode ${this.name} on ${this.portOriginal}...`, LogLevel.VERBOSE);
+      
+      if (this.connection) {
+        await this.connection.open();
+        // Connection opened successfully, wait then configure
+        setTimeout(() => {
+          this.configureDevice();
+        }, 200);
         
-        attempts++;
-        rnsLog(`Reconnecting RNode ${this.name} on ${this.portOriginal} (attempt ${attempts})...`, LogLevel.VERBOSE);
-        
-        if (this.connection) {
-          await this.connection.open();
-          // Connection opened successfully, wait then configure
-          setTimeout(() => {
-            this.configureDevice();
-          }, 200);
-        }
-      } catch (e) {
-        rnsLog(`Reconnect attempt failed for ${this.name}: ${(e as Error).message}`, LogLevel.DEBUG);
+        rnsLog(`Successfully reconnected RNode ${this.name}`, LogLevel.INFO);
+      }
+      
+      this.reconnecting = false;
+    } catch (e) {
+      rnsLog(`Reconnect attempt failed for ${this.name}: ${(e as Error).message}`, LogLevel.DEBUG);
+      
+      this.reconnecting = false;
+      
+      // Schedule another reconnection attempt if we should keep trying
+      if (this.shouldReconnect && !this.online) {
+        setTimeout(() => {
+          this.reconnect();
+        }, RECONNECT_DELAY);
       }
     }
-    
-    if (this.online) {
-      rnsLog(`Successfully reconnected RNode ${this.name}`, LogLevel.INFO);
-    } else if (attempts >= MAX_ATTEMPTS) {
-      rnsLog(`Failed to reconnect ${this.name} after ${MAX_ATTEMPTS} attempts. Giving up.`, LogLevel.ERROR);
-    }
-    
-    this.reconnecting = false;
-  }
-
-  /**
-   * Parses incoming serial data for KISS frames.
-   * 
-   * Processes data byte-by-byte using KISS protocol state machine:
-   * - FEND (0xC0): Frame start/end delimiter
-   * - FESC (0xDB): Escape byte indicator
-   * - TFEND (0xDC): Transposed FEND (after FESC)
-   * - TFESC (0xDD): Transposed FESC (after FESC)
-   * 
-   * State machine:
-   * 1. Wait for FEND (frame start)
-   * 2. Accumulate data bytes, handling escape sequences
-   * 3. On next FEND (frame end), process complete frame
-   * 4. Extract command byte and route to appropriate handler
-   * 
-   * @param {Buffer} data - Raw data chunk from serial port
-   * @returns {void}
-   * @private
-   */
-  private parseKISSData(data: Buffer): void {
-    for (let i = 0; i < data.length; i++) {
-      const byte = data[i];
-
-      if (byte === KISS.FEND) {
-        if (this.inFrame && this.frameBuffer.length > 0) {
-          // End of frame - process it
-          this.processKISSFrame(Buffer.from(this.frameBuffer));
-          this.frameBuffer.length = 0; // Clear array
-        }
-        // Start new frame
-        this.inFrame = true;
-        this.escape = false;
-        this.frameBuffer.length = 0; // Clear array
-      } else if (this.inFrame) {
-        if (this.escape) {
-          // Unescape byte
-          if (byte === KISS.TFEND) {
-            this.frameBuffer.push(KISS.FEND);
-          } else if (byte === KISS.TFESC) {
-            this.frameBuffer.push(KISS.FESC);
-          } else {
-            // Invalid escape sequence - log and skip
-            rnsLog(`Invalid KISS escape sequence: 0x${byte.toString(16)}`, LogLevel.WARNING);
-            // Don't add the byte - skip it
-          }
-          this.escape = false;
-        } else if (byte === KISS.FESC) {
-          // Next byte will be unescaped
-          this.escape = true;
-        } else {
-          // Regular data byte
-          this.frameBuffer.push(byte);
-        }
-      }
-    }
-  }
-
-  /**
-   * Processes a complete KISS frame.
-   * 
-   * Extracts command byte and routes frame to appropriate handler:
-   * - CMD_DATA: Forward payload to processIncoming
-   * - CMD_READY: Device initialization complete
-   * - CMD_UNKNOWN: Configuration error
-   * - Other commands: Status/response handling
-   * 
-   * Frame format: command_byte + payload
-   * 
-   * @param {Buffer} frame - Complete KISS frame (without FEND delimiters)
-   * @returns {void}
-   * @private
-   */
-  private processKISSFrame(frame: Buffer): void {
-    if (frame.length === 0) return;
-
-    const command = frame[0];
-    const payload = frame.slice(1);
-
-    switch (command) {
-      case KISS.CMD_DATA:
-        // Data packet received - forward to Transport
-        if (payload.length > 0) {
-          this.processIncoming(payload);
-        }
-        break;
-      
-      case KISS.CMD_READY:
-        rnsLog(`RNode device ready on ${this.port}`, LogLevel.INFO);
-        this.online = true;
-        break;
-      
-      case KISS.CMD_UNKNOWN:
-        rnsLog(`RNode received unknown command`, LogLevel.WARNING);
-        break;
-      
-      default:
-        // Other responses (frequency ack, bandwidth ack, etc.)
-        rnsLog(`RNode response: cmd=0x${command.toString(16)} len=${payload.length}`, LogLevel.DEBUG);
-        break;
-    }
-  }
-
-  /**
-   * Escapes data for KISS frame transmission.
-   * 
-   * Replaces special bytes with escape sequences:
-   * - FEND (0xC0) → FESC (0xDB) + TFEND (0xDC)
-   * - FESC (0xDB) → FESC (0xDB) + TFESC (0xDD)
-   * 
-   * @param {Buffer} data - Raw data to escape
-   * @returns {Buffer} Escaped data ready for KISS framing
-   * @private
-   */
-  private escapeKISS(data: Buffer): Buffer {
-    const escaped: number[] = [];
-    
-    for (let i = 0; i < data.length; i++) {
-      const byte = data[i];
-      
-      if (byte === KISS.FEND) {
-        escaped.push(KISS.FESC, KISS.TFEND);
-      } else if (byte === KISS.FESC) {
-        escaped.push(KISS.FESC, KISS.TFESC);
-      } else {
-        escaped.push(byte);
-      }
-    }
-    
-    return Buffer.from(escaped);
   }
 
   /**
@@ -789,32 +568,34 @@ export class RNodeInterface extends Interface {
     rnsLog('Configuring RNode parameters...', LogLevel.DEBUG);
     
     try {
-      // Send frequency (4 bytes, big-endian)
-      const freqBytes = Buffer.alloc(4);
-      freqBytes.writeUInt32BE(this.frequency, 0);
-      this.sendKISSCommand(KISS.CMD_FREQUENCY, freqBytes);
+      // Send frequency
+      const freqCmd = this.kiss.setFrequency(this.frequency);
+      this.connection.write(freqCmd).catch(() => {});
       await new Promise(resolve => setTimeout(resolve, 10));
       
-      // Send bandwidth (4 bytes, big-endian)
-      const bwBytes = Buffer.alloc(4);
-      bwBytes.writeUInt32BE(this.bandwidth, 0);
-      this.sendKISSCommand(KISS.CMD_BANDWIDTH, bwBytes);
+      // Send bandwidth
+      const bwCmd = this.kiss.setBandwidth(this.bandwidth);
+      this.connection.write(bwCmd).catch(() => {});
       await new Promise(resolve => setTimeout(resolve, 10));
       
-      // Send TX power (1 byte)
-      this.sendKISSCommand(KISS.CMD_TXPOWER, Buffer.from([this.txpower]));
+      // Send TX power
+      const pwrCmd = this.kiss.setTXPower(this.txpower);
+      this.connection.write(pwrCmd).catch(() => {});
       await new Promise(resolve => setTimeout(resolve, 10));
       
-      // Send spreading factor (1 byte)
-      this.sendKISSCommand(KISS.CMD_SF, Buffer.from([this.sf]));
+      // Send spreading factor
+      const sfCmd = this.kiss.setSpreadingFactor(this.sf);
+      this.connection.write(sfCmd).catch(() => {});
       await new Promise(resolve => setTimeout(resolve, 10));
       
-      // Send coding rate (1 byte)
-      this.sendKISSCommand(KISS.CMD_CR, Buffer.from([this.cr]));
+      // Send coding rate
+      const crCmd = this.kiss.setCodingRate(this.cr);
+      this.connection.write(crCmd).catch(() => {});
       await new Promise(resolve => setTimeout(resolve, 10));
       
       // Enable radio
-      this.sendKISSCommand(KISS.CMD_RADIO_STATE, Buffer.from([KISS.RADIO_STATE_ON]));
+      const radioCmd = this.kiss.setRadioState(true);
+      this.connection.write(radioCmd).catch(() => {});
       
       rnsLog('RNode configuration commands sent', LogLevel.DEBUG);
       // Device will respond with CMD_READY when configuration is complete
@@ -824,33 +605,7 @@ export class RNodeInterface extends Interface {
     }
   }
 
-  /**
-   * Sends a KISS command to the RNode device.
-   * 
-   * Builds a KISS frame: FEND + command + escaped_data + FEND
-   * and writes it to the serial port.
-   * 
-   * @param {number} command - KISS command byte
-   * @param {Buffer} data - Command data (will be escaped)
-   * @returns {void}
-   * @private
-   */
-  private sendKISSCommand(command: number, data: Buffer): void {
-    const escapedData = this.escapeKISS(data);
-    const frame = Buffer.concat([
-      Buffer.from([KISS.FEND]),
-      Buffer.from([command]),
-      escapedData,
-      Buffer.from([KISS.FEND])
-    ]);
-    
-    // Write frame to connection
-    if (this.connection && this.connection.isConnected()) {
-      this.connection.write(frame).catch(err => {
-        rnsLog(`Error writing KISS command to ${this.name}: ${err.message}`, LogLevel.ERROR);
-      });
-    }
-  }
+
 
   /**
    * Processes incoming data packets received on this sub-interface's channel.
@@ -871,8 +626,7 @@ export class RNodeInterface extends Interface {
    */
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
-    // Forward to Transport via parent's owner (transport) reference
-    this.transport.inbound(data, this);
+    this.emit('data', data);
   }
 
   /**
@@ -908,14 +662,7 @@ export class RNodeInterface extends Interface {
     if (!this.online || !this.connection || !this.connection.isConnected()) return;
 
     try {
-      // Build KISS data frame: FEND + CMD_DATA + escaped_payload + FEND
-      const escapedData = this.escapeKISS(data);
-      const frame = Buffer.concat([
-        Buffer.from([KISS.FEND]),
-        Buffer.from([KISS.CMD_DATA]),
-        escapedData,
-        Buffer.from([KISS.FEND])
-      ]);
+      const frame = this.kiss.encode(data);
       
       // Write to connection
       this.connection.write(frame).catch(err => {
@@ -1171,7 +918,7 @@ export class RNodeMultiInterface extends Interface {
     }
     
     // First byte should be FEND
-    if (data[0] !== KISS.FEND) {
+    if (data[0] !== KISS_CONSTANTS.FEND) {
       rnsLog(
         `RNodeMultiInterface ${this.name} received frame without FEND header`,
         LogLevel.WARNING
@@ -1185,7 +932,7 @@ export class RNodeMultiInterface extends Interface {
     const subInterfaceIndex = commandByte & 0x0F; // Lower nibble
     
     // Verify it's a data command
-    if (command !== KISS.CMD_DATA) {
+    if (command !== KISS_CONSTANTS.CMD_DATA) {
       rnsLog(
         `RNodeMultiInterface ${this.name} received non-data command: 0x${commandByte.toString(16)}`,
         LogLevel.DEBUG
@@ -1204,7 +951,7 @@ export class RNodeMultiInterface extends Interface {
     
     // Extract payload (between command byte and final FEND)
     const lastByte = data[data.length - 1];
-    const payloadEnd = lastByte === KISS.FEND ? data.length - 1 : data.length;
+    const payloadEnd = lastByte === KISS_CONSTANTS.FEND ? data.length - 1 : data.length;
     const payload = data.subarray(2, payloadEnd);
     
     // Route to sub-interface
@@ -1262,19 +1009,19 @@ export class RNodeMultiInterface extends Interface {
     }
     
     // Build command byte: CMD_DATA | sub-interface index
-    const commandByte = KISS.CMD_DATA | (sourceSubInterface.index & 0x0F);
+    const commandByte = KISS_CONSTANTS.CMD_DATA | (sourceSubInterface.index & 0x0F);
     
     // Escape payload data
-    const escapedData = KISS.escape(data);
+    const escapedData = KISS_CONSTANTS.escape(data);
     
     // Build KISS frame:
     // FEND + CMD_SEL_INT + index + FEND + FEND + command_byte + escaped_payload + FEND
     // Python uses CMD_SEL_INT to select interface, then sends data
     const frame = Buffer.concat([
-      Buffer.from([KISS.FEND, KISS.CMD_SEL_INT, sourceSubInterface.index, KISS.FEND]),
-      Buffer.from([KISS.FEND, commandByte]),
+      Buffer.from([KISS_CONSTANTS.FEND, KISS_CONSTANTS.CMD_SEL_INT, sourceSubInterface.index, KISS_CONSTANTS.FEND]),
+      Buffer.from([KISS_CONSTANTS.FEND, commandByte]),
       escapedData,
-      Buffer.from([KISS.FEND])
+      Buffer.from([KISS_CONSTANTS.FEND])
     ]);
     
     try {
@@ -1449,7 +1196,7 @@ export class RNodeSubInterface extends Interface {
    */
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
-    this.parent.transport.inbound(data, this);
+    this.parent.emit('data', data);
   }
 
   /**

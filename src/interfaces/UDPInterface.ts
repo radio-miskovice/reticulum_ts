@@ -31,7 +31,6 @@
 // TypeScript implementation of UDPInterface.py from Reticulum
 
 import { Interface } from './Interface';
-import { Transport } from '../Transport';
 import { rnsLog, LogLevel } from '../RNS';
 import * as dgram from 'dgram';
 import * as os from 'os';
@@ -217,7 +216,8 @@ export class UDPInterface extends Interface {
     
     this.rxb += data.length;
     try {
-      this.transport.inbound(data, this);
+      // Emit data event for Transport to handle
+      this.emit('data', data);
     } catch (e) {
       rnsLog(
         `Error processing incoming UDP data: ${(e as Error).message}`,

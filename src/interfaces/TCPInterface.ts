@@ -31,6 +31,7 @@
 // TypeScript implementation of TCPInterface.py from Reticulum
 
 import { Interface, IFMode, HDLC } from './Interface';
+import { HDLCFraming } from './middleware/HDLCFraming';
 import { rnsLog, LogLevel } from '../RNS';
 import * as net from 'net';
 import { ValidatedConfig } from '../ConfigSchema';
@@ -75,8 +76,8 @@ export class TCPClientInterface extends Interface {
   /** Remote TCP port number */
   targetPort: number;
   
-  /** Buffer for incoming HDLC frame data (array for O(n) efficiency) */
-  private framebuffer: number[] = [];
+  /** HDLC framing middleware for encoding/decoding frames */
+  private framingMiddleware: HDLCFraming = new HDLCFraming();
   
   /** Whether to automatically reconnect on disconnect */
   private shouldReconnect: boolean = true;
@@ -228,97 +229,79 @@ export class TCPClientInterface extends Interface {
   }
 
   /**
-   * Attempts to reconnect to the TCP server
+   * Initiates reconnection to the TCP server.
+   * Schedules reconnection attempts recursively without blocking.
    * @private
    */
-  private async reconnect(): Promise<void> {
+  private reconnect(): void {
     if (this.reconnecting) return;
 
     this.reconnecting = true;
+    this.attemptReconnect();
+  }
 
-    while (!this.online && this.shouldReconnect && this.reconnectAttempts < TCPClientInterface.MAX_RECONNECT_ATTEMPTS) {
+  /**
+   * Attempts one reconnection cycle.
+   * Recursively schedules itself until connected or max attempts reached.
+   * @returns {void}
+   * @private
+   */
+  private attemptReconnect(): void {
+    // Check if reconnected
+    if (this.online) {
+      rnsLog(`Successfully reconnected to ${this.targetHost}:${this.targetPort}`, LogLevel.INFO);
+      this.reconnecting = false;
+      this.reconnectAttempts = 0; // Reset counter on successful connection
+      return;
+    }
+
+    // Check if should stop
+    if (!this.shouldReconnect) {
+      this.reconnecting = false;
+      return;
+    }
+
+    // Check if max attempts reached
+    if (this.reconnectAttempts >= TCPClientInterface.MAX_RECONNECT_ATTEMPTS) {
+      rnsLog(`Maximum reconnection attempts (${TCPClientInterface.MAX_RECONNECT_ATTEMPTS}) reached for ${this.targetHost}:${this.targetPort}`, LogLevel.ERROR);
+      this.reconnecting = false;
+      return;
+    }
+
+    // Schedule reconnection attempt after delay
+    setTimeout(async () => {
       this.reconnectAttempts++;
-      await new Promise(resolve => setTimeout(resolve, TCPClientInterface.RECONNECT_WAIT * 1000));
-      
       rnsLog(`Attempting to reconnect to ${this.targetHost}:${this.targetPort} (attempt ${this.reconnectAttempts}/${TCPClientInterface.MAX_RECONNECT_ATTEMPTS})...`, LogLevel.VERBOSE);
       
       try {
         if (this.connection) {
           await this.connection.open();
           this.online = true;
-          this.reconnectAttempts = 0; // Reset counter on successful connection
         } else {
           this.connect();
         }
+        // Check status immediately
+        setImmediate(() => this.attemptReconnect());
       } catch (e) {
         rnsLog(`Reconnect attempt failed: ${(e as Error).message}`, LogLevel.DEBUG);
+        // Schedule next attempt
+        setTimeout(() => this.attemptReconnect(), TCPClientInterface.RECONNECT_WAIT * 1000);
       }
-    }
-
-    this.reconnecting = false;
-
-    if (this.online) {
-      rnsLog(`Successfully reconnected to ${this.targetHost}:${this.targetPort}`, LogLevel.INFO);
-    } else if (this.reconnectAttempts >= TCPClientInterface.MAX_RECONNECT_ATTEMPTS) {
-      rnsLog(`Maximum reconnection attempts (${TCPClientInterface.MAX_RECONNECT_ATTEMPTS}) reached for ${this.targetHost}:${this.targetPort}`, LogLevel.ERROR);
-    }
+    }, this.reconnectAttempts === 0 ? 0 : TCPClientInterface.RECONNECT_WAIT * 1000);
   }
 
   /**
-   * Handles incoming data
+   * Handles incoming data using HDLCFraming middleware.
+   * Decodes HDLC frames and processes each complete frame.
    * @param data The received data
    */
   private handleData(data: Buffer): void {
-    // Use array for O(n) efficiency instead of Buffer.concat O(n²)
-    for (let i = 0; i < data.length; i++) {
-      this.framebuffer.push(data[i]);
-    }
-    this.processFrames();
-  }
-
-  /**
-   * Processes complete frames from the buffer
-   */
-  private processFrames(): void {
-    // Enforce buffer size limit to prevent memory exhaustion
-    if (this.framebuffer.length > TCPClientInterface.HDLC_BUFFER_MAX) {
-      rnsLog(`HDLC buffer exceeded maximum size (${TCPClientInterface.HDLC_BUFFER_MAX} bytes), discarding`, LogLevel.WARNING);
-      this.framebuffer = [];
-      return;
-    }
-
-    // Standard HDLC framing
-    let flagsRemaining = true;
-    while (flagsRemaining) {
-      const frameStart = this.framebuffer.indexOf(HDLC.FLAG);
-      if (frameStart !== -1) {
-        const frameEnd = this.framebuffer.indexOf(HDLC.FLAG, frameStart + 1);
-        if (frameEnd !== -1) {
-          const frameSize = frameEnd - frameStart - 1;
-          
-          // Early check: skip if frame is empty
-          if (frameSize === 0) {
-            this.framebuffer.splice(0, frameEnd + 1);
-            continue;
-          }
-          
-          // Extract frame between flags - use Buffer.from() to release memory
-          const frameBytes = this.framebuffer.slice(frameStart + 1, frameEnd);
-          const frame = HDLC.unescape(Buffer.from(frameBytes));
-          
-          // Process frame if it's large enough
-          if (frame.length > 0) {
-            this.processIncoming(frame);
-          }
-          
-          // Remove processed frame from buffer
-          this.framebuffer.splice(0, frameEnd + 1);
-        } else {
-          flagsRemaining = false;
-        }
-      } else {
-        flagsRemaining = false;
-      }
+    // Use middleware to decode frames
+    const frames = this.framingMiddleware.decode(data);
+    
+    // Process each complete frame
+    for (const frame of frames) {
+      this.processIncoming(frame);
     }
   }
 
@@ -329,14 +312,8 @@ export class TCPClientInterface extends Interface {
   private processIncoming(data: Buffer): void {
     if (this.online) {
       this.rxb += data.length;
-      // TODO: owner type is Transport but should support inbound() method - verify Transport.inbound() signature
-      // the problem is that here we assume owner is Transport instance 
-      // but Transport class has all members static only... 
-      // it is not clear what Mark had in mind here
-      // Python has peculiaritys with class and instance methods:
-      // you may call static (class) methods on instances as well
-      // TODO: need to figure out what was the intention here
-      this.transport.inbound(data, this);
+      // Emit data event for Transport to handle
+      this.emit('data', data);
     }
   }
 
@@ -352,20 +329,16 @@ export class TCPClientInterface extends Interface {
   // }
 
   /**
-   * Processes outgoing data
+   * Processes outgoing data using HDLCFraming middleware.
+   * Encodes data with HDLC framing before transmission.
    * @param data The data to transmit
    */
   processOutgoing(data: Buffer): void {
     if (!this.online || !this.connection || !this.connection.isConnected()) return;
 
     try {
-      // Frame data with HDLC flags and escaping
-      const escaped = HDLC.escape(data);
-      const framed = Buffer.concat([
-        Buffer.from([HDLC.FLAG]),
-        escaped,
-        Buffer.from([HDLC.FLAG])
-      ]);
+      // Use middleware to encode frame
+      const framed = this.framingMiddleware.encode(data);
       
       this.connection.write(framed).catch(err => {
         rnsLog(`Error sending data: ${err.message}`, LogLevel.ERROR);
@@ -527,11 +500,6 @@ export class TCPServerInterface extends Interface {
       // Create spawned client interface with existing socket
       const clientInterface = new TCPClientInterface(clientConfig, socket);
       
-      // Set transport reference
-      if (this.transport) {
-        clientInterface.transport = this.transport;
-      }
-
       // Track spawned interface
       this.spawnedInterfaces.set(clientAddr, clientInterface);
 

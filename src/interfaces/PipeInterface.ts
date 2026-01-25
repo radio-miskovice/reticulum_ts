@@ -205,9 +205,7 @@ export class PipeInterface extends Interface {
         
         // Automatically respawn unless interface is being detached or already reconnecting
         if (this.shouldReconnect && !this.isReconnecting) {
-          this.reconnectPipe().catch(e => {
-            rnsLog(`Reconnection failed for ${this}: ${(e as Error).message}`, LogLevel.ERROR);
-          });
+          this.reconnectPipe();
         }
       });
 
@@ -321,7 +319,7 @@ export class PipeInterface extends Interface {
    */
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
-    this.transport.inbound(data, this);
+    this.emit('data', data);
   }
 
   /**
@@ -363,54 +361,70 @@ export class PipeInterface extends Interface {
   }
 
   /**
-   * Attempts to reconnect the pipe by respawning subprocess after delay.
-   * 
-   * Continuously retries spawning until successful:
-   * 1. Wait respawnDelay milliseconds
-   * 2. Attempt to spawn subprocess via openPipe()
-   * 3. If successful, configure pipe and start read loop
-   * 4. If failed, log error and retry
-   * 
-   * @returns {Promise<void>} Resolves when subprocess successfully respawned
+   * Initiates pipe reconnection by respawning subprocess after delay.
+   * Schedules reconnection attempts recursively without blocking.
+   * @returns {void}
    * @private
    */
-  private async reconnectPipe(): Promise<void> {
+  private reconnectPipe(): void {
     // Prevent concurrent reconnection attempts
     if (this.isReconnecting) {
       return;
     }
     
     this.isReconnecting = true;
+    this.attemptPipeReconnect(0);
+  }
+
+  /**
+   * Attempts one pipe reconnection cycle.
+   * Recursively schedules itself until connected or max attempts reached.
+   * @param {number} attempts Current attempt count
+   * @returns {void}
+   * @private
+   */
+  private attemptPipeReconnect(attempts: number): void {
     const maxAttempts = 100;
-    let attempts = 0;
-    
-    // Keep trying until subprocess is back online or max attempts reached
-    while (!this.online && attempts < maxAttempts && this.shouldReconnect) {
+
+    // Check if reconnected or should stop
+    if (this.online) {
+      rnsLog(`Reconnected pipe for ${this}`, LogLevel.INFO);
+      this.isReconnecting = false;
+      return;
+    }
+
+    if (!this.shouldReconnect) {
+      rnsLog(`Reconnection cancelled for ${this}`, LogLevel.DEBUG);
+      this.isReconnecting = false;
+      return;
+    }
+
+    // Check if max attempts reached
+    if (attempts >= maxAttempts) {
+      rnsLog(`Failed to reconnect ${this} after ${maxAttempts} attempts. Giving up.`, LogLevel.ERROR);
+      this.isReconnecting = false;
+      return;
+    }
+
+    // Schedule reconnection attempt after delay
+    setTimeout(() => {
       try {
-        // Wait before respawn attempt to avoid rapid spawn/crash loops
-        await new Promise(resolve => setTimeout(resolve, this.respawnDelay));
-        
-        attempts++;
-        rnsLog(`Attempting to respawn subprocess for ${this} (attempt ${attempts})...`, LogLevel.VERBOSE);
+        rnsLog(`Attempting to respawn subprocess for ${this} (attempt ${attempts + 1})...`, LogLevel.VERBOSE);
         this.openPipe();
         
         // Configure and start reading if spawn succeeded
         if (this.pipeIsOpen) {
           this.configurePipe();
         }
+
+        // Schedule next check immediately to see if we're online
+        setImmediate(() => this.attemptPipeReconnect(attempts + 1));
       } catch (e) {
         rnsLog(`Error while spawning subprocess: ${(e as Error).message}`, LogLevel.ERROR);
-        // Loop will retry after next delay
+        // Schedule next attempt after delay
+        setTimeout(() => this.attemptPipeReconnect(attempts + 1), this.respawnDelay);
       }
-    }
-    
-    if (this.online) {
-      rnsLog(`Reconnected pipe for ${this}`, LogLevel.INFO);
-    } else if (attempts >= maxAttempts) {
-      rnsLog(`Failed to reconnect ${this} after ${maxAttempts} attempts. Giving up.`, LogLevel.ERROR);
-    }
-    
-    this.isReconnecting = false;
+    }, attempts === 0 ? 0 : this.respawnDelay);
   }
 
   /**

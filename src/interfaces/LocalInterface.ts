@@ -31,6 +31,7 @@
 // TypeScript implementation of LocalInterface.py from Reticulum
 
 import { Interface, IFMode, HDLC } from './Interface';
+import { HDLCFraming } from './middleware/HDLCFraming';
 import { rnsLog, LogLevel } from '../RNS';
 import { BackboneInterfaceHelpers } from './BackboneInterface';
 import { HEADER_MINSIZE } from '../Constants';
@@ -96,8 +97,8 @@ export class LocalClientInterface extends Interface {
   /** Flag indicating if this interface has never successfully connected */
   neverConnected: boolean = true;
   
-  /** Buffer for accumulating incomplete HDLC frames during reception */
-  frameBuffer: Buffer = Buffer.alloc(0);
+  /** HDLC framing middleware for encoding/decoding frames */
+  private framingMiddleware: HDLCFraming = new HDLCFraming();
   
   /** Buffer for accumulating outgoing frames when using epoll backend */
   transmitBuffer: Buffer = Buffer.alloc(0);
@@ -305,13 +306,8 @@ export class LocalClientInterface extends Interface {
           `Connection to ${this} was closed, attempting to reconnect...`,
           LogLevel.WARNING
         );
-        this.transport.sharedConnectionDisappeared();
-        this.reconnect().catch(e => {
-          rnsLog(
-            `Failed to reconnect: ${(e as Error).message}`,
-            LogLevel.ERROR
-          );
-        });
+        this.emit('offline', 'shared');
+        this.reconnect();
       } else {
         this.teardown(true);
       }
@@ -327,18 +323,12 @@ export class LocalClientInterface extends Interface {
   }
 
   /**
-   * Attempts to reconnect to the remote Reticulum instance after connection loss.
-   * 
-   * This method implements automatic reconnection with exponential backoff:
-   * 1. Verifies this is an initiating client (not spawned from server)
-   * 2. Prevents concurrent reconnection attempts
-   * 3. Repeatedly attempts connection with RECONNECT_WAIT delay
-   * 4. Notifies Transport layer when connection is restored
-   * 
-   * @returns {Promise<void>} Resolves when reconnected or throws on non-recoverable error
+   * Initiates reconnection to the remote Reticulum instance after connection loss.
+   * Schedules reconnection attempts recursively without blocking.
+   * @returns {void}
    * @throws {Error} If called on non-initiator interface
    */
-  async reconnect(): Promise<void> {
+  reconnect(): void {
     // Only initiating clients should reconnect (not server-spawned interfaces)
     if (!this.isConnectedToSharedInstance) {
       rnsLog(
@@ -352,18 +342,47 @@ export class LocalClientInterface extends Interface {
     if (this.reconnecting) return;
 
     this.reconnecting = true;
-    let attempts = 0;
-    const maxAttempts = 100; // Limit reconnection attempts
-    const wasNeverConnected = this.neverConnected;
+    this.attemptReconnect(0, this.neverConnected);
+  }
 
-    // Keep trying until connection succeeds or max attempts reached
-    while (!this.online && attempts < maxAttempts) {
-      // Wait before next attempt (but not before first attempt)
-      if (attempts > 0) {
-        await new Promise(resolve => setTimeout(resolve, LocalClientInterface.RECONNECT_WAIT * 1000));
+  /**
+   * Attempts one reconnection cycle.
+   * Recursively schedules itself until connected or max attempts reached.
+   * @param {number} attempts Current attempt count
+   * @param {boolean} wasNeverConnected Whether this was the first connection attempt
+   * @returns {void}
+   */
+  private attemptReconnect(attempts: number, wasNeverConnected: boolean): void {
+    const maxAttempts = 100;
+
+    // Check if connected
+    if (this.online) {
+      // Log successful reconnection (but not first connection)
+      if (!wasNeverConnected) {
+        rnsLog(`Reconnected to shared instance for ${this}.`, LogLevel.INFO);
       }
-      attempts++;
 
+      this.reconnecting = false;
+
+      // Notify Transport after a delay to allow stabilization
+      setTimeout(() => {
+        this.emit('ready', 'reconnected');
+      }, (LocalClientInterface.RECONNECT_WAIT + 2) * 1000);
+      return;
+    }
+
+    // Check if max attempts reached
+    if (attempts >= maxAttempts) {
+      rnsLog(
+        `Failed to reconnect ${this} after ${maxAttempts} attempts. Giving up.`,
+        LogLevel.ERROR
+      );
+      this.reconnecting = false;
+      return;
+    }
+
+    // Attempt connection
+    const doConnect = async () => {
       try {
         if (this.connection && !this.isConnecting) {
           await this.connection.open();
@@ -371,34 +390,26 @@ export class LocalClientInterface extends Interface {
         } else if (!this.isConnecting) {
           await this.connect();
         }
+        // Schedule next check immediately to see if we're online
+        setImmediate(() => this.attemptReconnect(attempts, wasNeverConnected));
       } catch (e) {
         rnsLog(
-          `Connection attempt ${attempts} for ${this} failed: ${(e as Error).message}`,
+          `Connection attempt ${attempts + 1} for ${this} failed: ${(e as Error).message}`,
           LogLevel.DEBUG
         );
+        // Schedule next attempt after delay
+        setTimeout(
+          () => this.attemptReconnect(attempts + 1, wasNeverConnected),
+          LocalClientInterface.RECONNECT_WAIT * 1000
+        );
       }
-    }
+    };
 
-    // Log successful reconnection (but not first connection)
-    if (this.online && !wasNeverConnected) {
-      rnsLog(`Reconnected to shared instance for ${this}.`, LogLevel.INFO);
-    }
-    
-    // Log failure if max attempts reached
-    if (!this.online && attempts >= maxAttempts) {
-      rnsLog(
-        `Failed to reconnect ${this} after ${maxAttempts} attempts. Giving up.`,
-        LogLevel.ERROR
-      );
-    }
-
-    this.reconnecting = false;
-
-    // Notify Transport after a delay to allow stabilization (only if reconnected)
-    if (this.online) {
-      setTimeout(() => {
-        this.transport.sharedConnectionReappeared();
-      }, (LocalClientInterface.RECONNECT_WAIT + 2) * 1000);
+    // First attempt is immediate, subsequent attempts wait
+    if (attempts === 0) {
+      doConnect();
+    } else {
+      setTimeout(() => doConnect(), LocalClientInterface.RECONNECT_WAIT * 1000);
     }
   }
 
@@ -419,7 +430,8 @@ export class LocalClientInterface extends Interface {
     }
 
     try {
-      this.transport.inbound(data, this);
+      // Emit data event for Transport to handle
+      this.emit('data', data);
     } catch (e) {
       rnsLog(
         `An error in the processing of an incoming frame for ${this}: ${(e as Error).message}`,
@@ -431,9 +443,9 @@ export class LocalClientInterface extends Interface {
   /**
    * Processes outgoing data packet for transmission.
    * 
-   * Frames the data using HDLC protocol (FLAG + escaped data + FLAG) and transmits
-   * over the TCP connection. If bitrate simulation is enabled, adds artificial delay
-   * based on configured bitrate and serializes transmissions to prevent overlap.
+   * Frames the data using HDLC middleware and transmits over the connection.
+   * If bitrate simulation is enabled, adds artificial delay based on configured
+   * bitrate and serializes transmissions to prevent overlap.
    * 
    * @param {Buffer} data - The packet data to transmit
    * @returns {void}
@@ -449,10 +461,8 @@ export class LocalClientInterface extends Interface {
       try {
         this.writing = true;
 
-        // Frame the data using HDLC protocol: FLAG + escaped_data + FLAG
-        let frameData = Buffer.concat([Buffer.from([HDLC.FLAG])]);
-        frameData = Buffer.concat([frameData, HDLC.escape(data)]);
-        frameData = Buffer.concat([frameData, Buffer.from([HDLC.FLAG])]);
+        // Use middleware to encode frame
+        const frameData = this.framingMiddleware.encode(data);
 
         if (this.forcebitrate) {
           // Simulate realistic bitrate by adding transmission delay
@@ -497,79 +507,24 @@ export class LocalClientInterface extends Interface {
   }
 
   /**
-   * Handles incoming HDLC-framed data by extracting and processing complete frames.
+   * Handles incoming HDLC-framed data using middleware.
    * 
-   * HDLC framing format: FLAG (0x7E) + escaped_data + FLAG (0x7E)
-   * 
-   * Process:
-   * 1. Append new data to frame buffer
-   * 2. Search for FLAG delimiters
-   * 3. Extract frame between consecutive FLAGs
-   * 4. Unescape frame data (reverse HDLC byte-stuffing)
-   * 5. Validate minimum size (must be larger than header)
-   * 6. Process complete frame
-   * 7. Remove processed data from buffer
-   * 8. Repeat until no more complete frames
+   * Uses HDLCFraming middleware which automatically:
+   * - Buffers partial frames across multiple data events
+   * - Searches for FLAG delimiters
+   * - Extracts and unescapes complete frames
+   * - Validates frame size
    * 
    * @param {Buffer} dataIn - Raw data chunk from socket (may contain partial frames)
    * @returns {void}
    */
   handleHdlc(dataIn: Buffer): void {
-    // Append new data to accumulated frame buffer
-    this.frameBuffer = Buffer.concat([this.frameBuffer, dataIn]);
-
-    // Extract all complete frames from buffer
-    let flagsRemaining = true;
-    while (flagsRemaining) {
-      // Find start FLAG marker
-      const frameStart = this.frameBuffer.indexOf(HDLC.FLAG);
-      if (frameStart !== -1) {
-        // Find end FLAG marker (next FLAG after start)
-        const frameEnd = this.frameBuffer.indexOf(HDLC.FLAG, frameStart + 1);
-        if (frameEnd !== -1) {
-          // Extract frame data between FLAGs (excluding the FLAGs themselves)
-          let frame = this.frameBuffer.subarray(frameStart + 1, frameEnd);
-          
-          // Early size check: skip frames that are too small even when escaped
-          // Escaped data is always >= unescaped data, so this is a valid optimization
-          if (frame.length > HEADER_MINSIZE) {
-            try {
-              // Reverse HDLC escape sequences
-              frame = HDLC.unescape(frame);
-
-              // Validate unescaped frame size
-              if (frame.length > HEADER_MINSIZE) {
-                this.processIncoming(frame);
-              }
-            } catch (e) {
-              rnsLog(
-                `Invalid HDLC frame received on ${this}: ${(e as Error).message}`,
-                LogLevel.WARNING
-              );
-            }
-          }
-
-          // Remove processed frame from buffer (use slice to release memory)
-          this.frameBuffer = Buffer.from(this.frameBuffer.subarray(frameEnd));
-        } else {
-          // No end FLAG yet - wait for more data
-          // Prevent unbounded buffer growth by limiting size
-          if (this.frameBuffer.length > 1048576) { // 1MB limit
-            rnsLog(
-              `Frame buffer exceeded 1MB on ${this}, discarding data`,
-              LogLevel.WARNING
-            );
-            this.frameBuffer = Buffer.alloc(0);
-          }
-          flagsRemaining = false;
-        }
-      } else {
-        // No start FLAG - discard invalid data and reset buffer
-        if (frameStart === -1 && this.frameBuffer.length > 0) {
-          this.frameBuffer = Buffer.alloc(0);
-        }
-        flagsRemaining = false;
-      }
+    // Use middleware to decode frames
+    const frames = this.framingMiddleware.decode(dataIn);
+    
+    // Process each complete frame (middleware already validates size)
+    for (const frame of frames) {
+      this.processIncoming(frame);
     }
   }
 
@@ -622,16 +577,13 @@ export class LocalClientInterface extends Interface {
     this.OUT = false;
     this.IN = false;
 
-    // Remove from transport layer tracking arrays
-    this.transport.interfaces = this.transport.interfaces.filter(i => i !== this);
-    this.transport.localClientInterfaces = this.transport.localClientInterfaces.filter(i => i !== this);
+    // Emit offline event so Transport can remove this from its tracking
+    this.emit('offline', 'teardown');
 
     // Update parent server's client count if this was a spawned client
     if (this.parentInterface && this.parentInterface instanceof LocalServerInterface) {
       this.parentInterface.clientsConnected = Math.max(0, this.parentInterface.clientsConnected - 1);
-      if (this.transport) {
-        // TODO: Trigger persistence check on transport (e.g., save state if no clients remain)
-      }
+      // TODO: Trigger persistence check on transport (e.g., save state if no clients remain)
     }
 
     // Log error unless this is a graceful shutdown
@@ -838,9 +790,8 @@ export class LocalServerInterface extends Interface {
       spawnedInterface.forcebitrate = this.forceBitrate;
     }
 
-    // Register spawned interface with Transport layer
-    this.transport.interfaces.push(spawnedInterface);
-    this.transport.localClientInterfaces.push(spawnedInterface);
+    // Emit event so Transport can register the spawned interface
+    this.emit('interface-spawned', spawnedInterface);
     
     this.clientsConnected++;
     
