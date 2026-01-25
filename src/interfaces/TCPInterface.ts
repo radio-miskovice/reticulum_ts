@@ -96,6 +96,9 @@ export class TCPClientInterface extends Interface {
   
   /** Whether a connection attempt is currently in progress */
   private isConnecting: boolean = false;
+  
+  /** Timeout handle for reconnection attempts */
+  private reconnectionTimeout?: NodeJS.Timeout;
 
   /**
    * Creates a TCPClientInterface instance
@@ -269,7 +272,7 @@ export class TCPClientInterface extends Interface {
     }
 
     // Schedule reconnection attempt after delay
-    setTimeout(async () => {
+    this.reconnectionTimeout = setTimeout(async () => {
       this.reconnectAttempts++;
       rnsLog(`Attempting to reconnect to ${this.targetHost}:${this.targetPort} (attempt ${this.reconnectAttempts}/${TCPClientInterface.MAX_RECONNECT_ATTEMPTS})...`, LogLevel.VERBOSE);
       
@@ -285,7 +288,7 @@ export class TCPClientInterface extends Interface {
       } catch (e) {
         rnsLog(`Reconnect attempt failed: ${(e as Error).message}`, LogLevel.DEBUG);
         // Schedule next attempt
-        setTimeout(() => this.attemptReconnect(), TCPClientInterface.RECONNECT_WAIT * 1000);
+        this.reconnectionTimeout = setTimeout(() => this.attemptReconnect(), TCPClientInterface.RECONNECT_WAIT * 1000);
       }
     }, this.reconnectAttempts === 0 ? 0 : TCPClientInterface.RECONNECT_WAIT * 1000);
   }
@@ -359,6 +362,13 @@ export class TCPClientInterface extends Interface {
   async detach(): Promise<void> {
     this.shouldReconnect = false;
     this.online = false;
+    this.reconnecting = false;
+    
+    // Clear reconnection timeout
+    if (this.reconnectionTimeout) {
+      clearTimeout(this.reconnectionTimeout);
+      this.reconnectionTimeout = undefined;
+    }
 
     if (this.connection) {
       try {
@@ -370,7 +380,16 @@ export class TCPClientInterface extends Interface {
           this.handlersSetup = false;
         }
         
-        await this.connection.close();
+        // Close with 5 second timeout
+        await Promise.race([
+          this.connection.close(),
+          new Promise((_, reject) => 
+            setTimeout(() => reject(new Error('TCP detach timeout')), 5000)
+          )
+        ]).catch(e => {
+          rnsLog(`Error while closing connection for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);
+        });
+        
         this.connection = undefined;
       } catch (e) {
         rnsLog(`Error while closing connection for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);
@@ -444,41 +463,43 @@ export class TCPServerInterface extends Interface {
     this.name = config.name;
     this.bindAddress = config.address;
     this.bindPort = config.port;
-
-    // Note: Server is started in finalInit() to avoid race conditions
-    // where data arrives before the interface is fully registered with Transport
   }
 
   /**
-   * Complete initialization by starting the server
-   * Called after interface is registered with Transport
+   * Performs async initialization by starting the TCP server.
+   * Called by base class initialize() method.
+   * 
+   * @returns {Promise<void>}
+   * @throws {Error} If server cannot bind to the specified address/port
+   * @override
+   * @protected
    */
-  finalInit(): void {
-    this.startServer();
-  }
+  protected async performInitialization(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      try {
+        this.server = net.createServer((socket) => {
+          this.handleClientConnection(socket);
+        });
 
-  /**
-   * Starts the TCP server
-   */
-  private startServer(): void {
-    try {
-      this.server = net.createServer((socket) => {
-        this.handleClientConnection(socket);
-      });
+        // Register error handler BEFORE listen() to catch immediate errors
+        this.server.on('error', (err) => {
+          rnsLog(`Server error: ${err.message}`, LogLevel.ERROR);
+          this.online = false;
+          reject(err);
+        });
 
-      // Register error handler BEFORE listen() to catch immediate errors
-      this.server.on('error', (err) => {
-        rnsLog(`Server error: ${err.message}`, LogLevel.ERROR);
+        // Start listening - only resolve when actually listening
+        this.server.listen(this.bindPort, this.bindAddress, () => {
+          rnsLog(`TCP server listening on ${this.bindAddress}:${this.bindPort}`, LogLevel.INFO);
+          this.online = true;
+          resolve();
+        });
+      } catch (e) {
+        rnsLog(`Error starting TCP server: ${(e as Error).message}`, LogLevel.ERROR);
         this.online = false;
-      });
-
-      this.server.listen(this.bindPort, this.bindAddress, () => {
-        rnsLog(`TCP server listening on ${this.bindAddress}:${this.bindPort}`, LogLevel.INFO);
-        this.online = true;
-      });
-    } catch (e) {
-      rnsLog(`Error starting TCP server: ${(e as Error).message}`, LogLevel.ERROR);
-    }
+        reject(e);
+      }
+    });
   }
 
   /**
@@ -544,12 +565,22 @@ export class TCPServerInterface extends Interface {
     if (this.server) {
       try {
         rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
-        await new Promise<void>((resolve, reject) => {
-          this.server!.close((err) => {
-            if (err) reject(err);
-            else resolve();
-          });
+        
+        // Close with 5 second timeout
+        await Promise.race([
+          new Promise<void>((resolve, reject) => {
+            this.server!.close((err) => {
+              if (err) reject(err);
+              else resolve();
+            });
+          }),
+          new Promise((_, reject) => 
+            setTimeout(() => reject(new Error('TCP server detach timeout')), 5000)
+          )
+        ]).catch(e => {
+          rnsLog(`Error while closing server for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);
         });
+        
         this.server = undefined;
       } catch (e) {
         rnsLog(`Error while closing server for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);

@@ -153,6 +153,12 @@ export class AX25KISSInterface extends Interface {
   
   /** Reconnection attempt counter */
   private reconnectAttempts: number = 0;
+  
+  /** Whether reconnection is in progress */
+  private reconnecting: boolean = false;
+  
+  /** Timeout handle for reconnection attempts */
+  private reconnectionTimeout?: NodeJS.Timeout;
 
   /**
    * Create a new AX25KISSInterface for TNC devices via KISS protocol
@@ -630,7 +636,7 @@ export class AX25KISSInterface extends Interface {
       
       // Schedule next reconnection attempt if not online and haven't exceeded max attempts
       if (!this.online && this.reconnectAttempts < AX25KISSInterface.MAX_RECONNECT_ATTEMPTS) {
-        setTimeout(() => {
+        this.reconnectionTimeout = setTimeout(() => {
           this.reconnect();
         }, 5000);
       } else if (this.reconnectAttempts >= AX25KISSInterface.MAX_RECONNECT_ATTEMPTS) {
@@ -646,6 +652,13 @@ export class AX25KISSInterface extends Interface {
   async detach(): Promise<void> {
     this.online = false;
     this.interfaceReady = false;
+    this.reconnecting = false;
+
+    // Clear reconnection timeout
+    if (this.reconnectionTimeout) {
+      clearTimeout(this.reconnectionTimeout);
+      this.reconnectionTimeout = undefined;
+    }
 
     if (this.connection) {
       try {
@@ -657,7 +670,16 @@ export class AX25KISSInterface extends Interface {
           this.handlersSetup = false;
         }
         
-        await this.connection.close();
+        // Close with 5 second timeout
+        await Promise.race([
+          this.connection.close(),
+          new Promise((_, reject) => 
+            setTimeout(() => reject(new Error('Detach timeout')), 5000)
+          )
+        ]).catch(e => {
+          rnsLog(`Error while closing connection for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);
+        });
+        
         this.connection = undefined;
       } catch (e) {
         rnsLog(`Error while closing connection for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);

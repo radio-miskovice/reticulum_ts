@@ -77,6 +77,7 @@ export class SerialInterface extends Interface {
   private reconnecting: boolean = false;
   private handlersSetup: boolean = false;
   private hdlc: HDLCFraming = new HDLCFraming();
+  private reconnectionTimeout?: NodeJS.Timeout;
 
   /**
    * Creates a SerialInterface instance
@@ -290,7 +291,7 @@ export class SerialInterface extends Interface {
     }
 
     // Schedule reconnection attempt after delay
-    setTimeout(async () => {
+    this.reconnectionTimeout = setTimeout(async () => {
       try {
         rnsLog(
           `Attempting to reconnect serial port ${this.port} for ${this} (attempt ${attempts + 1}/${MAX_RECONNECT_ATTEMPTS})...`,
@@ -315,7 +316,7 @@ export class SerialInterface extends Interface {
           LogLevel.DEBUG
         );
         // Schedule next attempt after delay
-        setTimeout(() => this.attemptPortReconnect(attempts + 1), RECONNECT_DELAY);
+        this.reconnectionTimeout = setTimeout(() => this.attemptPortReconnect(attempts + 1), RECONNECT_DELAY);
       }
     }, attempts === 0 ? 0 : RECONNECT_DELAY);
   }
@@ -327,11 +328,28 @@ export class SerialInterface extends Interface {
   async detach(): Promise<void> {
     this.shouldReconnect = false;
     this.online = false;
+    this.reconnecting = false;
+
+    // Clear reconnection timeout
+    if (this.reconnectionTimeout) {
+      clearTimeout(this.reconnectionTimeout);
+      this.reconnectionTimeout = undefined;
+    }
 
     if (this.connection) {
       try {
         rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
-        await this.connection.close();
+        
+        // Close with 5 second timeout
+        await Promise.race([
+          this.connection.close(),
+          new Promise((_, reject) => 
+            setTimeout(() => reject(new Error('Serial detach timeout')), 5000)
+          )
+        ]).catch(e => {
+          rnsLog(`Error while closing connection for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);
+        });
+        
         this.connection = undefined;
       } catch (e) {
         rnsLog(`Error while closing connection for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);

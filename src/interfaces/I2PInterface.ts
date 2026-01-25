@@ -977,6 +977,14 @@ export class I2PInterfacePeer extends Interface {
   private processingWrite: boolean = false;
   /** Tunnel setup attempt counter */
   private tunnelAttempts: number = 0;
+  /** Reconnection attempt timeout handle */
+  private reconnectionTimeout?: NodeJS.Timeout;
+  /** Client tunnel attempt timeout handle */
+  private clientTunnelTimeout?: NodeJS.Timeout;
+  /** Tunnel wait timeout handle */
+  private tunnelWaitTimeout?: NodeJS.Timeout;
+  /** Tunnel connect timeout handle */
+  private tunnelConnectTimeout?: NodeJS.Timeout;
 
   /**
    * Creates an I2PInterfacePeer instance
@@ -1218,7 +1226,7 @@ export class I2PInterfacePeer extends Interface {
     }
 
     // Schedule next attempt after delay
-    setTimeout(() => this.attemptClientTunnel(), 8000);
+    this.clientTunnelTimeout = setTimeout(() => this.attemptClientTunnel(), 8000);
   }
 
   /**
@@ -1229,12 +1237,12 @@ export class I2PInterfacePeer extends Interface {
   private waitForTunnelAndConnect(): void {
     if (this.awaitingI2pTunnel) {
       // Still waiting, check again soon
-      setTimeout(() => this.waitForTunnelAndConnect(), 250);
+      this.tunnelWaitTimeout = setTimeout(() => this.waitForTunnelAndConnect(), 250);
       return;
     }
 
     // Tunnel ready, wait a bit then connect
-    setTimeout(async () => {
+    this.tunnelConnectTimeout = setTimeout(async () => {
       // Set tunnel flag if not using KISS framing
       if (!this.kissFraming) {
         this.wantsTunnel = true;
@@ -1255,10 +1263,33 @@ export class I2PInterfacePeer extends Interface {
    */
   async detach(): Promise<void> {
     rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
+    this.detached = true;
+    this.online = false;
+    
+    // Clear all timeouts
+    if (this.watchdogTimer) {
+      clearTimeout(this.watchdogTimer);
+      this.watchdogTimer = undefined;
+    }
+    if (this.reconnectionTimeout) {
+      clearTimeout(this.reconnectionTimeout);
+      this.reconnectionTimeout = undefined;
+    }
+    if (this.clientTunnelTimeout) {
+      clearTimeout(this.clientTunnelTimeout);
+      this.clientTunnelTimeout = undefined;
+    }
+    if (this.tunnelWaitTimeout) {
+      clearTimeout(this.tunnelWaitTimeout);
+      this.tunnelWaitTimeout = undefined;
+    }
+    if (this.tunnelConnectTimeout) {
+      clearTimeout(this.tunnelConnectTimeout);
+      this.tunnelConnectTimeout = undefined;
+    }
 
     if (this.connection) {
       try {
-        this.detached = true;
         await this.connection.close();
         this.connection = undefined;
       } catch (error) {
@@ -1385,7 +1416,7 @@ export class I2PInterfacePeer extends Interface {
           this.attemptReconnect(attempts);
         } else {
           // Schedule next attempt
-          setTimeout(() => this.attemptReconnect(attempts + 1), I2PInterfacePeer.RECONNECT_WAIT * 1000);
+          this.reconnectionTimeout = setTimeout(() => this.attemptReconnect(attempts + 1), I2PInterfacePeer.RECONNECT_WAIT * 1000);
         }
       })
       .catch((error) => {
@@ -1402,7 +1433,7 @@ export class I2PInterfacePeer extends Interface {
         }
         
         // Schedule next attempt
-        setTimeout(() => this.attemptReconnect(attempts + 1), I2PInterfacePeer.RECONNECT_WAIT * 1000);
+        this.reconnectionTimeout = setTimeout(() => this.attemptReconnect(attempts + 1), I2PInterfacePeer.RECONNECT_WAIT * 1000);
       });
   }
 
@@ -1802,6 +1833,8 @@ export class I2PInterface extends Interface {
   private server?: net.Server;
   /** Server tunnel retry counter persists across method invocations */
   private serverTunnelRetries: number = 0;
+  /** Server tunnel monitoring timeout handle */
+  private serverTunnelTimeout?: NodeJS.Timeout;
 
   /**
    * Returns the number of connected clients
@@ -1955,7 +1988,7 @@ export class I2PInterface extends Interface {
         } else {
           // Tunnel still online, check again soon
           if (this.i2pController.running) {
-            setTimeout(() => this.attemptServerTunnel(), 5000);
+            this.serverTunnelTimeout = setTimeout(() => this.attemptServerTunnel(), 5000);
           }
         }
       } else {
@@ -1969,7 +2002,7 @@ export class I2PInterface extends Interface {
         
         // Retry after delay
         if (this.i2pController.running && this.serverTunnelRetries < I2PInterface.MAX_TUNNEL_RETRIES) {
-          setTimeout(() => this.attemptServerTunnel(), 15000);
+          this.serverTunnelTimeout = setTimeout(() => this.attemptServerTunnel(), 15000);
         }
       }
     } catch (error) {
@@ -1986,7 +2019,7 @@ export class I2PInterface extends Interface {
       
       // Retry after delay
       if (this.i2pController.running && this.serverTunnelRetries < I2PInterface.MAX_TUNNEL_RETRIES) {
-        setTimeout(() => this.attemptServerTunnel(), 15000);
+        this.serverTunnelTimeout = setTimeout(() => this.attemptServerTunnel(), 15000);
       }
     }
   }
@@ -2116,6 +2149,13 @@ export class I2PInterface extends Interface {
    */
   async detach(): Promise<void> {
     rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
+    this.online = false;
+    
+    // Clear server tunnel timeout
+    if (this.serverTunnelTimeout) {
+      clearTimeout(this.serverTunnelTimeout);
+      this.serverTunnelTimeout = undefined;
+    }
 
     try {
       await this.i2pController.stop();

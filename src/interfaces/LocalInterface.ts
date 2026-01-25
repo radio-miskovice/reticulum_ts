@@ -90,6 +90,9 @@ export class LocalClientInterface extends Interface {
   
   /** Flag indicating if reconnection attempt is currently in progress */
   reconnecting: boolean = false;
+
+  /** Timeout handle for scheduled reconnection attempt */
+  private reconnectionTimeout?: NodeJS.Timeout;
   
   /** Flag indicating if connection attempt is currently in progress */
   isConnecting: boolean = false;
@@ -353,6 +356,12 @@ export class LocalClientInterface extends Interface {
    * @returns {void}
    */
   private attemptReconnect(attempts: number, wasNeverConnected: boolean): void {
+    // Stop reconnection if interface was detached
+    if (this.detached) {
+      this.reconnecting = false;
+      return;
+    }
+
     const maxAttempts = 100;
 
     // Check if connected
@@ -398,7 +407,7 @@ export class LocalClientInterface extends Interface {
           LogLevel.DEBUG
         );
         // Schedule next attempt after delay
-        setTimeout(
+        this.reconnectionTimeout = setTimeout(
           () => this.attemptReconnect(attempts + 1, wasNeverConnected),
           LocalClientInterface.RECONNECT_WAIT * 1000
         );
@@ -409,7 +418,7 @@ export class LocalClientInterface extends Interface {
     if (attempts === 0) {
       doConnect();
     } else {
-      setTimeout(() => doConnect(), LocalClientInterface.RECONNECT_WAIT * 1000);
+      this.reconnectionTimeout = setTimeout(() => doConnect(), LocalClientInterface.RECONNECT_WAIT * 1000);
     }
   }
 
@@ -537,10 +546,17 @@ export class LocalClientInterface extends Interface {
    * @returns {Promise<void>}
    */
   async detach(): Promise<void> {
+    // Stop any pending reconnection attempts
+    this.detached = true;
+    this.reconnecting = false;
+    if (this.reconnectionTimeout) {
+      clearTimeout(this.reconnectionTimeout);
+      this.reconnectionTimeout = undefined;
+    }
+
     if (this.connection) {
       try {
         rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
-        this.detached = true;
 
         await this.connection.close();
         this.connection = undefined;
@@ -812,6 +828,29 @@ export class LocalServerInterface extends Interface {
    */
   processOutgoing(data: Buffer): void {
     // Server interface doesn't send data directly - spawned clients handle transmission
+  }
+
+  /**
+   * Detaches the server interface and closes the server gracefully.
+   * 
+   * @returns {Promise<void>}
+   */
+  async detach(): Promise<void> {
+    if (this.server) {
+      try {
+        rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
+        this.online = false;
+
+        await new Promise<void>((resolve) => {
+          this.server!.close(() => {
+            resolve();
+          });
+        });
+        this.server = undefined;
+      } catch (e) {
+        rnsLog(`Error while closing server for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
+    }
   }
 
   /**

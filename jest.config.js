@@ -33,11 +33,4 @@ module.exports = {
   moduleFileExtensions: ['ts', 'js', 'json'],
   coverageDirectory: 'coverage',
   coverageReporters: ['text', 'lcov', 'html'],
-  globals: {
-    'ts-jest': {
-      tsconfig: {
-        target: 'ES2020',
-      },
-    },
-  },
 };

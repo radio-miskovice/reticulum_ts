@@ -31,16 +31,49 @@
 // TypeScript implementation of PipeInterface.py from Reticulum
 
 import * as child_process from 'child_process';
-import { Interface, HDLC } from './Interface';
+import { Interface } from './Interface';
 import { rnsLog, LogLevel } from '../RNS';
 import { ValidatedConfig } from '../ConfigSchema';
 
-/**
- * Pipe interface for communicating with external programs via stdin/stdout pipes.
+/** * Simplified HDLC framing for PipeInterface.
+ * 
+ * The Pipe Interface packetizes data using simplified HDLC framing, similar to PPP.
+ * This is much simpler than standard HDLC - it only provides frame delimiting and
+ * byte-stuffing (escaping), without CRC, addressing, control fields, or sequence numbers.
+ */
+class HDLCSimple {
+  static readonly FLAG = 0x7E;      // Frame delimiter
+  static readonly ESC = 0x7D;       // Escape byte
+  static readonly ESC_MASK = 0x20;  // XOR mask for escaping
+
+  /**
+   * Escape data according to simplified HDLC framing rules.
+   * Escapes FLAG and ESC bytes to prevent confusion with frame delimiters.
+   * 
+   * @param {Buffer} data - The data to escape
+   * @returns {Buffer} Escaped data
+   */
+  static escape(data: Buffer): Buffer {
+    const result: number[] = [];
+    for (let i = 0; i < data.length; i++) {
+      const byte = data[i];
+      if (byte === HDLCSimple.ESC) {
+        result.push(HDLCSimple.ESC, HDLCSimple.ESC ^ HDLCSimple.ESC_MASK);
+      } else if (byte === HDLCSimple.FLAG) {
+        result.push(HDLCSimple.ESC, HDLCSimple.FLAG ^ HDLCSimple.ESC_MASK);
+      } else {
+        result.push(byte);
+      }
+    }
+    return Buffer.from(result);
+  }
+}
+
+/** * Pipe interface for communicating with external programs via stdin/stdout pipes.
  * 
  * This interface spawns external processes and communicates with them by piping Reticulum
- * frames through their standard input and output streams. All data is framed using HDLC
- * protocol for reliable packet delimiting.
+ * packets through their standard input and output streams. All data is framed using HDLC
+ * protocol for packet delimiting, since stdout is a continuous stream.
  * 
  * Common use cases:
  * - Integrating with legacy radio control software
@@ -103,6 +136,12 @@ export class PipeInterface extends Interface {
   
   /** Flag indicating if reconnection is currently in progress */
   private isReconnecting: boolean = false;
+  
+  /** Timeout handle for pipe configuration delay */
+  private configureTimeout?: NodeJS.Timeout;
+  
+  /** Timeout handle for reconnection attempts */
+  private reconnectionTimeout?: NodeJS.Timeout;
 
   /**
    * Creates a PipeInterface instance.
@@ -226,7 +265,7 @@ export class PipeInterface extends Interface {
    */
   private configurePipe(): void {
     // Give the process a brief moment to initialize its stdio streams
-    setTimeout(() => {
+    this.configureTimeout = setTimeout(() => {
       // Check process is still alive before setting up handlers
       if (!this.pipeIsOpen || !this.process || this.process.killed || !this.process.stdout) {
         rnsLog(`Subprocess died before configuration completed for ${this}`, LogLevel.WARNING);
@@ -250,31 +289,31 @@ export class PipeInterface extends Interface {
           for (let i = 0; i < chunk.length; i++) {
             const byte = chunk[i];
 
-            if (inFrame && byte === HDLC.FLAG) {
+            if (inFrame && byte === HDLCSimple.FLAG) {
               // End of frame (second FLAG encountered)
               inFrame = false;
               if (dataBuffer.length > 0) {
                 this.processIncoming(Buffer.from(dataBuffer));
                 dataBuffer.length = 0; // Clear array
               }
-            } else if (byte === HDLC.FLAG) {
+            } else if (byte === HDLCSimple.FLAG) {
               // Start of frame (first FLAG encountered)
               inFrame = true;
               dataBuffer.length = 0; // Clear array
               escape = false;
             } else if (inFrame && dataBuffer.length < this.hwMtu) {
               // Process data byte within frame (with MTU enforcement)
-              if (byte === HDLC.ESC) {
+              if (byte === HDLCSimple.ESC) {
                 // Escape sequence start - next byte will be unescaped
                 escape = true;
               } else {
                 let actualByte = byte;
                 if (escape) {
                   // Unescape byte using XOR with ESC_MASK (mutually exclusive)
-                  if (byte === (HDLC.FLAG ^ HDLC.ESC_MASK)) {
-                    actualByte = HDLC.FLAG;
-                  } else if (byte === (HDLC.ESC ^ HDLC.ESC_MASK)) {
-                    actualByte = HDLC.ESC;
+                  if (byte === (HDLCSimple.FLAG ^ HDLCSimple.ESC_MASK)) {
+                    actualByte = HDLCSimple.FLAG;
+                  } else if (byte === (HDLCSimple.ESC ^ HDLCSimple.ESC_MASK)) {
+                    actualByte = HDLCSimple.ESC;
                   }
                   escape = false;
                 }
@@ -337,9 +376,9 @@ export class PipeInterface extends Interface {
 
     // Frame data using HDLC: FLAG + escaped_data + FLAG
     const frameData = Buffer.concat([
-      Buffer.from([HDLC.FLAG]),
-      HDLC.escape(data),
-      Buffer.from([HDLC.FLAG])
+      Buffer.from([HDLCSimple.FLAG]),
+      HDLCSimple.escape(data),
+      Buffer.from([HDLCSimple.FLAG])
     ]);
 
     try {
@@ -353,7 +392,7 @@ export class PipeInterface extends Interface {
         rnsLog(`Pipe interface write buffered for ${this}`, LogLevel.DEBUG);
       }
       
-      this.txb += frameData.length;
+      this.txb += data.length;  // Count original data bytes, not framed bytes
     } catch (e) {
       rnsLog(`Error writing to pipe: ${(e as Error).message}`, LogLevel.ERROR);
       this.online = false;
@@ -407,7 +446,7 @@ export class PipeInterface extends Interface {
     }
 
     // Schedule reconnection attempt after delay
-    setTimeout(() => {
+    this.reconnectionTimeout = setTimeout(() => {
       try {
         rnsLog(`Attempting to respawn subprocess for ${this} (attempt ${attempts + 1})...`, LogLevel.VERBOSE);
         this.openPipe();
@@ -422,7 +461,7 @@ export class PipeInterface extends Interface {
       } catch (e) {
         rnsLog(`Error while spawning subprocess: ${(e as Error).message}`, LogLevel.ERROR);
         // Schedule next attempt after delay
-        setTimeout(() => this.attemptPipeReconnect(attempts + 1), this.respawnDelay);
+        this.reconnectionTimeout = setTimeout(() => this.attemptPipeReconnect(attempts + 1), this.respawnDelay);
       }
     }, attempts === 0 ? 0 : this.respawnDelay);
   }
@@ -439,13 +478,24 @@ export class PipeInterface extends Interface {
    * 
    * @returns {void}
    */
-  detach(): void {
+  async detach(): Promise<void> {
     // Prevent automatic respawning after kill
     this.shouldReconnect = false;
     this.online = false;
     this.pipeIsOpen = false;
+    this.isReconnecting = false;
+    
+    // Clear all timeouts
+    if (this.configureTimeout) {
+      clearTimeout(this.configureTimeout);
+      this.configureTimeout = undefined;
+    }
+    if (this.reconnectionTimeout) {
+      clearTimeout(this.reconnectionTimeout);
+      this.reconnectionTimeout = undefined;
+    }
 
-    // Clean up event handlers to prevent memory leaks
+    // Clean up event handlers and terminate subprocess
     if (this.process) {
       try {
         // Remove all event listeners
@@ -460,8 +510,28 @@ export class PipeInterface extends Interface {
           this.process.stderr.removeAllListeners();
         }
         
-        // Terminate subprocess
-        this.process.kill(); // Sends SIGTERM
+        // Terminate subprocess and wait for exit with timeout
+        await Promise.race([
+          new Promise<void>((resolve) => {
+            if (this.process && !this.process.killed) {
+              this.process.once('exit', () => resolve());
+              this.process.kill(); // Sends SIGTERM
+            } else {
+              resolve();
+            }
+          }),
+          new Promise((_, reject) => 
+            setTimeout(() => reject(new Error('Pipe detach timeout')), 5000)
+          )
+        ]).catch(e => {
+          rnsLog(`Error killing subprocess: ${(e as Error).message}`, LogLevel.ERROR);
+          // Force kill if SIGTERM timeout
+          if (this.process && !this.process.killed) {
+            this.process.kill('SIGKILL');
+          }
+        });
+        
+        this.process = undefined;
       } catch (e) {
         rnsLog(`Error killing subprocess: ${(e as Error).message}`, LogLevel.ERROR);
       }

@@ -55,10 +55,45 @@ import { ValidatedConfig } from '../ConfigSchema';
 /**
  * BackboneInterface is an alias for TCPServerInterface in the TypeScript implementation.
  * Node.js already provides efficient async I/O, so explicit epoll handling is unnecessary.
+ * 
+ * This class translates BackboneInterface configuration parameters to TCPServerInterface parameters:
+ * - listen_ip/listen_on → address
+ * - listen_port/port → port
+ * - network_name/networkname → ifacNetname
+ * - passphrase/pass_phrase → ifacNetkey
  */
 export class BackboneInterface extends TCPServerInterface {
   constructor(configuration: ValidatedConfig) {
-    super(configuration);
+    // Translate BackboneInterface parameters to TCPServerInterface parameters
+    const tcpConfig = { ...configuration };
+    
+    // Map listen_ip or listen_on to address
+    if ('listen_ip' in configuration) {
+      tcpConfig.address = configuration.listen_ip;
+    } else if ('listen_on' in configuration) {
+      tcpConfig.address = configuration.listen_on;
+    }
+    
+    // Map listen_port or port to port
+    if ('listen_port' in configuration) {
+      tcpConfig.port = configuration.listen_port;
+    } // 'port' already maps directly
+    
+    super(tcpConfig);
+    
+    // Handle IFAC (Interface Authentication) parameters
+    if ('network_name' in configuration) {
+      this.ifacNetname = configuration.network_name;
+    } else if ('networkname' in configuration) {
+      this.ifacNetname = configuration.networkname;
+    }
+    
+    if ('passphrase' in configuration) {
+      this.ifacNetkey = configuration.passphrase;
+    } else if ('pass_phrase' in configuration) {
+      this.ifacNetkey = configuration.pass_phrase;
+    }
+    
     rnsLog('BackboneInterface initialized (using Node.js libuv for efficient I/O)', LogLevel.DEBUG);
   }
 
@@ -73,10 +108,44 @@ export class BackboneInterface extends TCPServerInterface {
 /**
  * BackboneClientInterface is an alias for TCPClientInterface in the TypeScript implementation.
  * Node.js already provides efficient async I/O, so explicit epoll handling is unnecessary.
+ * 
+ * This class translates BackboneInterface configuration parameters to TCPClientInterface parameters:
+ * - target_host/remote → host
+ * - target_port → port
+ * - network_name/networkname → ifacNetname
+ * - passphrase/pass_phrase → ifacNetkey
  */
 export class BackboneClientInterface extends TCPClientInterface {
   constructor(configuration: ValidatedConfig, connectedSocket?: any) {
-    super(configuration, connectedSocket);
+    // Translate BackboneInterface parameters to TCPClientInterface parameters
+    const tcpConfig = { ...configuration };
+    
+    // Map target_host or remote to host
+    if ('target_host' in configuration) {
+      tcpConfig.host = configuration.target_host;
+    } else if ('remote' in configuration) {
+      tcpConfig.host = configuration.remote;
+    }
+    
+    // Map target_port to port
+    if ('target_port' in configuration) {
+      tcpConfig.port = configuration.target_port;
+    } // 'port' already maps directly
+    
+    super(tcpConfig, connectedSocket);
+    
+    // Handle IFAC (Interface Authentication) parameters
+    if ('network_name' in configuration) {
+      this.ifacNetname = configuration.network_name;
+    } else if ('networkname' in configuration) {
+      this.ifacNetname = configuration.networkname;
+    }
+    
+    if ('passphrase' in configuration) {
+      this.ifacNetkey = configuration.passphrase;
+    } else if ('pass_phrase' in configuration) {
+      this.ifacNetkey = configuration.pass_phrase;
+    }
   }
 
   /**

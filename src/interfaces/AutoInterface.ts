@@ -145,6 +145,12 @@ export class AutoInterface extends Interface {
 
   /** Shared outbound UDP socket for all peers */
   outboundUdpSocket?: dgram.Socket;
+  
+  /** Map of interface names to announcement timeout handles */
+  private announcementTimeouts: Map<string, NodeJS.Timeout> = new Map();
+  
+  /** Timeout handle for peer discovery jobs */
+  private peerJobTimeout?: NodeJS.Timeout;
 
   announceRateTarget?: number;
   announceInterval: number = AutoInterface.ANNOUNCE_INTERVAL;
@@ -425,9 +431,10 @@ export class AutoInterface extends Interface {
     
     // Schedule next announcement if interface is still online
     if (this.online) {
-      setTimeout(() => {
+      const timeout = setTimeout(() => {
         this.announceHandler(ifname);
       }, this.announceInterval * 1000);
+      this.announcementTimeouts.set(ifname, timeout);
     }
   }
 
@@ -676,7 +683,7 @@ export class AutoInterface extends Interface {
     
     // Schedule next peer job run if interface is still online
     if (this.online) {
-      setTimeout(() => {
+      this.peerJobTimeout = setTimeout(() => {
         this.peerJobs();
       }, this.peerJobInterval * 1000);
     }
@@ -808,6 +815,18 @@ export class AutoInterface extends Interface {
    */
   async detach(): Promise<void> {
     this.online = false;
+    
+    // Clear all announcement timeouts
+    for (const [ifname, timeout] of this.announcementTimeouts) {
+      clearTimeout(timeout);
+    }
+    this.announcementTimeouts.clear();
+    
+    // Clear peer job timeout
+    if (this.peerJobTimeout) {
+      clearTimeout(this.peerJobTimeout);
+      this.peerJobTimeout = undefined;
+    }
 
     // Close all interface servers (data sockets)
     for (const [ifname, socket] of this.interfaceServers) {

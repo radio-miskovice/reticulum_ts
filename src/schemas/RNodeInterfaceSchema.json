@@ -40,5 +40,12 @@
     "default": 5,
     "target": "cr",
     "description": "Coding rate (5-8)"
+  },
+  "flow_control": {
+    "type": "boolean",
+    "required": false,
+    "default": false,
+    "target": "flow_control",
+    "description": "Enable hardware flow control with packet queuing"
   }
 }
