@@ -105,53 +105,54 @@ import { PhysicalConnection, SerialConnection, SerialConfig, TCPConnection, TCPC
  *   cr: 5
  * });
  */
+
 export class RNodeInterface extends Interface {
   /** Maximum transmission unit for LoRa packets (508 bytes including overhead) */
   static readonly HW_MTU = 508;
-  
+
   /** Maximum data chunk size for transmission (32KB) */
   static readonly MAX_CHUNK = 32768;
-  
+
   /** Default interface datagram size in bytes */
   static readonly DEFAULT_IFAC_SIZE = 8;
-  
+
   /** Minimum supported LoRa frequency in Hz (137 MHz - lower UHF band) */
   static readonly FREQ_MIN = 137_000_000;
-  
+
   /** Maximum supported LoRa frequency in Hz (3 GHz - upper microwave band) */
   static readonly FREQ_MAX = 3_000_000_000;
-  
+
   /** Estimated bitrate for LoRa at default settings (4.8 kbps - actual depends on SF/BW) */
   static readonly BITRATE_GUESS = 4800;
-  
+
   /** Required RNode firmware major version (1.x.x) */
   static readonly REQUIRED_FW_VER_MAJ = 1;
-  
+
   /** Required RNode firmware minimum minor version (x.52.x or higher) */
   static readonly REQUIRED_FW_VER_MIN = 52;
-  
+
   /** RSSI offset value for dBm calculation (hardware-specific calibration) */
   static readonly RSSI_OFFSET = 157;
-  
+
   /** Minimum base SNR for link quality calculation (-9 dB) */
   static readonly Q_SNR_MIN_BASE = -9;
-  
+
   /** Maximum SNR for link quality calculation (6 dB) */
   static readonly Q_SNR_MAX = 6;
-  
+
   /** SNR step size for quality discretization (2 dB steps) */
   static readonly Q_SNR_STEP = 2;
-  
+
   // Platform identifiers
   /** Unknown or undetected platform */
   static readonly PLATFORM_UNKNOWN = 0x00;
   /** AVR-based platform (Arduino Mega, etc.) */
-  static readonly PLATFORM_AVR = 0xA0;
+  static readonly PLATFORM_AVR = 0xa0;
   /** ESP32-based platform */
   static readonly PLATFORM_ESP32 = 0x81;
   /** NRF52-based platform */
   static readonly PLATFORM_NRF52 = 0x71;
-  
+
   // MCU identifiers
   /** Unknown MCU */
   static readonly MCU_UNKNOWN = 0x00;
@@ -165,16 +166,16 @@ export class RNodeInterface extends Interface {
   static readonly MCU_NRF52 = 0x71;
 
   // Configuration validation constants (new additions)
-  static readonly TXPOWER_MIN = 0;           // 0 dBm minimum
-  static readonly TXPOWER_MAX = 37;          // 37 dBm maximum (device may reject higher values)
-  static readonly BANDWIDTH_MIN = 7800;      // 7.8 kHz minimum
-  static readonly BANDWIDTH_MAX = 1625000;   // 1625 kHz maximum
-  static readonly SF_MIN = 5;                // SF5 minimum (rarely supported)
-  static readonly SF_MAX = 12;               // SF12 maximum
-  static readonly CR_MIN = 5;                // CR 4/5 minimum
-  static readonly CR_MAX = 8;                // CR 4/8 maximum
-  static readonly ALOCK_MIN = 0.0;           // 0% airtime minimum
-  static readonly ALOCK_MAX = 100.0;         // 100% airtime maximum
+  static readonly TXPOWER_MIN = 0; // 0 dBm minimum
+  static readonly TXPOWER_MAX = 37; // 37 dBm maximum (device may reject higher values)
+  static readonly BANDWIDTH_MIN = 7800; // 7.8 kHz minimum
+  static readonly BANDWIDTH_MAX = 1625000; // 1625 kHz maximum
+  static readonly SF_MIN = 5; // SF5 minimum (rarely supported)
+  static readonly SF_MAX = 12; // SF12 maximum
+  static readonly CR_MIN = 5; // CR 4/5 minimum
+  static readonly CR_MAX = 8; // CR 4/8 maximum
+  static readonly ALOCK_MIN = 0.0; // 0% airtime minimum
+  static readonly ALOCK_MAX = 100.0; // 100% airtime maximum
 
   // Battery state constants
   static readonly BATTERY_STATE_UNKNOWN = 0x00;
@@ -183,102 +184,108 @@ export class RNodeInterface extends Interface {
   static readonly BATTERY_STATE_CHARGED = 0x03;
 
   // Callsign/ID constants
-  static readonly CALLSIGN_MAX_LEN = 32;     // Maximum callsign length in bytes
+  static readonly CALLSIGN_MAX_LEN = 32; // Maximum callsign length in bytes
 
   // Display constants (for ESP32 devices with displays)
-  static readonly FB_PIXEL_WIDTH = 64;       // Framebuffer width in pixels
-  static readonly FB_BITS_PER_PIXEL = 1;     // Monochrome display (1 bit per pixel)
-  static readonly FB_PIXELS_PER_BYTE = 8;    // 8 pixels per byte
-  static readonly FB_BYTES_PER_LINE = 8;     // 64 pixels / 8 = 8 bytes per line
+  static readonly FB_PIXEL_WIDTH = 64; // Framebuffer width in pixels
+  static readonly FB_BITS_PER_PIXEL = 1; // Monochrome display (1 bit per pixel)
+  static readonly FB_PIXELS_PER_BYTE = 8; // 8 pixels per byte
+  static readonly FB_BYTES_PER_LINE = 8; // 64 pixels / 8 = 8 bytes per line
   static readonly DISPLAY_READ_INTERVAL = 1.0; // Display polling interval in seconds
 
   /** Port/connection string (serial path, tcp://host:port, or ble://name/addr) */
   port: string;
-  
+
   /** Original port string before parsing */
   private portOriginal!: string;
-  
+
   /** Parsed port string (with protocol prefix removed) */
-  private parsedPort: string = '';
-  
+  private parsedPort: string = "";
+
   /** Carrier type determined from port string ('serial', 'tcp', or 'ble') */
-  private carrierType: 'serial' | 'tcp' | 'ble' = 'serial';
-  
+  private carrierType: "serial" | "tcp" | "ble" = "serial";
+
   /** PhysicalConnection for the physical layer (Serial, TCP, or BLE) */
   connection?: PhysicalConnection;
-  
-  /** LoRa operating frequency in Hz (default: 867 MHz EU ISM band) */
-  frequency: number = 867_000_000;
-  
+
+  /** LoRa operating frequency in Hz (default: 434.5 MHz EU ISM band) */
+  frequency: number = 434500000;
+
   /** LoRa bandwidth in Hz (default: 125 kHz - narrow for maximum range) */
   bandwidth: number = 125_000;
-  
-  /** Transmit power in dBm (default: 14 dBm ~25mW - regulatory compliant for EU) */
-  txpower: number = 14;
-  
+
+  /** Transmit power in dBm (default: 6 dBm ~4mW - regulatory compliant for EU) */
+  txpower: number = 6;
+
   /** Spreading factor 7-12 (default: 7 - fastest speed, shortest range) */
   sf: number = 7;
-  
+
   /** Coding rate denominator 5-8 (default: 5 - 4/5 coding rate, least redundancy) */
   cr: number = 5;
-  
+
   /** Flag to control automatic reconnection (false when interface is being detached) */
   private shouldReconnect: boolean = true;
-  
+
   /** Flag indicating if reconnection attempt is currently in progress */
   private reconnecting: boolean = false;
-  
+
   /** KISS middleware for RNode frame encoding/decoding */
   private kiss: KISSRNodeFraming = new KISSRNodeFraming();
-  
+
   /** Timeout handle for device configuration */
   private configureTimeout?: NodeJS.Timeout;
-  
+
   /** Timeout handle for reconnection attempts */
   private reconnectionTimeout?: NodeJS.Timeout;
 
   // Radio state tracking (reported by device)
-  private rFrequency?: number;  // actual LoRa radio frequency
-  private rBandwidth?: number;  // actual LoRa bandwidth
-  private rTxPower?: number;    // actual TX power
-  private rSf?: number;         // actual spreading factor
-  private rCr?: number;         // actual coding rate denominator
-  private rState?: number;      // radio state (on/off)
-  private rLock?: number;       // radio lock status
-  private majVersion?: number;  // firmware major version
-  private minVersion?: number;  // firmware minor version
-  private rStatRx?: number;     // received packets count
-  private rStatTx?: number;     // transmitted packets count
-  private rStatRssi?: number;   // received signal strength indicator
-  private rStatSnr?: number;    // signal-to-noise ratio
-  private rStAlock?: number;    // sync word lock status
-  private rLtAlock?: number;    // listen-before-talk lock status
-  private rAirtimeShort?: number;       // short-term airtime usage
-  private rAirtimeLong?: number;        // long-term airtime usage
-  private rChannelLoadShort?: number;   // short-term channel load
-  private rChannelLoadLong?: number;    // long-term channel load
-  private rCurrentRssi?: number;        // current RSSI reading
-  private rNoiseFloor?: number;         // noise floor level
-  private rBattery?: number;            // battery level
-  private rTemperature?: number;        // device temperature
-  private platform?: number;            // hardware platform identifier
-  private mcu?: number;                 // microcontroller unit identifier
-  
+  private rFrequency?: number; // actual LoRa radio frequency
+  private rBandwidth?: number; // actual LoRa bandwidth
+  private rTxPower?: number; // actual TX power
+  private rSf?: number; // actual spreading factor
+  private rCr?: number; // actual coding rate denominator
+  private rState?: number; // radio state (on/off)
+  private rLock?: number; // radio lock status
+  private majVersion?: number; // firmware major version
+  private minVersion?: number; // firmware minor version
+  private rStatRx?: number; // received packets count
+  private rStatTx?: number; // transmitted packets count
+  private rStatRssi?: number; // received signal strength indicator
+  private rStatSnr?: number; // signal-to-noise ratio
+  private rStAlock?: number; // sync word lock status
+  private rLtAlock?: number; // listen-before-talk lock status
+  private rAirtimeShort?: number; // short-term airtime usage
+  private rAirtimeLong?: number; // long-term airtime usage
+  private rChannelLoadShort?: number; // short-term channel load
+  private rChannelLoadLong?: number; // long-term channel load
+  private rCurrentRssi?: number; // current RSSI reading
+  private rNoiseFloor?: number; // noise floor level
+  private rBattery?: number; // battery level
+  private rTemperature?: number; // device temperature
+  private platform?: number; // hardware platform identifier
+  private mcu?: number; // microcontroller unit identifier
+
   // Command response parsing state
+  private framedata: Buffer = Buffer.alloc(0);
   private commandBuffer: Buffer = Buffer.alloc(0);
-  private currentCommand: number = 0xFE; // CMD_UNKNOWN
+  private currentCommand: number = 0xfe; // CMD_UNKNOWN
   private commandEscape: boolean = false;
-  
+
+  // KISS data processing: chunk queue → frame buffer → frame queue
+  private chunkQueue: Buffer[] = [];      // Raw chunks from serial (pushed by data handler)
+  private frameQueue: Buffer[] = [];      // Complete KISS-unescaped frames (pushed by KISS handler)
+  private processingKISS: boolean = false; // Lock to prevent concurrent KISS processing
+
   // Device state flags
   private detected: boolean = false;
   private firmwareOk: boolean = false;
   private validcfg: boolean = true;
-  
+
   // Flow control
   private flowControl: boolean = false;
   private interfaceReady: boolean = false;
   private packetQueue: Buffer[] = [];
-  
+
   // Timeout detection
   private frameTimeout?: NodeJS.Timeout;
   private lastFrameTime: number = 0;
@@ -286,63 +293,63 @@ export class RNodeInterface extends Interface {
   private heartbeatInterval?: NodeJS.Timeout;
   private lastHeartbeat: number = 0;
   private heartbeatTimeoutMs: number = 30000; // 30 seconds without any response
-  
+
   // Platform capabilities
   private hasDisplay: boolean = false;
   private hasBluetooth: boolean = false;
   private hasBattery: boolean = false;
   private hasTemperature: boolean = false;
-  private platformName: string = 'Unknown';
-  private mcuName: string = 'Unknown';
-  
+  private platformName: string = "Unknown";
+  private mcuName: string = "Unknown";
+
   /** Short-term airtime limit (percentage) */
   private stAlock?: number;
-  
+
   /** Long-term airtime limit (percentage) */
   private ltAlock?: number;
-  
+
   /** Hardware error tracking */
   private hwErrors: string[] = [];
-  
+
   // ID/Callsign beacon properties
-  private shouldId: boolean = false;         // Whether to send identification beacons
-  private idInterval?: number;               // Seconds between ID transmissions
-  private idCallsign?: Buffer;               // Encoded callsign for identification
-  private lastId: number = 0;                // Timestamp of last ID transmission
-  private firstTx?: number;                  // Timestamp of first transmission
-  
+  private shouldId: boolean = false; // Whether to send identification beacons
+  private idInterval?: number; // Seconds between ID transmissions
+  private idCallsign?: Buffer; // Encoded callsign for identification
+  private lastId: number = 0; // Timestamp of last ID transmission
+  private firstTx?: number; // Timestamp of first transmission
+
   // Display properties (ESP32 only)
-  private rFramebuffer: Buffer = Buffer.alloc(0);  // Framebuffer data from device
-  private rFramebufferReadtime: number = 0;        // Last framebuffer read time
-  private rFramebufferLatency: number = 0;         // Framebuffer read latency
-  private rDisp: Buffer = Buffer.alloc(0);         // Display content data
-  private rDispReadtime: number = 0;               // Last display read time
-  private rDispLatency: number = 0;                // Display read latency
-  private shouldReadDisplay: boolean = false;       // Display polling enabled flag
+  private rFramebuffer: Buffer = Buffer.alloc(0); // Framebuffer data from device
+  private rFramebufferReadtime: number = 0; // Last framebuffer read time
+  private rFramebufferLatency: number = 0; // Framebuffer read latency
+  private rDisp: Buffer = Buffer.alloc(0); // Display content data
+  private rDispReadtime: number = 0; // Last display read time
+  private rDispLatency: number = 0; // Display read latency
+  private shouldReadDisplay: boolean = false; // Display polling enabled flag
   private readDisplayInterval: number = RNodeInterface.DISPLAY_READ_INTERVAL;
-  private displayReadJob?: NodeJS.Timeout;          // Display polling interval handle
-  private idBeaconJob?: NodeJS.Timeout;              // ID beacon transmission interval handle
-  
+  private displayReadJob?: NodeJS.Timeout; // Display polling interval handle
+  private idBeaconJob?: NodeJS.Timeout; // ID beacon transmission interval handle
+
   // Battery state
   private rBatteryState: number = RNodeInterface.BATTERY_STATE_UNKNOWN;
   private rBatteryPercent: number = 0;
-  
+
   // Note: announceRateTarget is inherited from Interface base class
 
   /**
    * Creates an RNodeInterface instance and initializes the radio connection.
-   * 
+   *
    * Validates configuration parameters, opens the serial port, and begins device
    * initialization sequence. The radio is configured with specified LoRa parameters
    * and brought online if successful.
-   * 
+   *
    * Parameter validation:
    * - Frequency must be between FREQ_MIN and FREQ_MAX
    * - Spreading factor must be 7-12
    * - Coding rate must be 5-8 (representing 4/5 to 4/8)
    * - Bandwidth typically 125000, 250000, or 500000 Hz
    * - TX power typically 1-20 dBm (hardware dependent)
-   * 
+   *
    * @param {ValidatedConfig} config - Validated configuration object
    * @param {string} config.name - Unique identifier for this interface
    * @param {string} config.port - Serial port device path
@@ -372,10 +379,10 @@ export class RNodeInterface extends Interface {
     this.flowControl = config.flow_control || false;
     this.stAlock = config.st_alock;
     this.ltAlock = config.lt_alock;
-    
+
     // Parse ID/callsign configuration
     if (config.id_interval && config.id_callsign) {
-      const callsignBytes = Buffer.from(config.id_callsign, 'utf-8');
+      const callsignBytes = Buffer.from(config.id_callsign, "utf-8");
       if (callsignBytes.length <= RNodeInterface.CALLSIGN_MAX_LEN) {
         this.shouldId = true;
         this.idCallsign = callsignBytes;
@@ -383,7 +390,7 @@ export class RNodeInterface extends Interface {
       } else {
         rnsLog(
           `ID callsign for ${config.name} exceeds maximum length of ${RNodeInterface.CALLSIGN_MAX_LEN} bytes`,
-          LogLevel.ERROR
+          LogLevel.ERROR,
         );
         this.validcfg = false;
       }
@@ -392,7 +399,9 @@ export class RNodeInterface extends Interface {
     // Validate configuration
     this.validcfg = this.validateConfiguration();
     if (!this.validcfg) {
-      throw new Error(`The configuration for ${this.name} contains errors, interface cannot start`);
+      throw new Error(
+        `The configuration for ${this.name} contains errors, interface cannot start`,
+      );
     }
 
     // Detect carrier type from port string
@@ -401,7 +410,7 @@ export class RNodeInterface extends Interface {
 
   /**
    * Validates configuration parameters against hardware limits.
-   * 
+   *
    * Checks that all radio parameters are within valid ranges:
    * - Frequency: 137 MHz - 3 GHz
    * - TX Power: 0 - 37 dBm
@@ -409,7 +418,7 @@ export class RNodeInterface extends Interface {
    * - Spreading Factor: 5 - 12
    * - Coding Rate: 5 - 8
    * - Airtime Limits: 0 - 100%
-   * 
+   *
    * @returns {boolean} True if all parameters valid, false otherwise
    * @private
    */
@@ -417,31 +426,40 @@ export class RNodeInterface extends Interface {
     let valid = true;
 
     // Validate frequency
-    if (this.frequency < RNodeInterface.FREQ_MIN || this.frequency > RNodeInterface.FREQ_MAX) {
+    if (
+      this.frequency < RNodeInterface.FREQ_MIN ||
+      this.frequency > RNodeInterface.FREQ_MAX
+    ) {
       rnsLog(
         `Invalid frequency configured for ${this.name}: ${this.frequency} Hz ` +
-        `(must be ${RNodeInterface.FREQ_MIN}-${RNodeInterface.FREQ_MAX})`,
-        LogLevel.ERROR
+          `(must be ${RNodeInterface.FREQ_MIN}-${RNodeInterface.FREQ_MAX})`,
+        LogLevel.ERROR,
       );
       valid = false;
     }
 
     // Validate TX power
-    if (this.txpower < RNodeInterface.TXPOWER_MIN || this.txpower > RNodeInterface.TXPOWER_MAX) {
+    if (
+      this.txpower < RNodeInterface.TXPOWER_MIN ||
+      this.txpower > RNodeInterface.TXPOWER_MAX
+    ) {
       rnsLog(
         `Invalid TX power configured for ${this.name}: ${this.txpower} dBm ` +
-        `(must be ${RNodeInterface.TXPOWER_MIN}-${RNodeInterface.TXPOWER_MAX})`,
-        LogLevel.ERROR
+          `(must be ${RNodeInterface.TXPOWER_MIN}-${RNodeInterface.TXPOWER_MAX})`,
+        LogLevel.ERROR,
       );
       valid = false;
     }
 
     // Validate bandwidth
-    if (this.bandwidth < RNodeInterface.BANDWIDTH_MIN || this.bandwidth > RNodeInterface.BANDWIDTH_MAX) {
+    if (
+      this.bandwidth < RNodeInterface.BANDWIDTH_MIN ||
+      this.bandwidth > RNodeInterface.BANDWIDTH_MAX
+    ) {
       rnsLog(
         `Invalid bandwidth configured for ${this.name}: ${this.bandwidth} Hz ` +
-        `(must be ${RNodeInterface.BANDWIDTH_MIN}-${RNodeInterface.BANDWIDTH_MAX})`,
-        LogLevel.ERROR
+          `(must be ${RNodeInterface.BANDWIDTH_MIN}-${RNodeInterface.BANDWIDTH_MAX})`,
+        LogLevel.ERROR,
       );
       valid = false;
     }
@@ -450,8 +468,8 @@ export class RNodeInterface extends Interface {
     if (this.sf < RNodeInterface.SF_MIN || this.sf > RNodeInterface.SF_MAX) {
       rnsLog(
         `Invalid spreading factor configured for ${this.name}: ${this.sf} ` +
-        `(must be ${RNodeInterface.SF_MIN}-${RNodeInterface.SF_MAX})`,
-        LogLevel.ERROR
+          `(must be ${RNodeInterface.SF_MIN}-${RNodeInterface.SF_MAX})`,
+        LogLevel.ERROR,
       );
       valid = false;
     }
@@ -460,30 +478,36 @@ export class RNodeInterface extends Interface {
     if (this.cr < RNodeInterface.CR_MIN || this.cr > RNodeInterface.CR_MAX) {
       rnsLog(
         `Invalid coding rate configured for ${this.name}: ${this.cr} ` +
-        `(must be ${RNodeInterface.CR_MIN}-${RNodeInterface.CR_MAX})`,
-        LogLevel.ERROR
+          `(must be ${RNodeInterface.CR_MIN}-${RNodeInterface.CR_MAX})`,
+        LogLevel.ERROR,
       );
       valid = false;
     }
 
     // Validate short-term airtime lock
-    if (this.stAlock !== undefined && 
-        (this.stAlock < RNodeInterface.ALOCK_MIN || this.stAlock > RNodeInterface.ALOCK_MAX)) {
+    if (
+      this.stAlock !== undefined &&
+      (this.stAlock < RNodeInterface.ALOCK_MIN ||
+        this.stAlock > RNodeInterface.ALOCK_MAX)
+    ) {
       rnsLog(
         `Invalid short-term airtime limit configured for ${this.name}: ${this.stAlock}% ` +
-        `(must be ${RNodeInterface.ALOCK_MIN}-${RNodeInterface.ALOCK_MAX})`,
-        LogLevel.ERROR
+          `(must be ${RNodeInterface.ALOCK_MIN}-${RNodeInterface.ALOCK_MAX})`,
+        LogLevel.ERROR,
       );
       valid = false;
     }
 
     // Validate long-term airtime lock
-    if (this.ltAlock !== undefined && 
-        (this.ltAlock < RNodeInterface.ALOCK_MIN || this.ltAlock > RNodeInterface.ALOCK_MAX)) {
+    if (
+      this.ltAlock !== undefined &&
+      (this.ltAlock < RNodeInterface.ALOCK_MIN ||
+        this.ltAlock > RNodeInterface.ALOCK_MAX)
+    ) {
       rnsLog(
         `Invalid long-term airtime limit configured for ${this.name}: ${this.ltAlock}% ` +
-        `(must be ${RNodeInterface.ALOCK_MIN}-${RNodeInterface.ALOCK_MAX})`,
-        LogLevel.ERROR
+          `(must be ${RNodeInterface.ALOCK_MIN}-${RNodeInterface.ALOCK_MAX})`,
+        LogLevel.ERROR,
       );
       valid = false;
     }
@@ -494,104 +518,115 @@ export class RNodeInterface extends Interface {
 
     return valid;
   }
-
-  // implement individual commands...
   /**
-   * Set or request radio frequency
-   * @param {number} frequency - Frequency in Hz (int32), if 0 requests current frequency
-   * @returns {Promise<void>}
+   * Set or query current LoRa radio frequency.
+   * @param {number} freq Frequency in Hz (int32); 0 to query current value
+   * @param {boolean} query if true, notify when the value arrives
    */
-  async setFrequency(frequency: number): Promise<void> {
-    const freqBuffer = Buffer.alloc(4);
-    freqBuffer.writeUInt32BE(frequency, 0);
-    return this.sendCommand(KISS.CMD_FREQUENCY, freqBuffer);
-  }
-  /**
-   * Set or request bandwidth
-   * @param {number} bandwidth - Bandwidth in Hz (int32), if 0 requests current bandwidth
-   * @returns {Promise<void>}
-   */
-  async setBandwidth(bandwidth: number): Promise<void> {
-    const bwBuffer = Buffer.alloc(4);
-    bwBuffer.writeUInt32BE(bandwidth, 0);
-    return this.sendCommand(KISS.CMD_BANDWIDTH, bwBuffer); 
-  }
-
-  /** 
-   * Set transmit power
-   * @param {number} txpower - Transmit power in dBm (0-37), if 0xFF requests current power
-   * @returns {Promise<void>}
-   */
-  async setTxPower(txpower: number): Promise<void> {
-    const tpBuffer = Buffer.from([txpower]);
-    return this.sendCommand(KISS.CMD_TXPOWER, tpBuffer);
-  }
-
-
-  /** 
-   * Set or request spreading factor
-   * @param {number} sf - Spreading factor (int8), if 0xFF it is a request for current spreading factor
-   * @returns {Promise<void>}
-   */
-  async setSpreadingFactor(sf: number): Promise<void> { 
-    const sfBuffer = Buffer.from([sf]);
-    return  this.sendCommand(KISS.CMD_SF, sfBuffer);
-  } 
-
-  /**
-   * Set or request coding rate
-   * @param {number} cr  - Coding rate denominator (int8), if 0xFF requests current coding rate
-   * @returns {Promise<void>}
-   */
-  async setCodingRate(cr: number): Promise<void> {
-    const crBuffer = Buffer.from([cr]);
-    return this.sendCommand(KISS.CMD_CR, crBuffer);
+  async setAskFrequency(freq: number): Promise<void> {
+    const data = Buffer.alloc(5);
+    data[0] = KISS.CMD_FREQUENCY;
+    data.writeUInt32BE(freq, 1);
+    await this.sendCommand(data);
   }
 
   /**
-   * Turn radio on or off, or request current state
-   * @param {boolean} on - Radio state, if undefined requests current state
+   * Set or query current TX power.
+   * @param {number} txp TX power in dBm; 0xFF to query current value. Must be in range 0-37 dBm.
+   *    Values outside this range will be clamped by RNode device.
    */
-  async setRadioState(on?: boolean): Promise<void> {
-    const stateBuffer = Buffer.from([on === undefined ? 0xFF : 
-      (on ? 1 : 0)]);
-    return this.sendCommand(KISS.CMD_RADIO_STATE, stateBuffer);
+  async setAskTxPower(txp: number): Promise<void> {
+    const data = Buffer.from([KISS.CMD_TXPOWER, txp & 0xff]);
+    await this.sendCommand(data);
+  }
+
+  /**
+   * Set or query current LoRa bandwidth.
+   * @param {number} bw Bandwidth in Hz (int32); 0 to query current value
+   */
+  async setAskBandwidth(bw: number): Promise<void> {
+    const data = Buffer.alloc(5);
+    data[0] = KISS.CMD_BANDWIDTH;
+    data.writeUInt32BE(bw, 1);
+    await this.sendCommand(data);
+  }
+
+  /**
+   * Set or query current spreading factor.
+   * @param {number} sf Spreading factor (7-12); 0xFF to query current value
+   * If the spreading factor exceeds the range, RNode device will clamp it to valid values.
+   */
+  async setAskSpreadingFactor(sf: number): Promise<void> {
+    await this.sendCommand(Buffer.from([KISS.CMD_SF, sf & 0xff]));
+  }
+
+  /**
+   * Set or query current coding rate.
+   * @param {number} cr Coding rate denominator (5-8); 0xFF to query current value
+   * If the coding rate exceeds the range, RNode device will clamp it to valid values.
+   */
+  async setAskCodingRate(cr: number): Promise<void> {
+    await this.sendCommand(Buffer.from([KISS.CMD_CR, cr & 0xff]));
+  }
+
+  /**
+   * Set short-time airtime limits.
+   * @param {number} staLock airtime limit in percent (float, 0.0-100.0)
+   */
+  async setAskShortAirtimeLimits(staLock: number): Promise<void> {
+    staLock = staLock > 100 || staLock < 0 ? 0 : staLock * 100; // convert to int16 (x 0.01%)
+    staLock = staLock & 0xffff;
+    await this.sendCommand(
+      Buffer.from([KISS.CMD_ST_ALOCK, staLock >> 8, staLock]),
+    );
+  }
+
+  /**
+   * Set long-time airtime limits.
+   * @param {number} ltaLock airtime limit in percent (float, 0.0-100.0)
+   */
+  async setAskLongAirtimeLimits(ltaLock: number): Promise<void> {
+    ltaLock = ltaLock > 100 || ltaLock < 0 ? 0 : ltaLock * 100; // convert to int16 (x 0.01%)
+    ltaLock = ltaLock & 0xffff;
+    await this.sendCommand(
+      Buffer.from([KISS.CMD_LT_ALOCK, ltaLock >> 8, ltaLock]),
+    );
+  }
+
+  /**
+   * Query board/model ID from RNode device
+   * @returns {Promise<void>}
+   */
+  async queryBoard(): Promise<void> {
+    await this.sendCommand(Buffer.from([KISS.CMD_BOARD]));
   }
 
   /**
    * Sends a KISS command (fire-and-forget).
-   * 
-   * Can accept command byte + data - frame will be built
-   * 
-   * Device may respond asynchronously to request, 
-   * the response which will be processed by processCompleteFrame().
-   * 
-   * @param {number } command - KISS command byte or full frame
-   * @param {Buffer} [data] - Optional command data (only used if first param is number)
+   *
+   * Can accept Buffer - the full KISS frame to send as-is,
+   *
+   * Device may respond asynchronously to a request,
+   * the response will be processed by processCompleteFrame().
+   *
+   * @param {Buffer} data - Command data to send (will be wrapped in KISS frame)
    * @returns {Promise<void>}
    * @throws {Error} If connection unavailable or write fails
    * @private
    */
-  private async sendCommand(command: number, data?: Buffer): Promise<void> {
+  private async sendCommand(data: Buffer): Promise<void> {
     if (!this.connection || !this.connection.isConnected()) {
-      throw new Error('Connection not available');
+      throw new Error("Connection not available");
     }
-
-    let frame: Buffer;
     try {
-      // Build KISS frame from command and data
-
-      const escapedData = data ? KISS.escape(data) : Buffer.alloc(0);
-      frame = Buffer.concat([
-        Buffer.from([KISS.FEND, command & 0xFF]),
-        escapedData,
-        Buffer.from([KISS.FEND])
-      ]);
-
+      const frame = this.kiss.encode(data); // Wraps data in KISS frame and handles escaping
       await this.connection.write(frame);
-      rnsLog(`Sent command 0x${command.toString(16)}`, LogLevel.VERBOSE);
+      rnsLog(`Sent command 0x${frame[1].toString(16)}`, LogLevel.VERBOSE);
     } catch (error) {
-      rnsLog(`Error sending command 0x${command.toString(16)}: ${(error as Error).message}`, LogLevel.ERROR);
+      rnsLog(
+        `Error sending command 0x${data[0].toString(16).padStart(2, "0")}: ${(error as Error).message}`,
+        LogLevel.ERROR,
+      );
       throw error;
     }
   }
@@ -599,7 +634,7 @@ export class RNodeInterface extends Interface {
   /**
    * Performs async initialization by opening the port connection.
    * Called by base class initialize() method.
-   * 
+   *
    * @returns {Promise<void>}
    * @throws {Error} If connection cannot be opened
    * @override
@@ -611,58 +646,61 @@ export class RNodeInterface extends Interface {
 
   /**
    * Detects the carrier type (serial, TCP, or BLE) from the port string.
-   * 
+   *
    * Port string formats:
    * - Serial: Plain path (e.g., "/dev/ttyUSB0", "COM3")
    * - TCP: "tcp://host:port" (e.g., "tcp://192.168.1.100:4242")
    * - BLE: "ble://name" or "ble://address" (e.g., "ble://RNode-A1B2" or "ble://00:11:22:33:44:55")
-   * 
+   *
    * Extracts the connection details and stores them in parsedPort while preserving
    * the original port string for logging purposes.
-   * 
+   *
    * @returns {void}
    * @private
    */
   private detectCarrierType(): void {
     const portLower = this.port.toLowerCase();
-    
-    if (portLower.startsWith('tcp://')) {
-      this.carrierType = 'tcp';
+
+    if (portLower.startsWith("tcp://")) {
+      this.carrierType = "tcp";
       // Extract host:port from tcp://host:port
       this.parsedPort = this.port.substring(6); // Remove 'tcp://' prefix
-    } else if (portLower.startsWith('ble://')) {
-      this.carrierType = 'ble';
+    } else if (portLower.startsWith("ble://")) {
+      this.carrierType = "ble";
       // Extract device name or address from ble://name or ble://address
       this.parsedPort = this.port.substring(6); // Remove 'ble://' prefix
     } else {
       // Default to serial for plain paths
-      this.carrierType = 'serial';
+      this.carrierType = "serial";
       this.parsedPort = this.port; // Use as-is
     }
-    
-    rnsLog(`Detected carrier type: ${this.carrierType} for RNode ${this.name}`, LogLevel.DEBUG);
+
+    rnsLog(
+      `Detected carrier type: ${this.carrierType} for RNode ${this.name}`,
+      LogLevel.DEBUG,
+    );
   }
 
   /**
    * Opens the connection to the RNode device based on detected carrier type.
-   * 
+   *
    * Creates appropriate PhysicalConnection subclass (Serial, TCP, or BLE) and
    * opens the connection. After successful connection, triggers device configuration.
-   * 
-   * @returns {Promise<void>}  
+   *
+   * @returns {Promise<void>}
    * @throws {Error} If connection cannot be opened
    * @private
    */
   private async openPort(): Promise<void> {
     try {
       switch (this.carrierType) {
-        case 'serial':
+        case "serial":
           await this.openSerialConnection();
           break;
-        case 'tcp':
+        case "tcp":
           await this.openTCPConnection();
           break;
-        case 'ble':
+        case "ble":
           await this.openBLEConnection();
           break;
       }
@@ -675,41 +713,47 @@ export class RNodeInterface extends Interface {
 
   /**
    * Opens a serial port connection to the RNode using SerialConnection.
-   * 
+   *
    * Creates SerialConnection instance with RNode standard settings (115200 8N1).
    * Sets up event handlers and opens the connection.
-   * 
+   *
    * @returns {Promise<void>}
    * @throws {Error} If serial port cannot be opened
    * @private
    */
   private async openSerialConnection(): Promise<void> {
-    rnsLog(`Opening RNode on serial port ${this.parsedPort}...`, LogLevel.VERBOSE);
-    
+    rnsLog(
+      `Opening RNode on serial port ${this.parsedPort}...`,
+      LogLevel.VERBOSE,
+    );
+
     const config: SerialConfig = {
       path: this.parsedPort,
-      baudRate: 115200,  // RNode firmware default
+      baudRate: 115200, // RNode firmware default
       dataBits: 8,
-      parity: 'none',
-      stopBits: 1
+      parity: "none",
+      stopBits: 1,
     };
-    
+
     this.connection = new SerialConnection(config);
     this.setupConnectionHandlers();
-    
+
     try {
       // Open connection and configure device
       await this.connection.open();
       rnsLog(`RNode serial port ${this.parsedPort} opened`, LogLevel.VERBOSE);
-      
+
       // Wait briefly for port to stabilize, then configure
-      await new Promise(resolve => setTimeout(resolve, 100));
-      await this.configureDevice();
-      
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await this.initRadio();
+
       // Wait for configuration to complete and device to be ready
-      await new Promise(resolve => setTimeout(resolve, 500));
+      await new Promise((resolve) => setTimeout(resolve, 500));
     } catch (err) {
-      rnsLog(`Failed to open RNode serial port: ${(err as Error).message}`, LogLevel.ERROR);
+      rnsLog(
+        `Failed to open RNode serial port: ${(err as Error).message}`,
+        LogLevel.ERROR,
+      );
       this.online = false;
       throw err;
     }
@@ -717,45 +761,51 @@ export class RNodeInterface extends Interface {
 
   /**
    * Opens a TCP connection to a remote RNode or gateway using TCPConnection.
-   * 
+   *
    * Creates TCPConnection and connects to specified host:port.
    * Sets up event handlers and opens the connection.
-   * 
+   *
    * @returns {Promise<void>}
    * @throws {Error} If TCP connection cannot be established
    * @private
    */
   private async openTCPConnection(): Promise<void> {
     rnsLog(`Opening TCP connection to ${this.parsedPort}...`, LogLevel.VERBOSE);
-    
+
     // Parse host:port from port string
-    const parts = this.parsedPort.split(':');
+    const parts = this.parsedPort.split(":");
     const host = parts[0];
-    const port = parts.length > 1 ? parseInt(parts[1]) : 4242;  // Default RNode TCP port
-    
+    const port = parts.length > 1 ? parseInt(parts[1]) : 4242; // Default RNode TCP port
+
     const config: TCPConfig = {
       host,
       port,
       timeout: 5000,
-      keepAlive: true
+      keepAlive: true,
     };
-    
+
     this.connection = new TCPConnection(config);
     this.setupConnectionHandlers();
-    
+
     try {
       // Open connection and configure device
       await this.connection.open();
-      rnsLog(`TCP connection to ${this.parsedPort} established`, LogLevel.VERBOSE);
-      
+      rnsLog(
+        `TCP connection to ${this.parsedPort} established`,
+        LogLevel.VERBOSE,
+      );
+
       // Wait a bit longer for TCP connection to stabilize
-      await new Promise(resolve => setTimeout(resolve, 200));
-      await this.configureDevice();
-      
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await this.initRadio();
+
       // Wait for configuration to complete and device to be ready
-      await new Promise(resolve => setTimeout(resolve, 500));
+      await new Promise((resolve) => setTimeout(resolve, 500));
     } catch (err) {
-      rnsLog(`Failed to open RNode TCP connection: ${(err as Error).message}`, LogLevel.ERROR);
+      rnsLog(
+        `Failed to open RNode TCP connection: ${(err as Error).message}`,
+        LogLevel.ERROR,
+      );
       this.online = false;
       throw err;
     }
@@ -763,43 +813,51 @@ export class RNodeInterface extends Interface {
 
   /**
    * Opens a Bluetooth Low Energy connection to the RNode using BLEConnection.
-   * 
+   *
    * Creates BLEConnection for Nordic UART Service communication.
    * Sets up event handlers and opens the connection.
-   * 
+   *
    * @returns {Promise<void>}
    * @throws {Error} If BLE connection cannot be established or noble not available
    * @private
    */
   private async openBLEConnection(): Promise<void> {
     rnsLog(`Opening BLE connection to ${this.parsedPort}...`, LogLevel.VERBOSE);
-    
+
     // Determine if port is a device name or MAC address
-    const isMacAddress = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(this.parsedPort);
-    
+    const isMacAddress = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(
+      this.parsedPort,
+    );
+
     const config: BLEConfig = {
       name: isMacAddress ? undefined : this.parsedPort,
       address: isMacAddress ? this.parsedPort : undefined,
       // Note: BLEConnection will use Nordic UART Service by default
-      timeout: 5000
+      timeout: 5000,
     };
-    
+
     this.connection = new BLEConnection(config);
     this.setupConnectionHandlers();
-    
+
     try {
       // Open connection and configure device
       await this.connection.open();
-      rnsLog(`BLE connection to ${this.parsedPort} established`, LogLevel.VERBOSE);
-      
+      rnsLog(
+        `BLE connection to ${this.parsedPort} established`,
+        LogLevel.VERBOSE,
+      );
+
       // Wait for BLE connection to stabilize
-      await new Promise(resolve => setTimeout(resolve, 200));
-      await this.configureDevice();
-      
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await this.initRadio();
+
       // Wait for configuration to complete and device to be ready
-      await new Promise(resolve => setTimeout(resolve, 500));
+      await new Promise((resolve) => setTimeout(resolve, 500));
     } catch (err) {
-      rnsLog(`Failed to open RNode BLE connection: ${(err as Error).message}`, LogLevel.ERROR);
+      rnsLog(
+        `Failed to open RNode BLE connection: ${(err as Error).message}`,
+        LogLevel.ERROR,
+      );
       this.online = false;
       throw err;
     }
@@ -807,64 +865,83 @@ export class RNodeInterface extends Interface {
 
   /**
    * Sets up event handlers for the PhysicalConnection.
-   * 
+   *
    * Registers handlers for data, disconnect, error, and connect events.
    * Data handler processes incoming KISS frames. Disconnect handler triggers
    * reconnection if shouldReconnect is true.
-   * 
+   *
    * @returns {void}
    * @private
    */
   private setupConnectionHandlers(): void {
     if (!this.connection) return;
-    
+
     // Remove any existing handlers to prevent duplicates
-    this.connection.removeAllListeners('data');
-    this.connection.removeAllListeners('disconnect');
-    this.connection.removeAllListeners('error');
-    this.connection.removeAllListeners('connect');
-    
-    // Handle incoming data - parse KISS frames and command responses
-    this.connection.on('data', (data: Buffer) => {
+    this.connection.removeAllListeners("data");
+    this.connection.removeAllListeners("disconnect");
+    this.connection.removeAllListeners("error");
+    this.connection.removeAllListeners("connect");
+
+    // Handle incoming data - push to queue and schedule KISS processing
+    this.connection.on("data", (data: Buffer) => {
       try {
-        rnsLog(`RNode ${this.name} received ${data.length} bytes from serial`, LogLevel.DEBUG);
-        this.processKISSData(data);
+        rnsLog(
+          `RNode ${this.name} received ${data.length} bytes from serial`,
+          LogLevel.EXTREME,
+        );
+        this.chunkQueue.push(data);
+        setImmediate(() => this.processKISSData());
       } catch (e) {
-        rnsLog(`Error processing KISS data: ${(e as Error).message}`, LogLevel.ERROR);
+        rnsLog(
+          `Error handling incoming data: ${(e as Error).message}`,
+          LogLevel.ERROR,
+        );
       }
     });
-    
+
     // Handle disconnect - trigger reconnection if not intentional
-    this.connection.on('disconnect', () => {
-      rnsLog(`RNode connection ${this.portOriginal} disconnected`, LogLevel.WARNING);
+    this.connection.on("disconnect", () => {
+      rnsLog(
+        `RNode connection ${this.portOriginal} disconnected`,
+        LogLevel.WARNING,
+      );
       this.online = false;
-      
+
       if (this.shouldReconnect && !this.reconnecting) {
         rnsLog(`Attempting to reconnect RNode ${this.name}...`, LogLevel.INFO);
-        this.reconnect().catch(e => {
-          rnsLog(`Failed to reconnect: ${(e as Error).message}`, LogLevel.ERROR);
+        this.reconnect().catch((e) => {
+          rnsLog(
+            `Failed to reconnect: ${(e as Error).message}`,
+            LogLevel.ERROR,
+          );
         });
       }
     });
-    
+
     // Handle connection errors
-    this.connection.on('error', (err: Error) => {
-      rnsLog(`RNode connection error for ${this.portOriginal}: ${err.message}`, LogLevel.ERROR);
+    this.connection.on("error", (err: Error) => {
+      rnsLog(
+        `RNode connection error for ${this.portOriginal}: ${err.message}`,
+        LogLevel.ERROR,
+      );
       this.online = false;
     });
-    
+
     // Handle successful connection
-    this.connection.on('connect', () => {
-      rnsLog(`RNode ${this.name} connected on ${this.portOriginal}`, LogLevel.VERBOSE);
+    this.connection.on("connect", () => {
+      rnsLog(
+        `RNode ${this.name} connected on ${this.portOriginal}`,
+        LogLevel.VERBOSE,
+      );
     });
   }
 
   /**
    * Attempts to reconnect to the RNode after connection loss.
-   * 
+   *
    * Implements reconnection with delay to avoid rapid reconnect loops.
    * Continues attempting until connection is restored or interface is detached.
-   * 
+   *
    * @returns {Promise<void>}
    * @private
    */
@@ -873,29 +950,35 @@ export class RNodeInterface extends Interface {
     if (this.reconnecting) {
       return;
     }
-    
+
     this.reconnecting = true;
     const RECONNECT_DELAY = 5000; // 5 seconds
-    
+
     try {
-      rnsLog(`Reconnecting RNode ${this.name} on ${this.portOriginal}...`, LogLevel.VERBOSE);
-      
+      rnsLog(
+        `Reconnecting RNode ${this.name} on ${this.portOriginal}...`,
+        LogLevel.VERBOSE,
+      );
+
       if (this.connection) {
         await this.connection.open();
         // Connection opened successfully, wait then configure
         this.configureTimeout = setTimeout(() => {
           this.configureDevice();
         }, 200);
-        
+
         rnsLog(`Successfully reconnected RNode ${this.name}`, LogLevel.INFO);
       }
-      
+
       this.reconnecting = false;
     } catch (e) {
-      rnsLog(`Reconnect attempt failed for ${this.name}: ${(e as Error).message}`, LogLevel.DEBUG);
-      
+      rnsLog(
+        `Reconnect attempt failed for ${this.name}: ${(e as Error).message}`,
+        LogLevel.DEBUG,
+      );
+
       this.reconnecting = false;
-      
+
       // Schedule another reconnection attempt if we should keep trying
       if (this.shouldReconnect && !this.online) {
         this.reconnectionTimeout = setTimeout(() => {
@@ -907,7 +990,7 @@ export class RNodeInterface extends Interface {
 
   /**
    * Initializes the RNode radio device.
-   * 
+   *
    * Complete initialization sequence:
    * 1. Detect device and query capabilities
    * 2. Validate firmware version compatibility
@@ -915,11 +998,11 @@ export class RNodeInterface extends Interface {
    * 4. Enable radio transceiver
    * 5. Validate configuration was accepted
    * 6. Set interface ready and emit 'ready' event
-   * 
+   *
    * This is the main entry point for device initialization, called after
    * physical connection is established. Uses event-driven async/await pattern
    * throughout for Node.js compatibility.
-   * 
+   *
    * @returns {Promise<void>}
    * @throws {Error} If device detection fails
    * @throws {Error} If firmware validation fails
@@ -928,44 +1011,46 @@ export class RNodeInterface extends Interface {
    */
   private async initRadio(): Promise<void> {
     if (!this.connection || !this.connection.isConnected()) {
-      throw new Error('Cannot initialize RNode: connection not open');
+      throw new Error("Cannot initialize RNode: connection not open");
     }
 
     try {
       // Step 1: Detect device
       await this.detectDevice();
-      
+
       // Step 2: Validate firmware
       await this.checkFirmwareVersion();
-      
+
       // Step 3: Configure radio parameters
       await this.setRadioParameters();
-      
+
       // Step 4: Enable radio
       await this.enableRadio();
-      
+
       // Step 5: Validate configuration
       await this.validateConfiguration();
-      
+
       // Step 6: Calculate bitrate
       this.updateBitrate();
-      
+
       // Step 7: Start monitoring
       this.startFrameTimeoutMonitoring();
       this.startHeartbeatMonitoring();
-      
+
       // Step 8: Mark ready
       this.online = true;
       this.interfaceReady = true;
-      
+
       // Start ID beacon timer if configured
       this.startIdBeacon();
-      
+
       rnsLog(`${this.name} is initialized and ready`, LogLevel.INFO);
-      this.emit('ready');
-      
+      this.emit("ready");
     } catch (error) {
-      rnsLog(`Failed to initialize RNode ${this.name}: ${(error as Error).message}`, LogLevel.ERROR);
+      rnsLog(
+        `Failed to initialize RNode ${this.name}: ${(error as Error).message}`,
+        LogLevel.ERROR,
+      );
       this.online = false;
       this.interfaceReady = false;
       throw error;
@@ -974,55 +1059,55 @@ export class RNodeInterface extends Interface {
 
   /**
    * Detects RNode device and queries device information.
-   * 
+   *
    * Sends detection sequence and waits for device response:
    * - CMD_DETECT with DETECT_REQ
    * - CMD_FW_VERSION query
    * - CMD_PLATFORM query
    * - CMD_MCU query
-   * 
+   *
    * Sets detected flag when device responds with DETECT_RESP.
    * Firmware info is stored in majVersion/minVersion properties.
-   * 
+   *
    * @returns {Promise<void>}
    * @throws {Error} If device does not respond to detection sequence
    * @private
    */
   private async detectDevice(): Promise<void> {
     rnsLog(`Detecting RNode device ${this.name}...`, LogLevel.DEBUG);
-    
+
     this.detected = false;
     this.detect();
-    
+
     // Wait for detection response (500ms timeout)
     const startTime = Date.now();
     const timeout = 500;
-    
+
     while (!this.detected && Date.now() - startTime < timeout) {
-      await new Promise(resolve => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    
+
     if (!this.detected) {
       throw new Error(`Device detection timeout on ${this.name}`);
     }
-    
+
     // Wait a bit more for platform/MCU info to arrive
-    await new Promise(resolve => setTimeout(resolve, 100));
-    
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
     // Detect platform capabilities if we have the info
     if (this.platform !== undefined && this.mcu !== undefined) {
       this.detectPlatformCapabilities();
     }
-    
+
     rnsLog(`RNode device ${this.name} detected successfully`, LogLevel.DEBUG);
   }
 
   /**
    * Validates that firmware version meets minimum requirements.
-   * 
+   *
    * Checks that firmware is version 1.52 or higher.
    * Waits for firmware version response if not yet received.
-   * 
+   *
    * @returns {Promise<void>}
    * @throws {Error} If firmware version is incompatible
    * @private
@@ -1031,111 +1116,116 @@ export class RNodeInterface extends Interface {
     // Wait for firmware version to be received (500ms timeout)
     const startTime = Date.now();
     const timeout = 500;
-    
-    while ((!this.majVersion || !this.minVersion) && Date.now() - startTime < timeout) {
-      await new Promise(resolve => setTimeout(resolve, 50));
+
+    while (
+      (!this.majVersion || !this.minVersion) &&
+      Date.now() - startTime < timeout
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    
+
     if (!this.majVersion || !this.minVersion) {
       throw new Error(`No firmware version received from ${this.name}`);
     }
-    
+
     if (!this.firmwareOk) {
       throw new Error(
         `RNode ${this.name} firmware v${this.majVersion}.${this.minVersion} is incompatible. ` +
-        `Required: v${RNodeInterface.REQUIRED_FW_VER_MAJ}.${RNodeInterface.REQUIRED_FW_VER_MIN} or higher`
+          `Required: v${RNodeInterface.REQUIRED_FW_VER_MAJ}.${RNodeInterface.REQUIRED_FW_VER_MIN} or higher`,
       );
     }
-    
+
     rnsLog(
       `RNode ${this.name} firmware v${this.majVersion}.${this.minVersion} validated`,
-      LogLevel.DEBUG
+      LogLevel.DEBUG,
     );
   }
 
   /**
    * Configures radio parameters on the RNode device.
-   * 
+   *
    * Sends KISS commands to set:
    * - Frequency (Hz)
    * - Bandwidth (Hz)
    * - TX Power (dBm)
    * - Spreading Factor (7-12)
    * - Coding Rate (5-8)
-   * 
+   *
    * Small delays between commands allow device to process each setting.
-   * 
+   *
    * @returns {Promise<void>}
    * @throws {Error} If command transmission fails
    * @private
    */
   private async setRadioParameters(): Promise<void> {
     if (!this.connection) {
-      throw new Error('Connection not available');
+      throw new Error("Connection not available");
     }
-    
+
     rnsLog(`Configuring radio parameters for ${this.name}...`, LogLevel.DEBUG);
-    
+
     try {
       // Set frequency
       await this.sendCommand(this.kiss.setFrequency(this.frequency));
       await this.delay(10);
-      
+
       // Set bandwidth
       await this.sendCommand(this.kiss.setBandwidth(this.bandwidth));
       await this.delay(10);
-      
+
       // Set TX power
       await this.sendCommand(this.kiss.setTXPower(this.txpower));
       await this.delay(10);
-      
+
       // Set spreading factor
       await this.sendCommand(this.kiss.setSpreadingFactor(this.sf));
       await this.delay(10);
-      
+
       // Set coding rate
       await this.sendCommand(this.kiss.setCodingRate(this.cr));
       await this.delay(10);
-      
+
       // Set short-term airtime lock if configured
       if (this.stAlock !== undefined) {
         await this.setSTALock(this.stAlock);
         await this.delay(10);
       }
-      
+
       // Set long-term airtime lock if configured
       if (this.ltAlock !== undefined) {
         await this.setLTALock(this.ltAlock);
         await this.delay(10);
       }
-      
+
       rnsLog(`Radio parameters configured for ${this.name}`, LogLevel.DEBUG);
     } catch (error) {
-      throw new Error(`Failed to set radio parameters: ${(error as Error).message}`);
+      throw new Error(
+        `Failed to set radio parameters: ${(error as Error).message}`,
+      );
     }
   }
 
   /**
    * Enables the radio transceiver.
-   * 
+   *
    * Sends CMD_RADIO_STATE command to power on the LoRa transceiver.
    * Waits for device to acknowledge and report radio state.
-   * 
+   *
    * @returns {Promise<void>}
    * @throws {Error} If radio enable command fails
    * @private
    */
   private async enableRadio(): Promise<void> {
     if (!this.connection) {
-      throw new Error('Connection not available');
+      throw new Error("Connection not available");
     }
-    
+
     rnsLog(`Enabling radio on ${this.name}...`, LogLevel.DEBUG);
-    
+
     try {
       await this.sendCommand(this.kiss.setRadioState(true));
       await this.delay(100);
-      
+
       rnsLog(`Radio enabled on ${this.name}`, LogLevel.DEBUG);
     } catch (error) {
       throw new Error(`Failed to enable radio: ${(error as Error).message}`);
@@ -1144,11 +1234,11 @@ export class RNodeInterface extends Interface {
 
   /**
    * Sets short-term airtime lock limit.
-   * 
+   *
    * Configures the percentage of airtime the device is allowed to use
    * over a short time period (typically seconds). Used for regulatory
    * compliance with duty cycle limits.
-   * 
+   *
    * @param {number} percent - Airtime limit as percentage (0-100)
    * @returns {Promise<void>}
    * @throws {Error} If command fails
@@ -1156,32 +1246,35 @@ export class RNodeInterface extends Interface {
    */
   private async setSTALock(percent: number): Promise<void> {
     if (!this.connection) {
-      throw new Error('Connection not available');
+      throw new Error("Connection not available");
     }
-    
+
     // Convert percentage to integer (0-10000 represents 0.00-100.00%)
     const at = Math.floor(percent * 100);
-    const c1 = (at >> 8) & 0xFF;
-    const c2 = at & 0xFF;
-    
+    const c1 = (at >> 8) & 0xff;
+    const c2 = at & 0xff;
+
     const data = KISS.escape(Buffer.from([c1, c2]));
     const command = Buffer.concat([
       Buffer.from([KISS.FEND, KISS.CMD_ST_ALOCK]),
       data,
-      Buffer.from([KISS.FEND])
+      Buffer.from([KISS.FEND]),
     ]);
-    
+
     await this.connection.write(command);
-    rnsLog(`Set short-term airtime lock to ${percent}% for ${this.name}`, LogLevel.DEBUG);
+    rnsLog(
+      `Set short-term airtime lock to ${percent}% for ${this.name}`,
+      LogLevel.DEBUG,
+    );
   }
 
   /**
    * Sets long-term airtime lock limit.
-   * 
+   *
    * Configures the percentage of airtime the device is allowed to use
    * over a long time period (typically hours). Used for regulatory
    * compliance with duty cycle limits.
-   * 
+   *
    * @param {number} percent - Airtime limit as percentage (0-100)
    * @returns {Promise<void>}
    * @throws {Error} If command fails
@@ -1189,89 +1282,95 @@ export class RNodeInterface extends Interface {
    */
   private async setLTALock(percent: number): Promise<void> {
     if (!this.connection) {
-      throw new Error('Connection not available');
+      throw new Error("Connection not available");
     }
-    
+
     // Convert percentage to integer (0-10000 represents 0.00-100.00%)
     const at = Math.floor(percent * 100);
-    const c1 = (at >> 8) & 0xFF;
-    const c2 = at & 0xFF;
-    
+    const c1 = (at >> 8) & 0xff;
+    const c2 = at & 0xff;
+
     const data = KISS.escape(Buffer.from([c1, c2]));
     const command = Buffer.concat([
       Buffer.from([KISS.FEND, KISS.CMD_LT_ALOCK]),
       data,
-      Buffer.from([KISS.FEND])
+      Buffer.from([KISS.FEND]),
     ]);
-    
+
     await this.connection.write(command);
-    rnsLog(`Set long-term airtime lock to ${percent}% for ${this.name}`, LogLevel.DEBUG);
+    rnsLog(
+      `Set long-term airtime lock to ${percent}% for ${this.name}`,
+      LogLevel.DEBUG,
+    );
   }
 
   /**
    * Sends a hard reset command to the RNode device.
-   * 
+   *
    * Forces the device to restart, reinitializing all hardware and firmware.
    * Use with caution - device will be offline for several seconds during reset.
    * Interface will need to be reconfigured after reset.
-   * 
+   *
    * @returns {Promise<void>}
    * @throws {Error} If command fails
    */
   async hardReset(): Promise<void> {
     if (!this.connection || !this.connection.isConnected()) {
-      throw new Error('Connection not available for hard reset');
+      throw new Error("Connection not available for hard reset");
     }
-    
+
     rnsLog(`Sending hard reset to ${this.name}`, LogLevel.WARNING);
-    
-    const command = Buffer.from([KISS.FEND, KISS.CMD_RESET, 0xF8, KISS.FEND]);
+
+    const command = Buffer.from([KISS.FEND, KISS.CMD_RESET, 0xf8, KISS.FEND]);
     await this.connection.write(command);
-    
+
     // Device will be offline for ~2.25 seconds
     this.online = false;
     this.detected = false;
     this.firmwareOk = false;
-    
-    rnsLog(`Hard reset sent to ${this.name}, device restarting...`, LogLevel.INFO);
-    
+
+    rnsLog(
+      `Hard reset sent to ${this.name}, device restarting...`,
+      LogLevel.INFO,
+    );
+
     // Wait for device to restart
     await this.delay(2250);
   }
 
   /**
    * Sends leave command to notify device that host is disconnecting.
-   * 
+   *
    * Graceful disconnect notification allows device to clean up resources
    * and enter low-power state if appropriate. Should be called before
    * closing connection when possible.
-   * 
+   *
    * @returns {Promise<void>}
    */
   async leave(): Promise<void> {
     if (!this.connection || !this.connection.isConnected()) {
       return; // Silently return if already disconnected
     }
-    
+
     try {
       rnsLog(`Sending leave command to ${this.name}`, LogLevel.DEBUG);
-      const command = Buffer.from([KISS.FEND, KISS.CMD_LEAVE, 0xFF, KISS.FEND]);
+      const command = Buffer.from([KISS.FEND, KISS.CMD_LEAVE, 0xff, KISS.FEND]);
       await this.connection.write(command);
       await this.delay(100); // Give device time to process
     } catch (error) {
       rnsLog(
         `Error sending leave command to ${this.name}: ${(error as Error).message}`,
-        LogLevel.WARNING
+        LogLevel.WARNING,
       );
     }
   }
 
   /**
    * Enables external framebuffer mode on ESP32 devices with displays.
-   * 
+   *
    * Allows host to control display content directly by writing framebuffer data.
    * Device will stop updating display internally and wait for host commands.
-   * 
+   *
    * @returns {Promise<void>}
    * @throws {Error} If device has no display or command fails
    */
@@ -1279,11 +1378,11 @@ export class RNodeInterface extends Interface {
     if (!this.hasDisplay) {
       throw new Error(`${this.name} does not have display support`);
     }
-    
+
     if (!this.connection || !this.connection.isConnected()) {
-      throw new Error('Connection not available');
+      throw new Error("Connection not available");
     }
-    
+
     const command = Buffer.from([KISS.FEND, KISS.CMD_FB_EXT, 0x01, KISS.FEND]);
     await this.connection.write(command);
     rnsLog(`Enabled external framebuffer on ${this.name}`, LogLevel.DEBUG);
@@ -1291,9 +1390,9 @@ export class RNodeInterface extends Interface {
 
   /**
    * Disables external framebuffer mode, returning display control to device.
-   * 
+   *
    * Device will resume internal display updates (e.g., showing status info).
-   * 
+   *
    * @returns {Promise<void>}
    * @throws {Error} If device has no display or command fails
    */
@@ -1301,11 +1400,11 @@ export class RNodeInterface extends Interface {
     if (!this.hasDisplay) {
       throw new Error(`${this.name} does not have display support`);
     }
-    
+
     if (!this.connection || !this.connection.isConnected()) {
-      throw new Error('Connection not available');
+      throw new Error("Connection not available");
     }
-    
+
     const command = Buffer.from([KISS.FEND, KISS.CMD_FB_EXT, 0x00, KISS.FEND]);
     await this.connection.write(command);
     rnsLog(`Disabled external framebuffer on ${this.name}`, LogLevel.DEBUG);
@@ -1313,7 +1412,7 @@ export class RNodeInterface extends Interface {
 
   /**
    * Writes a single line to the device framebuffer.
-   * 
+   *
    * @param {number} line - Line number (0-based)
    * @param {Buffer} lineData - Line data (8 bytes for 64-pixel width, 1 bit per pixel)
    * @returns {Promise<void>}
@@ -1323,35 +1422,35 @@ export class RNodeInterface extends Interface {
     if (!this.hasDisplay) {
       throw new Error(`${this.name} does not have display support`);
     }
-    
+
     if (!this.connection || !this.connection.isConnected()) {
-      throw new Error('Connection not available');
+      throw new Error("Connection not available");
     }
-    
+
     if (lineData.length !== RNodeInterface.FB_BYTES_PER_LINE) {
       throw new Error(
-        `Line data must be ${RNodeInterface.FB_BYTES_PER_LINE} bytes, got ${lineData.length}`
+        `Line data must be ${RNodeInterface.FB_BYTES_PER_LINE} bytes, got ${lineData.length}`,
       );
     }
-    
+
     const lineByte = Buffer.from([line]);
     const data = Buffer.concat([lineByte, lineData]);
     const escapedData = KISS.escape(data);
     const command = Buffer.concat([
       Buffer.from([KISS.FEND, KISS.CMD_FB_WRITE]),
       escapedData,
-      Buffer.from([KISS.FEND])
+      Buffer.from([KISS.FEND]),
     ]);
-    
+
     await this.connection.write(command);
   }
 
   /**
    * Displays an image on the device screen.
-   * 
+   *
    * Image data should be in raw bitmap format (1 bit per pixel).
    * Each line is 8 bytes (64 pixels wide). Total size depends on display height.
-   * 
+   *
    * @param {Buffer} imageData - Image data in raw bitmap format
    * @returns {Promise<void>}
    * @throws {Error} If device has no display
@@ -1360,25 +1459,27 @@ export class RNodeInterface extends Interface {
     if (!this.hasDisplay) {
       throw new Error(`${this.name} does not have display support`);
     }
-    
-    const lines = Math.floor(imageData.length / RNodeInterface.FB_BYTES_PER_LINE);
-    
+
+    const lines = Math.floor(
+      imageData.length / RNodeInterface.FB_BYTES_PER_LINE,
+    );
+
     for (let line = 0; line < lines; line++) {
       const lineStart = line * RNodeInterface.FB_BYTES_PER_LINE;
       const lineEnd = lineStart + RNodeInterface.FB_BYTES_PER_LINE;
       const lineData = imageData.subarray(lineStart, lineEnd);
       await this.writeFramebuffer(line, lineData);
     }
-    
+
     rnsLog(`Displayed ${lines}-line image on ${this.name}`, LogLevel.DEBUG);
   }
 
   /**
    * Requests framebuffer data from device.
-   * 
+   *
    * Device will respond with CMD_FB_READ containing current framebuffer content.
    * Response is stored in rFramebuffer property.
-   * 
+   *
    * @returns {Promise<void>}
    * @throws {Error} If device has no display or command fails
    */
@@ -1386,11 +1487,11 @@ export class RNodeInterface extends Interface {
     if (!this.hasDisplay) {
       throw new Error(`${this.name} does not have display support`);
     }
-    
+
     if (!this.connection || !this.connection.isConnected()) {
-      throw new Error('Connection not available');
+      throw new Error("Connection not available");
     }
-    
+
     const command = Buffer.from([KISS.FEND, KISS.CMD_FB_READ, 0x01, KISS.FEND]);
     this.rFramebufferReadtime = Date.now();
     await this.connection.write(command);
@@ -1398,10 +1499,10 @@ export class RNodeInterface extends Interface {
 
   /**
    * Requests display content from device.
-   * 
+   *
    * Device will respond with CMD_DISP_READ containing current display content.
    * Response is stored in rDisp property.
-   * 
+   *
    * @returns {Promise<void>}
    * @throws {Error} If device has no display or command fails
    */
@@ -1409,22 +1510,27 @@ export class RNodeInterface extends Interface {
     if (!this.hasDisplay) {
       throw new Error(`${this.name} does not have display support`);
     }
-    
+
     if (!this.connection || !this.connection.isConnected()) {
-      throw new Error('Connection not available');
+      throw new Error("Connection not available");
     }
-    
-    const command = Buffer.from([KISS.FEND, KISS.CMD_DISP_READ, 0x01, KISS.FEND]);
+
+    const command = Buffer.from([
+      KISS.FEND,
+      KISS.CMD_DISP_READ,
+      0x01,
+      KISS.FEND,
+    ]);
     this.rDispReadtime = Date.now();
     await this.connection.write(command);
   }
 
   /**
    * Starts periodic display content polling.
-   * 
+   *
    * Reads display content at regular intervals (default 1 second).
    * Useful for monitoring what device is displaying.
-   * 
+   *
    * @returns {void}
    */
   startDisplayUpdates(): void {
@@ -1432,13 +1538,13 @@ export class RNodeInterface extends Interface {
       rnsLog(`${this.name} does not have display support`, LogLevel.WARNING);
       return;
     }
-    
+
     if (this.shouldReadDisplay) {
       return; // Already running
     }
-    
+
     this.shouldReadDisplay = true;
-    
+
     const displayReadJob = async () => {
       if (this.shouldReadDisplay) {
         try {
@@ -1446,48 +1552,48 @@ export class RNodeInterface extends Interface {
         } catch (error) {
           rnsLog(
             `Error reading display on ${this.name}: ${(error as Error).message}`,
-            LogLevel.WARNING
+            LogLevel.WARNING,
           );
         }
-        
+
         // Schedule next read
         if (this.shouldReadDisplay) {
           this.displayReadJob = setTimeout(
             displayReadJob,
-            this.readDisplayInterval * 1000
+            this.readDisplayInterval * 1000,
           );
         }
       }
     };
-    
+
     // Start first read
     displayReadJob();
-    
+
     rnsLog(`Started display updates for ${this.name}`, LogLevel.DEBUG);
   }
 
   /**
    * Stops periodic display content polling.
-   * 
+   *
    * @returns {void}
    */
   stopDisplayUpdates(): void {
     this.shouldReadDisplay = false;
-    
+
     if (this.displayReadJob) {
       clearTimeout(this.displayReadJob);
       this.displayReadJob = undefined;
     }
-    
+
     rnsLog(`Stopped display updates for ${this.name}`, LogLevel.DEBUG);
   }
 
   /**
    * Starts periodic ID beacon transmission.
-   * 
+   *
    * Monitors first_tx time and sends ID beacons at configured intervals.
    * Called automatically when interface comes online if ID is configured.
-   * 
+   *
    * @returns {void}
    * @private
    */
@@ -1495,36 +1601,36 @@ export class RNodeInterface extends Interface {
     if (!this.shouldId || !this.idInterval || !this.idCallsign) {
       return; // ID beacon not configured
     }
-    
+
     // Stop any existing timer
     if (this.idBeaconJob) {
       clearInterval(this.idBeaconJob);
     }
-    
+
     // Check every second if ID beacon needs to be sent
     this.idBeaconJob = setInterval(() => {
       if (this.online && this.firstTx && this.idInterval && this.idCallsign) {
         const now = Date.now() / 1000; // seconds
-        
+
         // Check if interval has elapsed since first transmission
         if (now > this.firstTx + this.idInterval) {
           rnsLog(
-            `Interface ${this.name} is transmitting beacon data: ${this.idCallsign.toString('utf-8')}`,
-            LogLevel.DEBUG
+            `Interface ${this.name} is transmitting beacon data: ${this.idCallsign.toString("utf-8")}`,
+            LogLevel.DEBUG,
           );
-          
+
           // Send ID beacon (this will reset firstTx in processOutgoing)
           this.processOutgoing(this.idCallsign);
         }
       }
     }, 1000); // Check every second
-    
+
     rnsLog(`Started ID beacon timer for ${this.name}`, LogLevel.DEBUG);
   }
 
   /**
    * Stops periodic ID beacon transmission.
-   * 
+   *
    * @returns {void}
    * @private
    */
@@ -1538,68 +1644,71 @@ export class RNodeInterface extends Interface {
 
   /**
    * Validates that device accepted the configuration.
-   * 
+   *
    * Waits for device to report back all configured parameters,
    * then compares them against requested values to ensure device
    * accepted the configuration.
-   * 
+   *
    * @returns {Promise<void>}
    * @throws {Error} If configuration validation fails
    * @private
    */
   private async validateRadioConfiguration(): Promise<void> {
-    rnsLog(`Validating radio configuration for ${this.name}...`, LogLevel.VERBOSE);
-    
+    rnsLog(
+      `Validating radio configuration for ${this.name}...`,
+      LogLevel.VERBOSE,
+    );
+
     // Wait for device to report configuration (1000ms)
     await this.delay(1000);
-    
+
     if (!this.validateRadioState()) {
       throw new Error(
         `Radio configuration validation failed for ${this.name}. ` +
-        'Device rejected or did not acknowledge configuration parameters.'
+          "Device rejected or did not acknowledge configuration parameters.",
       );
     }
-    
+
     rnsLog(`Radio configuration validated for ${this.name}`, LogLevel.DEBUG);
   }
 
   /**
    * Async delay helper.
-   * 
+   *
    * @param {number} ms - Milliseconds to delay
    * @returns {Promise<void>}
    * @private
    */
   private delay(ms: number): Promise<void> {
-    return new Promise(resolve => setTimeout(resolve, ms));
+    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   /**
    * Calculates theoretical bitrate based on LoRa parameters.
-   * 
+   *
    * LoRa bitrate formula:
    * bitrate = SF * (BW / (2^SF)) * (4 / (4 + CR))
-   * 
+   *
    * Where:
    * - SF: Spreading Factor (7-12)
    * - BW: Bandwidth in Hz
    * - CR: Coding Rate denominator (5-8, representing 4/5 to 4/8)
-   * 
+   *
    * Higher SF = slower but longer range
    * Higher BW = faster but shorter range
    * Higher CR = more error correction but slower
-   * 
+   *
    * Example calculations:
    * - SF7, BW125kHz, CR4/5: ~5470 bps
    * - SF12, BW125kHz, CR4/5: ~293 bps
-   * 
+   *
    * Note: This is theoretical maximum. Actual throughput is lower due to:
    * - Preamble overhead
    * - Header overhead
    * - KISS protocol framing
    * - Listen-before-talk delays
    * - Retransmissions
-   * 
+   *
    * @returns {void}
    * @private
    */
@@ -1609,65 +1718,74 @@ export class RNodeInterface extends Interface {
       const sf = this.rSf ?? this.sf;
       const bw = this.rBandwidth ?? this.bandwidth;
       const cr = this.rCr ?? this.cr;
-      
+
       // Validate parameters
       if (sf < 7 || sf > 12) {
-        rnsLog(`Invalid spreading factor ${sf} for bitrate calculation`, LogLevel.WARNING);
+        rnsLog(
+          `Invalid spreading factor ${sf} for bitrate calculation`,
+          LogLevel.WARNING,
+        );
         return;
       }
-      
+
       if (bw <= 0) {
-        rnsLog(`Invalid bandwidth ${bw} for bitrate calculation`, LogLevel.WARNING);
+        rnsLog(
+          `Invalid bandwidth ${bw} for bitrate calculation`,
+          LogLevel.WARNING,
+        );
         return;
       }
-      
+
       if (cr < 5 || cr > 8) {
-        rnsLog(`Invalid coding rate ${cr} for bitrate calculation`, LogLevel.WARNING);
+        rnsLog(
+          `Invalid coding rate ${cr} for bitrate calculation`,
+          LogLevel.WARNING,
+        );
         return;
       }
-      
+
       // Calculate symbol rate: BW / (2^SF)
       const symbolRate = bw / Math.pow(2, sf);
-      
+
       // Calculate bit rate per symbol: SF bits per symbol
       const bitsPerSymbol = sf;
-      
+
       // Calculate coding rate factor: 4 / (4 + CR)
       // CR is the denominator, so CR=5 means 4/5, CR=6 means 4/6, etc.
       const codingRateFactor = 4 / (4 + cr);
-      
+
       // Calculate theoretical bitrate
       const theoreticalBitrate = symbolRate * bitsPerSymbol * codingRateFactor;
-      
+
       // Apply overhead factor (typically 80% efficiency with headers/preamble)
       const overheadFactor = 0.8;
       const effectiveBitrate = Math.floor(theoreticalBitrate * overheadFactor);
-      
+
       // Update bitrate property
       this.bitrate = effectiveBitrate;
-      
+
       rnsLog(
         `RNode ${this.name} bitrate updated: ${this.bitrate} bps ` +
-        `(SF=${sf}, BW=${bw/1000}kHz, CR=4/${cr})`,
-        LogLevel.DEBUG
+          `(SF=${sf}, BW=${bw / 1000}kHz, CR=4/${cr})`,
+        LogLevel.DEBUG,
       );
     } catch (error) {
       rnsLog(
         `Error calculating bitrate for ${this.name}: ${(error as Error).message}`,
-        LogLevel.WARNING
+        LogLevel.WARNING,
       );
     }
   }
 
   /**
    * Starts frame timeout monitoring.
-   * 
+   *
    * Monitors for incomplete KISS frames that never receive FEND terminator.
    * If a frame is started but not completed within frameTimeoutMs, the frame
    * is discarded and buffer is reset.
-   * 
+   *
    * Self-scheduling job that runs continuously while interface is active.
-   * 
+   *
    * @returns {void}
    * @private
    */
@@ -1676,7 +1794,7 @@ export class RNodeInterface extends Interface {
     if (this.frameTimeout) {
       clearTimeout(this.frameTimeout);
     }
-    
+
     // Schedule frame timeout check
     this.frameTimeout = setTimeout(() => {
       this.checkFrameTimeout();
@@ -1685,37 +1803,37 @@ export class RNodeInterface extends Interface {
 
   /**
    * Checks for incomplete frames that have timed out.
-   * 
+   *
    * If command buffer has data but hasn't been completed within timeout period,
    * assumes frame was corrupted or incomplete and resets the buffer.
-   * 
+   *
    * Self-schedules next check.
-   * 
+   *
    * @returns {void}
    * @private
    */
   private checkFrameTimeout(): void {
     const now = Date.now();
-    
+
     // Check if we have an incomplete frame that has timed out
     if (this.commandBuffer.length > 0 && this.lastFrameTime > 0) {
       const frameAge = now - this.lastFrameTime;
-      
+
       if (frameAge > this.frameTimeoutMs) {
         rnsLog(
           `RNode ${this.name} incomplete frame timeout (${frameAge}ms), ` +
-          `discarding ${this.commandBuffer.length} bytes`,
-          LogLevel.WARNING
+            `discarding ${this.commandBuffer.length} bytes`,
+          LogLevel.WARNING,
         );
-        
+
         // Reset frame state
         this.commandBuffer = Buffer.alloc(0);
-        this.currentCommand = 0xFE; // CMD_UNKNOWN
+        this.currentCommand = 0xfe; // CMD_UNKNOWN
         this.commandEscape = false;
         this.lastFrameTime = 0;
       }
     }
-    
+
     // Self-schedule next check if interface is online
     if (this.online && this.connection) {
       this.startFrameTimeoutMonitoring();
@@ -1724,13 +1842,13 @@ export class RNodeInterface extends Interface {
 
   /**
    * Starts heartbeat monitoring to detect unresponsive device.
-   * 
+   *
    * Monitors device responsiveness by tracking time since last received frame.
    * If no frames received within heartbeatTimeoutMs, assumes device is
    * unresponsive and triggers reconnection.
-   * 
+   *
    * Self-scheduling job that runs continuously while interface is active.
-   * 
+   *
    * @returns {void}
    * @private
    */
@@ -1739,10 +1857,10 @@ export class RNodeInterface extends Interface {
     if (this.heartbeatInterval) {
       clearInterval(this.heartbeatInterval);
     }
-    
+
     // Update last heartbeat
     this.lastHeartbeat = Date.now();
-    
+
     // Schedule heartbeat checks every 10 seconds
     this.heartbeatInterval = setInterval(() => {
       this.checkHeartbeat();
@@ -1751,32 +1869,32 @@ export class RNodeInterface extends Interface {
 
   /**
    * Checks if device has responded recently.
-   * 
+   *
    * If no response received within heartbeatTimeoutMs, assumes device
    * is offline or unresponsive and initiates reconnection.
-   * 
+   *
    * @returns {void}
    * @private
    */
   private checkHeartbeat(): void {
     const now = Date.now();
     const timeSinceHeartbeat = now - this.lastHeartbeat;
-    
+
     if (timeSinceHeartbeat > this.heartbeatTimeoutMs) {
       rnsLog(
         `RNode ${this.name} heartbeat timeout (${timeSinceHeartbeat}ms since last response)`,
-        LogLevel.WARNING
+        LogLevel.WARNING,
       );
-      
+
       // Mark interface offline
       this.online = false;
-      
+
       // Trigger reconnection if enabled
       if (this.shouldReconnect && !this.reconnecting) {
-        this.reconnect().catch(err => {
+        this.reconnect().catch((err) => {
           rnsLog(
             `Reconnect after heartbeat timeout failed: ${err.message}`,
-            LogLevel.DEBUG
+            LogLevel.DEBUG,
           );
         });
       }
@@ -1785,10 +1903,10 @@ export class RNodeInterface extends Interface {
 
   /**
    * Stops all timeout monitoring.
-   * 
+   *
    * Clears frame timeout and heartbeat monitoring timers.
    * Called when interface is being detached or going offline.
-   * 
+   *
    * @returns {void}
    * @private
    */
@@ -1797,7 +1915,7 @@ export class RNodeInterface extends Interface {
       clearTimeout(this.frameTimeout);
       this.frameTimeout = undefined;
     }
-    
+
     if (this.heartbeatInterval) {
       clearInterval(this.heartbeatInterval);
       this.heartbeatInterval = undefined;
@@ -1806,10 +1924,10 @@ export class RNodeInterface extends Interface {
 
   /**
    * Updates heartbeat timestamp.
-   * 
+   *
    * Called whenever any valid frame is received from device,
    * indicating device is responsive.
-   * 
+   *
    * @returns {void}
    * @private
    */
@@ -1819,16 +1937,16 @@ export class RNodeInterface extends Interface {
 
   /**
    * Detects platform capabilities based on platform and MCU identifiers.
-   * 
+   *
    * Different RNode hardware platforms have different capabilities:
    * - ESP32: Display, Bluetooth, battery monitoring, temperature sensor
    * - AVR (1284P): Basic LoRa only
    * - AVR (2560): Basic LoRa only
    * - NRF52: Bluetooth, battery monitoring
-   * 
+   *
    * Sets capability flags and readable platform/MCU names.
    * Called after platform and MCU are detected.
-   * 
+   *
    * @returns {void}
    * @private
    */
@@ -1838,44 +1956,44 @@ export class RNodeInterface extends Interface {
     this.hasBluetooth = false;
     this.hasBattery = false;
     this.hasTemperature = false;
-    
+
     // Detect platform capabilities
     if (this.platform === RNodeInterface.PLATFORM_ESP32) {
-      this.platformName = 'ESP32';
+      this.platformName = "ESP32";
       this.hasDisplay = true;
       this.hasBluetooth = true;
       this.hasBattery = true;
       this.hasTemperature = true;
-      
+
       if (this.mcu === RNodeInterface.MCU_ESP32) {
-        this.mcuName = 'ESP32';
+        this.mcuName = "ESP32";
       }
     } else if (this.platform === RNodeInterface.PLATFORM_AVR) {
-      this.platformName = 'AVR';
-      
+      this.platformName = "AVR";
+
       if (this.mcu === RNodeInterface.MCU_1284P) {
-        this.mcuName = 'ATmega1284P';
+        this.mcuName = "ATmega1284P";
       } else if (this.mcu === RNodeInterface.MCU_2560) {
-        this.mcuName = 'ATmega2560';
+        this.mcuName = "ATmega2560";
       }
     } else if (this.platform === RNodeInterface.PLATFORM_NRF52) {
-      this.platformName = 'NRF52';
+      this.platformName = "NRF52";
       this.hasBluetooth = true;
       this.hasBattery = true;
-      
+
       if (this.mcu === RNodeInterface.MCU_NRF52) {
-        this.mcuName = 'NRF52840';
+        this.mcuName = "NRF52840";
       }
     } else {
       this.platformName = `Unknown (0x${(this.platform ?? 0).toString(16)})`;
       this.mcuName = `Unknown (0x${(this.mcu ?? 0).toString(16)})`;
     }
-    
+
     rnsLog(
       `RNode ${this.name} platform detected: ${this.platformName} / ${this.mcuName}`,
-      LogLevel.DEBUG
+      LogLevel.DEBUG,
     );
-    
+
     if (this.hasDisplay) {
       rnsLog(`  - Display support available`, LogLevel.DEBUG);
     }
@@ -1892,7 +2010,7 @@ export class RNodeInterface extends Interface {
 
   /**
    * Gets the platform name.
-   * 
+   *
    * @returns {string} Human-readable platform name
    */
   getPlatformName(): string {
@@ -1901,7 +2019,7 @@ export class RNodeInterface extends Interface {
 
   /**
    * Gets the MCU name.
-   * 
+   *
    * @returns {string} Human-readable MCU name
    */
   getMcuName(): string {
@@ -1910,7 +2028,7 @@ export class RNodeInterface extends Interface {
 
   /**
    * Checks if device has display support.
-   * 
+   *
    * @returns {boolean} True if device has display
    */
   hasDisplaySupport(): boolean {
@@ -1919,7 +2037,7 @@ export class RNodeInterface extends Interface {
 
   /**
    * Checks if device has Bluetooth support.
-   * 
+   *
    * @returns {boolean} True if device has Bluetooth
    */
   hasBluetoothSupport(): boolean {
@@ -1928,7 +2046,7 @@ export class RNodeInterface extends Interface {
 
   /**
    * Checks if device has battery monitoring.
-   * 
+   *
    * @returns {boolean} True if device has battery monitoring
    */
   hasBatteryMonitoring(): boolean {
@@ -1937,7 +2055,7 @@ export class RNodeInterface extends Interface {
 
   /**
    * Checks if device has temperature sensor.
-   * 
+   *
    * @returns {boolean} True if device has temperature sensor
    */
   hasTemperatureSensor(): boolean {
@@ -1946,7 +2064,7 @@ export class RNodeInterface extends Interface {
 
   /**
    * Gets battery level if available.
-   * 
+   *
    * @returns {number | undefined} Battery level (0-255) or undefined if not available
    */
   getBatteryLevel(): number | undefined {
@@ -1955,7 +2073,7 @@ export class RNodeInterface extends Interface {
 
   /**
    * Gets device temperature if available.
-   * 
+   *
    * @returns {number | undefined} Temperature in Celsius or undefined if not available
    */
   getTemperature(): number | undefined {
@@ -1964,7 +2082,7 @@ export class RNodeInterface extends Interface {
 
   /**
    * Gets battery state code.
-   * 
+   *
    * @returns {number} Battery state constant (BATTERY_STATE_*)
    */
   getBatteryState(): number {
@@ -1973,25 +2091,25 @@ export class RNodeInterface extends Interface {
 
   /**
    * Gets human-readable battery state string.
-   * 
+   *
    * @returns {string} Battery state: "Unknown", "Discharging", "Charging", or "Charged"
    */
   getBatteryStateString(): string {
     switch (this.rBatteryState) {
       case RNodeInterface.BATTERY_STATE_CHARGED:
-        return 'Charged';
+        return "Charged";
       case RNodeInterface.BATTERY_STATE_CHARGING:
-        return 'Charging';
+        return "Charging";
       case RNodeInterface.BATTERY_STATE_DISCHARGING:
-        return 'Discharging';
+        return "Discharging";
       default:
-        return 'Unknown';
+        return "Unknown";
     }
   }
 
   /**
    * Gets battery charge percentage.
-   * 
+   *
    * @returns {number} Battery charge percentage (0-100)
    */
   getBatteryPercent(): number {
@@ -1999,12 +2117,48 @@ export class RNodeInterface extends Interface {
   }
 
   /**
+   * Gets the RSSI of the last received packet.
+   *
+   * @returns {number | undefined} RSSI in dB or undefined if not available
+   */
+  getLastRssi(): number | undefined {
+    return this.rStatRssi;
+  }
+
+  /**
+   * Gets the SNR of the last received packet.
+   *
+   * @returns {number | undefined} SNR or undefined if not available
+   */
+  getLastSnr(): number | undefined {
+    return this.rStatSnr;
+  }
+
+  /**
+   * Gets the current noise floor.
+   *
+   * @returns {number | undefined} Noise floor in dB or undefined if not available
+   */
+  getNoiseFloor(): number | undefined {
+    return this.rNoiseFloor;
+  }
+
+  /**
+   * Gets the current RSSI reading.
+   *
+   * @returns {number | undefined} Current RSSI in dB or undefined if not available
+   */
+  getCurrentRssi(): number | undefined {
+    return this.rCurrentRssi;
+  }
+
+  /**
    * Sets the announce rate target for this interface.
-   * 
+   *
    * Called by Transport layer to configure rate limiting for announces.
    * The interface can use this information to prioritize traffic or
    * adjust transmission scheduling.
-   * 
+   *
    * @param {number} rateTarget - Target announce rate (announces per time unit)
    * @returns {void}
    */
@@ -2012,13 +2166,13 @@ export class RNodeInterface extends Interface {
     this.announceRateTarget = rateTarget;
     rnsLog(
       `RNode ${this.name} announce rate target set to ${rateTarget}`,
-      LogLevel.DEBUG
+      LogLevel.DEBUG,
     );
   }
 
   /**
    * Gets the current announce rate target.
-   * 
+   *
    * @returns {number | undefined} Current announce rate target or undefined if not set
    */
   getAnnounceRateTarget(): number | undefined {
@@ -2028,7 +2182,7 @@ export class RNodeInterface extends Interface {
   /**
    * Legacy method for backward compatibility.
    * Calls initRadio() to perform full initialization sequence.
-   * 
+   *
    * @deprecated Use initRadio() instead
    * @private
    */
@@ -2036,206 +2190,370 @@ export class RNodeInterface extends Interface {
     await this.initRadio();
   }
 
-
-
   /**
-   * Process KISS data from RNode device - handles both data frames and command responses
+   * Process KISS data from RNode device - extracts frames from chunk queue.
+   * 
+   * This is the KISS handler that exclusively:
+   * - Shifts chunks from chunkQueue (no one else can shift)
+   * - Maintains the frame buffer (framedata) exclusively
+   * - Extracts complete frames and pushes to frameQueue
+   * 
+   * Process:
+   * 1. Shift chunk from chunkQueue and append to frame buffer
+   * 2. Extract all complete frames (data between FEND markers)
+   * 3. KISS-unescape frames and push to frameQueue
+   * 4. Schedule processCompleteFrame if frames are ready
+   * 5. Schedule next processKISSData if more chunks queued
    */
-  private processKISSData(chunk: Buffer): void {
-    for (const byte of chunk) {
-      if (byte === KISS.FEND) {
-        // End of frame - process if we have data
-        if (this.commandBuffer.length > 0) {
-          this.processCompleteFrame();
-          this.commandBuffer = Buffer.alloc(0);
-          this.currentCommand = 0xFE;
-          this.commandEscape = false;
-          this.lastFrameTime = 0; // Frame completed, reset timeout
-          this.updateHeartbeat(); // Device is responsive
+  private processKISSData(): void {
+    // Prevent concurrent execution (defensive, shouldn't happen in single-threaded Node.js)
+    if (this.processingKISS) {
+      return;
+    }
+
+    this.processingKISS = true;
+
+    try {
+      // C.1: Shift chunk from queue and append to frame buffer
+      const chunk = this.chunkQueue.shift();
+      if (!chunk) {
+        return; // Queue empty, nothing to process
+      }
+
+      this.framedata = Buffer.concat([this.framedata, chunk]);
+
+      // C.2: Extract all complete frames (up to FEND)
+      let fendIndex = this.framedata.indexOf(KISS.FEND);
+      while (fendIndex >= 0) {
+        // Extract frame (everything before FEND, excluding FEND itself)
+        const frame = this.framedata.subarray(0, fendIndex);
+
+        // Remove frame and FEND from buffer, keep everything after FEND
+        this.framedata = Buffer.from(this.framedata.subarray(fendIndex + 1));
+
+        // KISS-unescape and push to frame queue
+        if (frame.length > 0) {
+          const unescapedFrame = this.kiss.unescape(frame);
+          this.frameQueue.push(unescapedFrame);
         }
-        continue;
+
+        // Check for more FENDs in the buffer
+        fendIndex = this.framedata.indexOf(KISS.FEND);
       }
 
-      // Handle escape sequences
-      if (byte === KISS.FESC) {
-        this.commandEscape = true;
-        continue;
+      // C.3: If frames are ready, trigger frame processing
+      if (this.frameQueue.length > 0) {
+        setImmediate(() => this.processCompleteFrame());
       }
 
-      let actualByte = byte;
-      if (this.commandEscape) {
-        if (byte === KISS.TFEND) {
-          actualByte = KISS.FEND;
-        } else if (byte === KISS.TFESC) {
-          actualByte = KISS.FESC;
-        }
-        this.commandEscape = false;
+      // If more chunks in queue, continue processing
+      if (this.chunkQueue.length > 0) {
+        setImmediate(() => this.processKISSData());
       }
-
-      // First byte is command
-      if (this.commandBuffer.length === 0) {
-        this.currentCommand = actualByte;
-        this.lastFrameTime = Date.now(); // Start tracking frame timeout
-      } else {
-        this.commandBuffer = Buffer.concat([this.commandBuffer, Buffer.from([actualByte])]);
-      }
+    } finally {
+      this.processingKISS = false;
     }
   }
 
   /**
-   * Process a complete KISS frame based on command type
+   * Process complete KISS frames from the frame queue.
+   * 
+   * Processes all frames currently in frameQueue. Each frame has already been
+   * KISS-unescaped by processKISSData, so it's ready for command interpretation.
+   * 
+   * Takes no parameters - reads directly from frameQueue which is populated by
+   * the KISS handler.
    */
   private processCompleteFrame(): void {
-    const cmd = this.currentCommand;
-    const data = this.commandBuffer;
+    // Process all frames in queue
+    while (this.frameQueue.length > 0) {
+      const frame = this.frameQueue.shift()!;
 
-    if (cmd === KISS.CMD_DATA && data.length > 0) {
-      // Data frame - forward to application
-      this.processIncoming(data);
-    } else if (cmd === KISS.CMD_READY) {
-      rnsLog(`RNode ${this.name} reports ready`, LogLevel.DEBUG);
-      // Process any queued packets
-      this.processQueue();
-    } else if (cmd === KISS.CMD_FREQUENCY && data.length === 4) {
-      this.rFrequency = (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
-      rnsLog(`RNode ${this.name} reports frequency ${this.rFrequency / 1000000} MHz`, LogLevel.DEBUG);
-    } else if (cmd === KISS.CMD_BANDWIDTH && data.length === 4) {
-      this.rBandwidth = (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
-      rnsLog(`RNode ${this.name} reports bandwidth ${this.rBandwidth / 1000} kHz`, LogLevel.DEBUG);
-    } else if (cmd === KISS.CMD_TXPOWER && data.length === 1) {
-      this.rTxPower = data[0];
-      rnsLog(`RNode ${this.name} reports TX power ${this.rTxPower} dBm`, LogLevel.DEBUG);
-    } else if (cmd === KISS.CMD_SF && data.length === 1) {
-      this.rSf = data[0];
-      rnsLog(`RNode ${this.name} reports spreading factor ${this.rSf}`, LogLevel.DEBUG);
-    } else if (cmd === KISS.CMD_CR && data.length === 1) {
-      this.rCr = data[0];
-      rnsLog(`RNode ${this.name} reports coding rate ${this.rCr}`, LogLevel.DEBUG);
-    } else if (cmd === KISS.CMD_RADIO_STATE && data.length === 1) {
-      this.rState = data[0];
-      if (this.rState) {
-        rnsLog(`RNode ${this.name} radio is online`, LogLevel.DEBUG);
-      } else {
-        rnsLog(`RNode ${this.name} radio is offline`, LogLevel.DEBUG);
+      if (frame.length === 0) {
+        continue; // Skip empty frames
       }
-    } else if (cmd === KISS.CMD_RADIO_LOCK && data.length === 1) {
-      this.rLock = data[0];
-    } else if (cmd === KISS.CMD_STAT_RX && data.length === 4) {
-      this.rStatRx = (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
-    } else if (cmd === KISS.CMD_STAT_TX && data.length === 4) {
-      this.rStatTx = (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
-    } else if (cmd === KISS.CMD_STAT_RSSI && data.length === 1) {
-      this.rStatRssi = data[0] - 157; // RSSI_OFFSET
-    } else if (cmd === KISS.CMD_STAT_SNR && data.length === 1) {
-      // Convert to signed byte then multiply by 0.25
-      this.rStatSnr = (data[0] > 127 ? data[0] - 256 : data[0]) * 0.25;
-    } else if (cmd === KISS.CMD_FW_VERSION && data.length === 2) {
-      this.majVersion = data[0];
-      this.minVersion = data[1];
-      rnsLog(`RNode ${this.name} firmware v${this.majVersion}.${this.minVersion}`, LogLevel.DEBUG);
-      this.validateFirmware();
-    } else if (cmd === KISS.CMD_PLATFORM && data.length === 1) {
-      this.platform = data[0];
-      // If we have both platform and MCU, detect capabilities
-      if (this.mcu !== undefined) {
-        this.detectPlatformCapabilities();
+
+      const cmd = frame[0];
+      const data = Buffer.from(frame.subarray(1));
+
+      // Update heartbeat timestamp
+      this.updateHeartbeat();
+
+    switch (cmd) {
+      case KISS.CMD_DATA:
+        if (data.length > 0) {
+          // Data frame - forward to application
+          this.processIncoming(data);
+        }
+        break;
+
+      case KISS.CMD_READY:
+        rnsLog(`RNode ${this.name} reports ready`, LogLevel.DEBUG);
+        // Process any queued packets
+        // TODO: check impact, maybe we need to report ready state somewhere
+        this.processQueue();
+        break;
+
+      case KISS.CMD_FREQUENCY:
+        if (data.length === 4) {
+          this.rFrequency =
+            (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
+          rnsLog(
+            `RNode ${this.name} reports frequency ${this.rFrequency / 1000000} MHz`,
+            LogLevel.DEBUG,
+          );
+        }
+        break;
+
+      case KISS.CMD_BANDWIDTH:
+        if (data.length === 4) {
+          this.rBandwidth =
+            (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
+          rnsLog(
+            `RNode ${this.name} reports bandwidth ${this.rBandwidth / 1000} kHz`,
+            LogLevel.DEBUG,
+          );
+        }
+        break;
+
+      case KISS.CMD_TXPOWER:
+        if (data.length === 1) {
+          this.rTxPower = data[0];
+          rnsLog(
+            `RNode ${this.name} reports TX power ${this.rTxPower} dBm`,
+            LogLevel.DEBUG,
+          );
+        }
+        break;
+
+      case KISS.CMD_SF:
+        if (data.length === 1) {
+          this.rSf = data[0];
+          rnsLog(
+            `RNode ${this.name} reports spreading factor ${this.rSf}`,
+            LogLevel.DEBUG,
+          );
+        }
+        break;
+
+      case KISS.CMD_CR:
+        if (data.length === 1) {
+          this.rCr = data[0];
+          rnsLog(
+            `RNode ${this.name} reports coding rate ${this.rCr}`,
+            LogLevel.DEBUG,
+          );
+        }
+        break;
+
+      case KISS.CMD_RADIO_STATE:
+        if (data.length === 1) {
+          this.rState = data[0];
+          if (this.rState) {
+            rnsLog(`RNode ${this.name} radio is online`, LogLevel.DEBUG);
+          } else {
+            rnsLog(`RNode ${this.name} radio is offline`, LogLevel.DEBUG);
+          }
+        }
+        break;
+
+      case KISS.CMD_RADIO_LOCK:
+        if (data.length === 1) {
+          this.rLock = data[0];
+        }
+        break;
+
+      case KISS.CMD_STAT_RX:
+        if (data.length === 4) {
+          this.rStatRx =
+            (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
+        }
+        break;
+
+      case KISS.CMD_STAT_TX:
+        if (data.length === 4) {
+          this.rStatTx =
+            (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
+        }
+        break;
+
+      case KISS.CMD_STAT_RSSI:
+        if (data.length === 1) {
+          this.rStatRssi = data[0] - 157; // RSSI_OFFSET
+        }
+        break;
+
+      case KISS.CMD_STAT_SNR:
+        if (data.length === 1) {
+          // Convert to signed byte then multiply by 0.25
+          this.rStatSnr = (data[0] > 127 ? data[0] - 256 : data[0]) * 0.25;
+        }
+        break;
+
+      case KISS.CMD_FW_VERSION:
+        if (data.length === 2) {
+          this.majVersion = data[0];
+          this.minVersion = data[1];
+          rnsLog(
+            `RNode ${this.name} firmware v${this.majVersion}.${this.minVersion}`,
+            LogLevel.DEBUG,
+          );
+          this.validateFirmware();
+        }
+        break;
+
+      case KISS.CMD_PLATFORM:
+        if (data.length === 1) {
+          this.platform = data[0];
+          // If we have both platform and MCU, detect capabilities
+          if (this.mcu !== undefined) {
+            this.detectPlatformCapabilities();
+          }
+        }
+        break;
+
+      case KISS.CMD_MCU:
+        if (data.length === 1) {
+          this.mcu = data[0];
+          // If we have both platform and MCU, detect capabilities
+          if (this.platform !== undefined) {
+            this.detectPlatformCapabilities();
+          }
+        }
+        break;
+
+      case KISS.CMD_ST_ALOCK:
+        if (data.length === 2) {
+          const at = (data[0] << 8) | data[1];
+          this.rStAlock = at / 100.0;
+          rnsLog(
+            `RNode ${this.name} short-term airtime limit ${this.rStAlock}%`,
+            LogLevel.DEBUG,
+          );
+        }
+        break;
+
+      case KISS.CMD_LT_ALOCK:
+        if (data.length === 2) {
+          const at = (data[0] << 8) | data[1];
+          this.rLtAlock = at / 100.0;
+          rnsLog(
+            `RNode ${this.name} long-term airtime limit ${this.rLtAlock}%`,
+            LogLevel.DEBUG,
+          );
+        }
+        break;
+
+      case KISS.CMD_STAT_CHTM:
+        if (data.length === 11) {
+          const ats = (data[0] << 8) | data[1];
+          const atl = (data[2] << 8) | data[3];
+          const cus = (data[4] << 8) | data[5];
+          const cul = (data[6] << 8) | data[7];
+          const crs = data[8];
+          const nfl = data[9];
+          this.rAirtimeShort = ats / 100.0;
+          this.rAirtimeLong = atl / 100.0;
+          this.rChannelLoadShort = cus / 100.0;
+          this.rChannelLoadLong = cul / 100.0;
+          this.rCurrentRssi = crs - 157; // RSSI_OFFSET
+          this.rNoiseFloor = nfl - 157; // RSSI_OFFSET
+        }
+        break;
+
+      case KISS.CMD_STAT_BAT:
+        if (data.length === 1) {
+          this.rBattery = data[0];
+        } else if (data.length === 2) {
+          // Extended battery state with state + percentage
+          this.rBatteryState = data[0];
+          this.rBatteryPercent = data[1];
+          rnsLog(
+            `RNode ${this.name} battery: ${this.getBatteryStateString()} (${this.rBatteryPercent}%)`,
+            LogLevel.DEBUG,
+          );
+        }
+        break;
+
+      case KISS.CMD_STAT_TEMP:
+        if (data.length === 1) {
+          this.rTemperature = data[0];
+        }
+        break;
+
+      case KISS.CMD_FB_READ:
+        if (data.length > 0) {
+          this.rFramebuffer = data;
+          this.rFramebufferLatency = Date.now() - this.rFramebufferReadtime;
+          rnsLog(
+            `RNode ${this.name} framebuffer read (${data.length} bytes, latency ${this.rFramebufferLatency}ms)`,
+            LogLevel.DEBUG,
+          );
+        }
+        break;
+
+      case KISS.CMD_DISP_READ:
+        if (data.length > 0) {
+          this.rDisp = data;
+          this.rDispLatency = Date.now() - this.rDispReadtime;
+          rnsLog(
+            `RNode ${this.name} display read (${data.length} bytes, latency ${this.rDispLatency}ms)`,
+            LogLevel.DEBUG,
+          );
+        }
+        break;
+
+      case KISS.CMD_ERROR:
+        if (data.length === 1) {
+          const errorCode = data[0];
+          const errorNames: Record<number, string> = {
+            [KISS.ERROR_INITRADIO]: "INITRADIO",
+            [KISS.ERROR_TXFAILED]: "TXFAILED",
+            [KISS.ERROR_EEPROM_LOCKED]: "EEPROM_LOCKED",
+            [KISS.ERROR_QUEUE_FULL]: "QUEUE_FULL",
+            [KISS.ERROR_MEMORY_LOW]: "MEMORY_LOW",
+            [KISS.ERROR_MODEM_TIMEOUT]: "MODEM_TIMEOUT",
+          };
+          const errorName = errorNames[errorCode] || `UNKNOWN(${errorCode})`;
+          rnsLog(`RNode ${this.name} error: ${errorName}`, LogLevel.ERROR);
+          this.online = false;
+        }
+        break;
+
+      case KISS.CMD_DETECT:
+        if (data.length === 1) {
+          if (data[0] === KISS.DETECT_RESP) {
+            this.detected = true;
+            rnsLog(`RNode ${this.name} detected`, LogLevel.DEBUG);
+          } else {
+            this.detected = false;
+          }
+        }
+        break;
       }
-    } else if (cmd === KISS.CMD_MCU && data.length === 1) {
-      this.mcu = data[0];
-      // If we have both platform and MCU, detect capabilities
-      if (this.platform !== undefined) {
-        this.detectPlatformCapabilities();
-      }
-    } else if (cmd === KISS.CMD_ST_ALOCK && data.length === 2) {
-      const at = (data[0] << 8) | data[1];
-      this.rStAlock = at / 100.0;
-      rnsLog(`RNode ${this.name} short-term airtime limit ${this.rStAlock}%`, LogLevel.DEBUG);
-    } else if (cmd === KISS.CMD_LT_ALOCK && data.length === 2) {
-      const at = (data[0] << 8) | data[1];
-      this.rLtAlock = at / 100.0;
-      rnsLog(`RNode ${this.name} long-term airtime limit ${this.rLtAlock}%`, LogLevel.DEBUG);
-    } else if (cmd === KISS.CMD_STAT_CHTM && data.length === 11) {
-      const ats = (data[0] << 8) | data[1];
-      const atl = (data[2] << 8) | data[3];
-      const cus = (data[4] << 8) | data[5];
-      const cul = (data[6] << 8) | data[7];
-      const crs = data[8];
-      const nfl = data[9];
-      this.rAirtimeShort = ats / 100.0;
-      this.rAirtimeLong = atl / 100.0;
-      this.rChannelLoadShort = cus / 100.0;
-      this.rChannelLoadLong = cul / 100.0;
-      this.rCurrentRssi = crs - 157; // RSSI_OFFSET
-      this.rNoiseFloor = nfl - 157; // RSSI_OFFSET
-    } else if (cmd === KISS.CMD_STAT_BAT && data.length === 1) {
-      this.rBattery = data[0];
-    } else if (cmd === KISS.CMD_STAT_BAT && data.length === 2) {
-      // Extended battery state with state + percentage
-      this.rBatteryState = data[0];
-      this.rBatteryPercent = data[1];
-      rnsLog(
-        `RNode ${this.name} battery: ${this.getBatteryStateString()} (${this.rBatteryPercent}%)`,
-        LogLevel.DEBUG
-      );
-    } else if (cmd === KISS.CMD_STAT_TEMP && data.length === 1) {
-      this.rTemperature = data[0];
-    } else if (cmd === KISS.CMD_FB_READ && data.length > 0) {
-      this.rFramebuffer = data;
-      this.rFramebufferLatency = Date.now() - this.rFramebufferReadtime;
-      rnsLog(
-        `RNode ${this.name} framebuffer read (${data.length} bytes, latency ${this.rFramebufferLatency}ms)`,
-        LogLevel.DEBUG
-      );
-    } else if (cmd === KISS.CMD_DISP_READ && data.length > 0) {
-      this.rDisp = data;
-      this.rDispLatency = Date.now() - this.rDispReadtime;
-      rnsLog(
-        `RNode ${this.name} display read (${data.length} bytes, latency ${this.rDispLatency}ms)`,
-        LogLevel.DEBUG
-      );
-    } else if (cmd === KISS.CMD_ERROR && data.length === 1) {
-      const errorCode = data[0];
-      const errorNames: Record<number, string> = {
-        [KISS.ERROR_INITRADIO]: 'INITRADIO',
-        [KISS.ERROR_TXFAILED]: 'TXFAILED',
-        [KISS.ERROR_EEPROM_LOCKED]: 'EEPROM_LOCKED',
-        [KISS.ERROR_QUEUE_FULL]: 'QUEUE_FULL',
-        [KISS.ERROR_MEMORY_LOW]: 'MEMORY_LOW',
-        [KISS.ERROR_MODEM_TIMEOUT]: 'MODEM_TIMEOUT'
-      };
-      const errorName = errorNames[errorCode] || `UNKNOWN(${errorCode})`;
-      rnsLog(`RNode ${this.name} error: ${errorName}`, LogLevel.ERROR);
-      this.online = false;
-    } else if (cmd === KISS.CMD_DETECT && data.length === 1) {
-      if (data[0] === KISS.DETECT_RESP) {
-        this.detected = true;
-        rnsLog(`RNode ${this.name} detected`, LogLevel.DEBUG);
-      } else {
-        this.detected = false;
-      }
-    }
+    } // end while loop
   }
 
   /**
    * Processes incoming data packets received on this sub-interface's channel.
-   * 
+   *
    * Called by parent RNodeMultiInterface after demultiplexing KISS frames based
    * on sub-interface index. Forwards packet to Transport layer with this sub-interface
    * as the source.
-   * 
+   *
    * Data flow:
-   * RNode radio → parent serial → parent.processIncoming → [demux by index] → 
+   * RNode radio → parent serial → parent.processIncoming → [demux by index] →
    * sub.processIncoming → Transport.inbound
-   * 
+   *
    * Note: Uses parent.owner (equivalent to parent.transport) for forwarding, as the
    * parent manages the Transport registration.
-   * 
+   *
    * @param {Buffer} data - The received packet data (already KISS-decoded and demuxed)
    * @returns {void}
    */
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
-    this.emit('data', data);
+    this.emit("data", data);
   }
 
   /**
@@ -2263,35 +2581,36 @@ export class RNodeInterface extends Interface {
 
   /**
    * Processes outgoing data packets for transmission via the RNode.
-   * 
+   *
    * Frames data using KISS protocol and writes to serial port for radio transmission.
    * Packet is encapsulated in KISS frame with CMD_DATA command byte.
-   * 
+   *
    * Processing steps:
    * 1. Check if interface is online and serial port is open
    * 2. Escape data using KISS protocol (FEND→FESC+TFEND, FESC→FESC+TFESC)
    * 3. Build KISS frame: FEND + CMD_DATA + escaped_payload + FEND
    * 4. Write frame to serial port
    * 5. Update transmit byte counter (txb)
-   * 
+   *
    * KISS framing:
    * - Start: FEND (0xC0)
    * - Command: CMD_DATA (0x00) for normal packet transmission
    * - Payload: Data with FEND and FESC bytes escaped
    * - End: FEND (0xC0)
-   * 
+   *
    * Escape rules applied to payload:
    * - 0xC0 (FEND) → 0xDB 0xDC (FESC + TFEND)
    * - 0xDB (FESC) → 0xDB 0xDD (FESC + TFESC)
-   * 
+   *
    * Data flow:
    * Transport.outbound → processOutgoing → KISS frame → serial → RNode radio
-   * 
+   *
    * @param {Buffer} data - The packet data to transmit
    * @returns {void}
    */
   processOutgoing(data: Buffer): void {
-    if (!this.online || !this.connection || !this.connection.isConnected()) return;
+    if (!this.online || !this.connection || !this.connection.isConnected())
+      return;
 
     // Flow control: queue packet if interface not ready
     if (!this.interfaceReady) {
@@ -2313,26 +2632,35 @@ export class RNodeInterface extends Interface {
           }
         }
       }
-      
+
       // If flow control enabled, mark interface as busy until CMD_READY received
       if (this.flowControl) {
         this.interfaceReady = false;
       }
-      
+
       rnsLog(`RNode ${this.name} sending ${data.length} bytes`, LogLevel.DEBUG);
       const frame = this.kiss.encode(data);
-      rnsLog(`RNode ${this.name} KISS frame is ${frame.length} bytes`, LogLevel.DEBUG);
-      
+      rnsLog(
+        `RNode ${this.name} KISS frame is ${frame.length} bytes`,
+        LogLevel.DEBUG,
+      );
+
       // Write to connection
-      this.connection.write(frame).catch(err => {
-        rnsLog(`Error transmitting via RNode ${this.name}: ${err.message}`, LogLevel.ERROR);
+      this.connection.write(frame).catch((err) => {
+        rnsLog(
+          `Error transmitting via RNode ${this.name}: ${err.message}`,
+          LogLevel.ERROR,
+        );
         this.online = false;
         this.interfaceReady = true; // Reset on error
       });
-      
+
       this.txb += data.length;
     } catch (e) {
-      rnsLog(`Error transmitting via RNode: ${(e as Error).message}`, LogLevel.ERROR);
+      rnsLog(
+        `Error transmitting via RNode: ${(e as Error).message}`,
+        LogLevel.ERROR,
+      );
       this.online = false;
       this.interfaceReady = true; // Reset on error
     }
@@ -2340,18 +2668,18 @@ export class RNodeInterface extends Interface {
 
   /**
    * Sends device detection sequence to identify RNode and query firmware/platform info.
-   * 
+   *
    * Detection sequence sends:
    * - CMD_DETECT with DETECT_REQ
    * - CMD_FW_VERSION query
    * - CMD_PLATFORM query
    * - CMD_MCU query
-   * 
+   *
    * Device responds with same commands containing the requested information.
    */
   private detect(): void {
     if (!this.connection || !this.connection.isConnected()) return;
-    
+
     const detectSequence = Buffer.from([
       KISS.FEND,
       KISS.CMD_DETECT,
@@ -2365,29 +2693,32 @@ export class RNodeInterface extends Interface {
       KISS.FEND,
       KISS.CMD_MCU,
       0x00,
-      KISS.FEND
+      KISS.FEND,
     ]);
-    
-    this.connection.write(detectSequence).catch(err => {
-      rnsLog(`Error sending detection sequence: ${err.message}`, LogLevel.ERROR);
+
+    this.connection.write(detectSequence).catch((err) => {
+      rnsLog(
+        `Error sending detection sequence: ${err.message}`,
+        LogLevel.ERROR,
+      );
     });
   }
 
   /**
    * Validates that firmware version meets minimum requirements.
-   * 
+   *
    * Required firmware version: 1.52 or higher
    * Logs error and marks firmware as invalid if version is too old.
    */
   private validateFirmware(): void {
     const REQUIRED_FW_VER_MAJ = 1;
     const REQUIRED_FW_VER_MIN = 52;
-    
+
     if (!this.majVersion || !this.minVersion) {
       this.firmwareOk = false;
       return;
     }
-    
+
     if (this.majVersion > REQUIRED_FW_VER_MAJ) {
       this.firmwareOk = true;
     } else if (this.majVersion === REQUIRED_FW_VER_MAJ) {
@@ -2399,89 +2730,117 @@ export class RNodeInterface extends Interface {
     } else {
       this.firmwareOk = false;
     }
-    
+
     if (!this.firmwareOk) {
       rnsLog(
         `RNode ${this.name} firmware v${this.majVersion}.${this.minVersion} is too old. ` +
-        `Required: v${REQUIRED_FW_VER_MAJ}.${REQUIRED_FW_VER_MIN} or higher`,
-        LogLevel.ERROR
+          `Required: v${REQUIRED_FW_VER_MAJ}.${REQUIRED_FW_VER_MIN} or higher`,
+        LogLevel.ERROR,
       );
-      rnsLog('Please update your RNode firmware with rnodeconf', LogLevel.ERROR);
+      rnsLog(
+        "Please update your RNode firmware with rnodeconf",
+        LogLevel.ERROR,
+      );
       this.online = false;
     } else {
-      rnsLog(`RNode ${this.name} firmware v${this.majVersion}.${this.minVersion} validated`, LogLevel.DEBUG);
+      rnsLog(
+        `RNode ${this.name} firmware v${this.majVersion}.${this.minVersion} validated`,
+        LogLevel.DEBUG,
+      );
     }
   }
 
   /**
    * Validates that the radio configuration matches what was requested.
-   * 
+   *
    * Compares configured parameters with values reported by the device:
    * - Frequency (±100 Hz tolerance)
    * - Bandwidth (exact match)
    * - TX Power (exact match)
    * - Spreading Factor (exact match)
    * - Radio State (exact match)
-   * 
+   *
    * @returns true if all parameters match, false otherwise
    */
   private validateRadioState(): boolean {
-    rnsLog(`Validating radio configuration for ${this.name}...`, LogLevel.VERBOSE);
-    
+    rnsLog(
+      `Validating radio configuration for ${this.name}...`,
+      LogLevel.VERBOSE,
+    );
+
     this.validcfg = true;
-    
+
     // Check frequency (allow ±100 Hz tolerance)
-    if (this.rFrequency !== undefined && Math.abs(this.frequency - this.rFrequency) > 100) {
-      rnsLog(`Frequency mismatch: configured ${this.frequency} Hz, device reports ${this.rFrequency} Hz`, LogLevel.ERROR);
+    if (
+      this.rFrequency !== undefined &&
+      Math.abs(this.frequency - this.rFrequency) > 100
+    ) {
+      rnsLog(
+        `Frequency mismatch: configured ${this.frequency} Hz, device reports ${this.rFrequency} Hz`,
+        LogLevel.ERROR,
+      );
       this.validcfg = false;
     }
-    
+
     // Check bandwidth
     if (this.rBandwidth !== undefined && this.bandwidth !== this.rBandwidth) {
-      rnsLog(`Bandwidth mismatch: configured ${this.bandwidth} Hz, device reports ${this.rBandwidth} Hz`, LogLevel.ERROR);
+      rnsLog(
+        `Bandwidth mismatch: configured ${this.bandwidth} Hz, device reports ${this.rBandwidth} Hz`,
+        LogLevel.ERROR,
+      );
       this.validcfg = false;
     }
-    
+
     // Check TX power
     if (this.rTxPower !== undefined && this.txpower !== this.rTxPower) {
-      rnsLog(`TX power mismatch: configured ${this.txpower} dBm, device reports ${this.rTxPower} dBm`, LogLevel.ERROR);
+      rnsLog(
+        `TX power mismatch: configured ${this.txpower} dBm, device reports ${this.rTxPower} dBm`,
+        LogLevel.ERROR,
+      );
       this.validcfg = false;
     }
-    
+
     // Check spreading factor
     if (this.rSf !== undefined && this.sf !== this.rSf) {
-      rnsLog(`Spreading factor mismatch: configured ${this.sf}, device reports ${this.rSf}`, LogLevel.ERROR);
+      rnsLog(
+        `Spreading factor mismatch: configured ${this.sf}, device reports ${this.rSf}`,
+        LogLevel.ERROR,
+      );
       this.validcfg = false;
     }
-    
+
     // Check radio state
-    if (this.rState !== undefined && this.rState !== 1) { // 1 = RADIO_STATE_ON
-      rnsLog(`Radio state mismatch: expected online, device reports ${this.rState}`, LogLevel.ERROR);
+    if (this.rState !== undefined && this.rState !== 1) {
+      // 1 = RADIO_STATE_ON
+      rnsLog(
+        `Radio state mismatch: expected online, device reports ${this.rState}`,
+        LogLevel.ERROR,
+      );
       this.validcfg = false;
     }
-    
+
     if (!this.validcfg) {
       rnsLog(
         `Radio configuration validation failed for ${this.name}. ` +
-        'Ensure your hardware supports the configured parameters.',
-        LogLevel.ERROR
+          "Ensure your hardware supports the configured parameters.",
+        LogLevel.ERROR,
       );
     } else {
       rnsLog(`Radio configuration validated for ${this.name}`, LogLevel.DEBUG);
-      
+
       // Update bitrate with validated parameters
       this.updateBitrate();
     }
-    
+
     return this.validcfg;
   }
 
   /**
    * Detaches the interface and closes the connection.
-   * 
+   *
    * Disables automatic reconnection and closes the PhysicalConnection.
    * Should be called when interface is being removed or system is shutting down.
-   * 
+   *
    * @returns {Promise<void>}
    */
   async detach(): Promise<void> {
@@ -2491,10 +2850,10 @@ export class RNodeInterface extends Interface {
 
     // Stop timeout monitoring
     this.stopTimeoutMonitoring();
-    
+
     // Stop display updates if running
     this.stopDisplayUpdates();
-    
+
     // Stop ID beacon timer if running
     this.stopIdBeacon();
 
@@ -2507,28 +2866,37 @@ export class RNodeInterface extends Interface {
       clearTimeout(this.reconnectionTimeout);
       this.reconnectionTimeout = undefined;
     }
-    
+
     if (this.connection) {
       rnsLog(`Detaching RNode ${this.name}`, LogLevel.DEBUG);
-      
+
       // Send leave command to notify device
       await this.leave();
-      
+
       try {
         // Close with 10 second timeout for RNode
         await Promise.race([
           this.connection.close(),
-          new Promise((_, reject) => 
-            setTimeout(() => reject(new Error('RNode detach timeout - forcing close')), 10000)
-          )
+          new Promise((_, reject) =>
+            setTimeout(
+              () => reject(new Error("RNode detach timeout - forcing close")),
+              10000,
+            ),
+          ),
         ]);
-        
-        rnsLog(`RNode ${this.name} connection closed successfully`, LogLevel.DEBUG);
+
+        rnsLog(
+          `RNode ${this.name} connection closed successfully`,
+          LogLevel.DEBUG,
+        );
       } catch (e) {
-        rnsLog(`Error while closing connection for ${this.name}: ${(e as Error).message}`, LogLevel.WARNING);
-        
+        rnsLog(
+          `Error while closing connection for ${this.name}: ${(e as Error).message}`,
+          LogLevel.WARNING,
+        );
+
         // On timeout, try to force close the underlying port
-        if (e instanceof Error && e.message.includes('timeout')) {
+        if (e instanceof Error && e.message.includes("timeout")) {
           try {
             // Access the underlying port and force close if it exists
             const serialConn = this.connection as any;
@@ -2536,10 +2904,16 @@ export class RNodeInterface extends Interface {
               await new Promise<void>((resolve) => {
                 serialConn.port.close(() => resolve());
               });
-              rnsLog(`RNode ${this.name} port force-closed after timeout`, LogLevel.WARNING);
+              rnsLog(
+                `RNode ${this.name} port force-closed after timeout`,
+                LogLevel.WARNING,
+              );
             }
           } catch (forceErr) {
-            rnsLog(`Failed to force-close port: ${(forceErr as Error).message}`, LogLevel.ERROR);
+            rnsLog(
+              `Failed to force-close port: ${(forceErr as Error).message}`,
+              LogLevel.ERROR,
+            );
           }
         }
       } finally {
@@ -2551,10 +2925,10 @@ export class RNodeInterface extends Interface {
 
   /**
    * Returns a string representation of the interface for logging and debugging.
-   * 
+   *
    * Format: "RNodeInterface[name:port]"
    * Example: "RNodeInterface[rnode0:/dev/ttyUSB0]"
-   * 
+   *
    * @returns {string} Human-readable interface identifier
    */
   toString(): string {

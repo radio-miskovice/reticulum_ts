@@ -6,6 +6,14 @@
       "approve": true,
       "matchCommandLine": true
     },
-    "npx @mermaid-js": true
+    "npx @mermaid-js": true,
+    "/^node c:\\\\Users\\\\jvavruska\\\\dev\\\\@reticulum\\\\reticulum-ts\\\\tst\\\\rnode\\\\tst\\\\rnode\\\\rnode-command-test\\.js$/": {
+      "approve": true,
+      "matchCommandLine": true
+    },
+    "/^\\$env:NODE_OPTIONS=''; node c:\\\\Users\\\\jvavruska\\\\dev\\\\@reticulum\\\\reticulum-ts\\\\tst\\\\rnode\\\\tst\\\\rnode\\\\rnode-command-test\\.js 2>&1 \\| Select-Object -First 100$/": {
+      "approve": true,
+      "matchCommandLine": true
+    }
   }
 }
