@@ -528,13 +528,15 @@ export class Reticulum {
     this.__loadConfig();
     this.__applyConfig();
     
-    // Start async initialization in background
-    // LocalInterface may fail (port in use) - handled gracefully by falling back to client mode
-    this.__startLocalInterface().catch(error => {
-      rnsLog(`Failed to start local interface: ${(error as Error).message}`, LogLevel.ERROR);
-      if (Reticulum.panicOnInterfaceError) {
-        throw error;
-      }
+    // Schedule async interface initialization in next tick to avoid async in constructor
+    // This allows constructor to complete synchronously
+    setImmediate(() => {
+      this.__initializeAllInterfaces().catch(error => {
+        rnsLog(`Failed to initialize interfaces: ${(error as Error).message}`, LogLevel.ERROR);
+        if (Reticulum.panicOnInterfaceError) {
+          throw error;
+        }
+      });
     });
 
     // Register signal handlers for graceful shutdown
@@ -811,6 +813,25 @@ loglevel = 4
   }
 
   /**
+   * Initializes all interfaces in the correct order:
+   * 1. LocalInterface (for shared instance communication) - always first
+   * 2. All other configured interfaces - batch initialized concurrently via Transport
+   * 
+   * This method is called via setImmediate() from constructor to avoid async in constructor.
+   * 
+   * @private
+   * @returns {Promise<void>} Promise that resolves when all interfaces are initialized
+   * @throws {Error} If critical initialization fails
+   */
+  private async __initializeAllInterfaces(): Promise<void> {
+    // Step 1: Initialize LocalInterface first (shared instance communication)
+    await this.__startLocalInterface();
+    
+    // Step 2: Collect and batch-initialize all other interfaces via Transport
+    await this.__bringUpInterfaces();
+  }
+
+  /**
    * Starts the local interface for shared instance communication.
    * Attempts to start as server first, falls back to client mode if port is occupied,
    * and finally runs as standalone if both fail.
@@ -861,7 +882,6 @@ loglevel = 4
         // Set up RPC control channel for shared instance
         this.__setupRpcServer();
         
-        this.__bringUpInterfaces();
         this.__jobs();
       } catch (e) {
         rnsLog(
@@ -915,7 +935,6 @@ loglevel = 4
               LogLevel.WARNING
             );
             this.isStandaloneInstance = true;
-            this.__bringUpInterfaces();
             this.__jobs();
           }
         }
@@ -923,24 +942,27 @@ loglevel = 4
     } else {
       this.isStandaloneInstance = true;
       rnsLog(`Running as standalone instance`, LogLevel.VERBOSE);
-      this.__bringUpInterfaces();
       this.__jobs();
     }
   }
 
   /**
    * Loads and initializes all interfaces defined in the [interfaces] configuration section.
-   * Validates each interface configuration against its schema and registers with Transport.
+   * Validates each interface configuration against its schema, collects them into an array,
+   * and passes to Transport for concurrent batch initialization.
    * Skips disabled interfaces and handles errors per panicOnInterfaceError setting.
    * 
    * @private
-   * @returns {void}
+   * @returns {Promise<void>} Promise that resolves when all interfaces are initialized
    */
-  private __bringUpInterfaces(): void {
+  private async __bringUpInterfaces(): Promise<void> {
     if (this.isSharedInstance || this.isStandaloneInstance) {
       rnsLog("Bringing up system interfaces...", LogLevel.VERBOSE);
       const interfacesSection = Reticulum.config?.getSection("interfaces");
       if (interfacesSection) {
+        // Collect all validated interface configurations
+        const interfaceConfigs: Array<{type: string, config: any}> = [];
+        
         for (const [name, interfaceConfigValue] of interfacesSection) {
           try {
             // 1. Get the interface subsection (must be a ConfigObj)
@@ -984,14 +1006,11 @@ loglevel = 4
             // 7. Add interface name to config
             validatedConfig.name = name;
 
-            // 8. Hand off to Transport for async creation and initialization
-            // Transport handles all error logging and reporting
-            Transport.getInstance().registerInterface(
-              normalizedType,
-              validatedConfig,
-              this.ifacSalt,
-              Reticulum.panicOnInterfaceError
-            );
+            // 8. Collect for batch initialization
+            interfaceConfigs.push({
+              type: normalizedType,
+              config: validatedConfig
+            });
           } catch (error) {
             rnsLog(
               `Configuration validation error for interface [${name}]: ${(error as Error).message}`,
@@ -1001,6 +1020,15 @@ loglevel = 4
               throw error;
             }
           }
+        }
+        
+        // 9. Hand off all collected configs to Transport for concurrent initialization
+        if (interfaceConfigs.length > 0) {
+          await Transport.getInstance().registerInterfaces(
+            interfaceConfigs,
+            this.ifacSalt,
+            Reticulum.panicOnInterfaceError
+          );
         }
       }
     }

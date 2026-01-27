@@ -3802,6 +3802,72 @@ export class Transport {
   }
 
   /**
+   * Batch register and initialize multiple interfaces concurrently.
+   * 
+   * This method handles concurrent initialization of all provided interfaces,
+   * allowing them to start in parallel for faster startup time. Individual
+   * interface errors are logged but don't stop other interfaces from initializing
+   * (unless panicOnInterfaceError is true, in which case it throws after all complete).
+   * 
+   * @param interfaceConfigs - Array of {type, config} objects for interfaces to create
+   * @param ifacSalt - Salt for IFAC key derivation (from Reticulum instance)
+   * @param panicOnInterfaceError - Whether to panic on any interface error
+   * @returns Promise that resolves when all interfaces are initialized
+   * @throws Error if panicOnInterfaceError is true and any interface failed
+   */
+  async registerInterfaces(
+    interfaceConfigs: Array<{type: string, config: any}>,
+    ifacSalt: Buffer = IFAC_SALT,
+    panicOnInterfaceError: boolean = false
+  ): Promise<void> {
+    rnsLog(`Initializing ${interfaceConfigs.length} interfaces concurrently...`, LogLevel.VERBOSE);
+    
+    const startCount = this.interfaces.length;
+    const errors: Array<{name: string, type: string, error: Error}> = [];
+    
+    // Create array of promises for concurrent initialization
+    const initPromises = interfaceConfigs.map(({type, config}) =>
+      this.registerInterface(type, config, ifacSalt, false) // Never panic individually
+        .catch(error => {
+          // Collect error for later reporting
+          errors.push({
+            name: config.name,
+            type: type,
+            error: error as Error
+          });
+          rnsLog(
+            `Interface ${config.name} (${type}) failed to initialize: ${(error as Error).message}`,
+            LogLevel.ERROR
+          );
+        })
+    );
+    
+    // Wait for all interfaces to complete (success or failure)
+    await Promise.allSettled(initPromises);
+    
+    // Calculate actual successes
+    const successCount = this.interfaces.length - startCount;
+    const failureCount = interfaceConfigs.length - successCount;
+    
+    if (failureCount > 0) {
+      rnsLog(
+        `Interface initialization complete: ${successCount} succeeded, ${failureCount} failed`,
+        LogLevel.WARNING
+      );
+      
+      // If panic mode is enabled and there were failures, throw an error
+      if (panicOnInterfaceError) {
+        const failedNames = errors.map(e => e.name).join(', ');
+        throw new Error(
+          `panicOnInterfaceError is set and ${failureCount} interface(s) failed: ${failedNames}`
+        );
+      }
+    } else {
+      rnsLog(`Successfully initialized all ${successCount} interfaces`, LogLevel.VERBOSE);
+    }
+  }
+
+  /**
    * Detaches all interfaces in proper shutdown order.
    * 
    * Detaches regular interfaces first, then local clients, and finally
