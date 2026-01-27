@@ -49,7 +49,7 @@ import { Reticulum } from "./Reticulum";
 import { Channel, LinkChannelOutlet } from "./Channel";
 import { Token, hkdf, exportPublicBytes, publicKeyFromBytes, truncatedHash as cryptoTruncatedHash, TOKEN_OVERHEAD, AES128_BLOCKSIZE, HASHLENGTH, HASH_BYTES, SIG_BYTES } from "./Cryptography";
 import { rnsLog, LogLevel, prettyHexrep } from "./RNS";
-import { MTU, HEADER_MINSIZE, HEADER_MAXSIZE, IFAC_MIN_SIZE } from "./Constants";
+import { MTU, HEADER_MINSIZE, HEADER_MAXSIZE, IFAC_MIN_SIZE, DEFAULT_PER_HOP_TIMEOUT } from "./Constants";
 import { Interface } from "./interfaces/Interface";
 
 /**
@@ -163,8 +163,7 @@ export class Link extends EventEmitter {
   static readonly STALE_FACTOR = 2;
   static readonly STALE_TIME = Link.STALE_FACTOR * Link.KEEPALIVE;
   static readonly WATCHDOG_MAX_SLEEP = 5;
-  static readonly ESTABLISHMENT_TIMEOUT_PER_HOP =
-    Reticulum.DEFAULT_PER_HOP_TIMEOUT;
+  static readonly ESTABLISHMENT_TIMEOUT_PER_HOP = DEFAULT_PER_HOP_TIMEOUT;
 
   // Link mode configuration
   static readonly ENABLED_MODES = [Mode.AES256_CBC];

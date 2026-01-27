@@ -100,9 +100,17 @@ export class ConfigObj extends Map<string, ConfigValue> {
           this.set(currentSectionName, currentSection);
         }
       } else if (currentSection !== undefined) {
-        const [key, value] = parseKeyValueLine(line);
+        const [key, rawValue] = parseKeyValueLine(line);
         const target = currentSubsection || currentSection;
-        target.set(key, value);
+        
+        // Check for multiline value (triple quotes)
+        if (rawValue.startsWith('"""') || rawValue.startsWith("'''")) {
+          const result = parseMultilineValue(rawValue, lines, i);
+          target.set(key, result.value);
+          i = result.newIndex;
+        } else {
+          target.set(key, rawValue);
+        }
       } else {
         throw new Error(`Key-value pair found outside of section: (line ${i + 1}) ${line}`);
       }
@@ -225,6 +233,56 @@ function parseKeyValueLine(line: string): [string, string] {
     .replace(/[-\s]/g, '_'); // keys are case-insensitive and dashes/spaces become underscores
   const value = line.substring(separatorIndex + 1).trim();
   return [key, value];
+}
+
+/**
+ * Parse a multiline value enclosed in triple quotes (""" or ''')
+ * Similar to Python configobj's _multiline() method
+ * @param firstLineValue The value portion of the first line (starts with triple quotes)
+ * @param lines All lines from the config file
+ * @param currentIndex Current line index
+ * @returns Object with the parsed value and new index
+ */
+function parseMultilineValue(
+  firstLineValue: string,
+  lines: string[],
+  currentIndex: number
+): { value: string; newIndex: number } {
+  const quot = firstLineValue.substring(0, 3); // """ or '''
+  const afterQuotes = firstLineValue.substring(3); // Content after opening quotes
+  
+  // Check if closing triple quote is on the same line
+  const closingQuotePos = afterQuotes.indexOf(quot);
+  if (closingQuotePos !== -1) {
+    // Single line triple quote: """value"""
+    // Extract content between the quotes
+    const value = afterQuotes.substring(0, closingQuotePos);
+    return { value, newIndex: currentIndex };
+  }
+  
+  // Multi-line case: continue reading until we find the closing triple quote
+  let newValue = afterQuotes;
+  const maxLine = lines.length - 1;
+  let i = currentIndex;
+  
+  while (i < maxLine) {
+    i++;
+    const line = lines[i]; // Use original line, not trimmed
+    
+    if (line.indexOf(quot) === -1) {
+      // No closing quote on this line, add it to the value
+      newValue += '\n' + line;
+    } else {
+      // Found the closing quote - extract content before it
+      const quotePos = line.indexOf(quot);
+      const finalContent = line.substring(0, quotePos);
+      newValue += '\n' + finalContent;
+      return { value: newValue, newIndex: i };
+    }
+  }
+  
+  // Reached end of file without finding closing quote
+  throw new Error(`Multiline value not closed: missing closing ${quot} starting at line ${currentIndex + 1}`);
 }
 
 /**

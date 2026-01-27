@@ -36,16 +36,17 @@ import * as os from "os";
 import * as path from "path";
 import * as fs from "fs";
 import * as net from "net";
+import { DEFAULT_PER_HOP_TIMEOUT } from "./Constants";
 
 import { Identity } from "./Identity";
 import { Transport, PathTableIndex } from "./Transport";
 import * as Cryptography from "./Cryptography";
-import { Interface, IFMode } from "./interfaces/Interface";
+import { Interface } from "./interfaces/Interface";
 // import * as RNS from "./RNS";
 import { ConfigObj } from "./vendor/config_object";
 import { LogLevel, rnsLog, setLoglevel } from "./RNS";
 import { ValidateSection, LoggingSchema, ReticulumSchema, InterfaceSchemas, CommonInterfaceSchema, validateConfig, ValidatedConfig } from "./ConfigSchema";
-import { IFAC_SALT, IFAC_MIN_SIZE, MTU, HEADER_MINSIZE, HEADER_MAXSIZE, MDU } from "./Constants";
+import { IFAC_SALT, MTU } from "./Constants";
 import { LocalServerInterface, LocalClientInterface } from "./interfaces/LocalInterface";
 
 export let loglevel = LogLevel.NOTICE;
@@ -201,7 +202,7 @@ export class Reticulum {
    * Default timeout for each hop in a multi-hop path (6 seconds).
    * Used when specific interface timeout cannot be determined.
    */
-  static readonly DEFAULT_PER_HOP_TIMEOUT = 6;
+  static readonly DEFAULT_PER_HOP_TIMEOUT = DEFAULT_PER_HOP_TIMEOUT;
 
   /**
    * Resource cache lifetime in seconds (24 hours).

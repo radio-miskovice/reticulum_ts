@@ -344,17 +344,30 @@ export class Transport {
     cachePath: string,
     isConnectedToSharedInstance: boolean
   ) {
-    // Set instance properties
+    // Set instance properties synchronously
     this.storagepath = storagePath;
     this.cachepath = cachePath;
     this.isConnectedToSharedInstance = isConnectedToSharedInstance;
-    // this.jobsRunning = true;
-
+    
     rnsLog("Transport initializing...", LogLevel.VERBOSE);
-
+    
+    // Defer async initialization to next tick to avoid async in constructor
+    setImmediate(() => {
+      this.__initialize().catch(e => {
+        rnsLog(`Transport initialization failed: ${(e as Error).message}`, LogLevel.CRITICAL);
+      });
+    });
+  }
+  
+  /**
+   * Performs async initialization of Transport instance.
+   * Called via setImmediate from constructor to avoid async in constructor.
+   * @private
+   */
+  private async __initialize(): Promise<void> {
     // Initialize transport identity if not already done
     if (this.identity === undefined) {
-      const transportIdentityPath = path.join(storagePath, "transport_identity");
+      const transportIdentityPath = path.join(this.storagepath, "transport_identity");
       
       if (fs.existsSync(transportIdentityPath)) {
         this.identity = Identity.fromFile(transportIdentityPath);
@@ -370,8 +383,8 @@ export class Transport {
     }
 
     // Load packet hashlist from storage
-    const packetHashlistPath = path.join(storagePath, "packet_hashlist");
-    if (!isConnectedToSharedInstance) {
+    const packetHashlistPath = path.join(this.storagepath, "packet_hashlist");
+    if (!this.isConnectedToSharedInstance) {
       try {
         if (fs.existsSync(packetHashlistPath)) {
           const data = fs.readFileSync(packetHashlistPath);
@@ -386,22 +399,16 @@ export class Transport {
       }
     }
 
-    // Load path table asynchronously (requires getCachedPacket which is async)
-    if (!isConnectedToSharedInstance) {
-      this.loadPathTable().catch(e => {
-        rnsLog(`Error loading path table: ${(e as Error).message}`, LogLevel.ERROR);
-      });
-    }
-
     // Load path table and tunnel table asynchronously (requires getCachedPacket which is async)
-    if (!isConnectedToSharedInstance) {
-      this.loadPathTable().catch(e => {
-        rnsLog(`Error loading path table: ${(e as Error).message}`, LogLevel.ERROR);
-      });
-      
-      this.loadTunnelTable().catch(e => {
-        rnsLog(`Error loading tunnel table: ${(e as Error).message}`, LogLevel.ERROR);
-      });
+    if (!this.isConnectedToSharedInstance) {
+      await Promise.all([
+        this.loadPathTable().catch(e => {
+          rnsLog(`Error loading path table: ${(e as Error).message}`, LogLevel.ERROR);
+        }),
+        this.loadTunnelTable().catch(e => {
+          rnsLog(`Error loading tunnel table: ${(e as Error).message}`, LogLevel.ERROR);
+        })
+      ]);
     }
 
     // Create transport-specific control destinations

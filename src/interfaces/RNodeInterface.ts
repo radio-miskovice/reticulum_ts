@@ -268,8 +268,6 @@ export class RNodeInterface extends Interface {
   // Command response parsing state
   private framedata: Buffer = Buffer.alloc(0);
   private commandBuffer: Buffer = Buffer.alloc(0);
-  private currentCommand: number = 0xfe; // CMD_UNKNOWN
-  private commandEscape: boolean = false;
 
   // KISS data processing: chunk queue → frame buffer → frame queue
   private chunkQueue: Buffer[] = [];      // Raw chunks from serial (pushed by data handler)
@@ -1224,6 +1222,22 @@ export class RNodeInterface extends Interface {
   }
 
   /**
+   * Disables the radio transceiver.
+   *
+   * Sends CMD_RADIO_STATE command to power off the LoRa transceiver.
+   * Waits for device to acknowledge and report radio state.
+   *
+   * @returns {Promise<void>}
+   * @throws {Error} If radio disable command fails
+   * @private
+   */
+  private async disableRadio(): Promise<void> {
+    const data = Buffer.from([KISS.CMD_RADIO_STATE, 0x00]); // 0x00 = disable
+    await this.sendCommand(data);
+    rnsLog(`Radio transceiver disabled for ${this.name}`, LogLevel.DEBUG);
+  }
+
+  /**
    * Sends a hard reset command to the RNode device.
    *
    * Forces the device to restart, reinitializing all hardware and firmware.
@@ -1741,8 +1755,6 @@ export class RNodeInterface extends Interface {
 
         // Reset frame state
         this.commandBuffer = Buffer.alloc(0);
-        this.currentCommand = 0xfe; // CMD_UNKNOWN
-        this.commandEscape = false;
         this.lastFrameTime = 0;
       }
     }
@@ -2782,6 +2794,64 @@ export class RNodeInterface extends Interface {
 
     if (this.connection) {
       rnsLog(`Detaching RNode ${this.name}`, LogLevel.DEBUG);
+
+      // Disable radio transceiver first
+      try {
+        // Create a promise that resolves when we receive radio state response
+        const radioOffPromise = new Promise<void>((resolve, reject) => {
+          const timeout = setTimeout(() => {
+            reject(new Error("Radio disable timeout"));
+          }, 3000);
+
+          // Store the current rState to detect changes
+          const checkRadioState = () => {
+            if (this.rState !== undefined) {
+              clearTimeout(timeout);
+              if (this.rState === 0x00) {
+                rnsLog(
+                  `Radio transceiver disabled for ${this.name}`,
+                  LogLevel.DEBUG,
+                );
+                resolve();
+              } else {
+                rnsLog(
+                  `Radio transceiver failed to disable for ${this.name} (state: 0x${this.rState.toString(16)})`,
+                  LogLevel.ERROR,
+                );
+                reject(new Error("Radio failed to turn OFF"));
+              }
+            }
+          };
+
+          // Monitor rState changes by checking periodically
+          const interval = setInterval(() => {
+            if (this.rState === 0x00) {
+              clearInterval(interval);
+              clearTimeout(timeout);
+              rnsLog(
+                `Radio transceiver disabled for ${this.name}`,
+                LogLevel.DEBUG,
+              );
+              resolve();
+            }
+          }, 50);
+        });
+
+        // Send radio disable command
+        await this.disableRadio();
+
+        // Wait for radio to turn off (with 3 second timeout)
+        await radioOffPromise;
+
+        // Clear rState after successful disable
+        this.rState = undefined;
+      } catch (e) {
+        rnsLog(
+          `Failed to disable radio for ${this.name}: ${(e as Error).message}`,
+          LogLevel.WARNING,
+        );
+        // Continue with detachment even if radio disable fails
+      }
 
       // Send leave command to notify device
       await this.leave();

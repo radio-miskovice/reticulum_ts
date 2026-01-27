@@ -93,14 +93,17 @@ The RNode Interface architecture implements a three-tier hierarchy for flexible 
 
 **Key Methods**:
 - `constructor(config)`: Create interface with validated configuration
-- `initialize()`: Open connection and configure device
+- `initialize()`: Open connection and configure device (base class method)
+- `performInitialization()`: Protected async method for actual initialization work
 - `processOutgoing(data)`: Frame and transmit data via LoRa
 - `processIncoming(data)`: Receive and forward decoded packets
 - `detectCarrierType()`: Parse port string to determine connection type
 - `openPort()`: Establish physical connection based on carrier type
-- `configureDevice()`: Send KISS configuration commands to hardware
-- `parseKISSData(data)`: Process incoming bytes using KISS state machine
-- `detach()`: Close connection and cleanup resources
+- `initRadio()`: Configure RNode device via KISS commands
+- `processKISSData()`: Process incoming bytes using KISS state machine
+- `detach()`: Disable radio transceiver, send leave, close connection
+- `disableRadio()`: Send CMD_RADIO_STATE (0x00) to turn off radio
+- `leave()`: Send leave command before disconnect
 
 **Key Properties**:
 - `port`: Connection string (serial path, tcp://host:port, ble://name)
@@ -208,9 +211,11 @@ Application
     ↓
 Create RNodeInterface(config)
     ↓
-detectCarrierType() - Parse port string
+detectCarrierType() - Parse port string  
     ↓
-initialize()
+Call initialize() (base class)
+    ↓
+Calls performInitialization()
     ↓
 openPort() - Create PhysicalConnection
     ↓
@@ -218,20 +223,58 @@ Open serial/TCP/BLE connection
     ↓
 setupConnectionHandlers() - Register event handlers
     ↓
-configureDevice() - Send KISS commands:
-    ├─ CMD_FREQUENCY (4 bytes, big-endian)
-    ├─ CMD_BANDWIDTH (4 bytes, big-endian)
-    ├─ CMD_TXPOWER (1 byte)
-    ├─ CMD_SF (1 byte)
-    ├─ CMD_CR (1 byte)
-    └─ CMD_RADIO_STATE (ON)
+initRadio() - Detect device and configure:
+    ├─ detectDevice() - Send detect sequence
+    ├─ checkFirmwareVersion() - Validate firmware >= 1.52
+    ├─ setRadioParameters():
+    │   ├─ CMD_FREQUENCY (4 bytes, big-endian)
+    │   ├─ CMD_BANDWIDTH (4 bytes, big-endian)
+    │   ├─ CMD_TXPOWER (1 byte)
+    │   ├─ CMD_SF (1 byte)
+    │   └─ CMD_CR (1 byte)
+    ├─ enableRadio() - CMD_RADIO_STATE (0x01)
+    ├─ validateConfiguration()
+    ├─ startFrameTimeoutMonitoring()
+    └─ startHeartbeatMonitoring()
     ↓
-Wait for CMD_READY from device
-    ↓
-Set online = true
+Set online = true, interfaceReady = true
     ↓
 Ready for packet transmission
 ```
+
+### Shutdown Flow
+
+The shutdown sequence properly disables the radio transceiver before closing the connection:
+
+```
+Application calls detach()
+    ↓
+Set shouldReconnect = false, online = false
+    ↓
+Stop all monitoring timers:
+    ├─ stopTimeoutMonitoring()
+    ├─ stopDisplayUpdates()
+    └─ stopIdBeacon()
+    ↓
+Clear timeout handles
+    ↓
+Disable radio transceiver:
+    ├─ disableRadio() - Send CMD_RADIO_STATE (0x00)
+    ├─ Wait up to 3 seconds for response
+    ├─ Verify rState === 0x00 (radio OFF)
+    └─ Log error if radio fails to disable, but continue
+    ↓
+Send leave command:
+    └─ leave() - Notify device of disconnect
+    ↓
+Close connection with 10-second timeout
+    ↓
+Clear connection reference
+    ↓
+Interface detached, radio powered down
+```
+
+**Important**: Radio transceiver is properly disabled (powered off) during shutdown to prevent the device from continuing to transmit after the interface is closed. This was added to address hardware remaining on-air after detachment.
 
 ### Outbound Data Flow (Transmission)
 

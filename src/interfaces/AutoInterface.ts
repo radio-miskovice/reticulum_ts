@@ -668,7 +668,7 @@ export class AutoInterface extends Interface {
         }
 
         if (!multicastEchoReceived) {
-          rnsLog(`${this} No multicast echoes received on ${ifname}. The networking hardware or a firewall may be blocking multicast traffic.`, LogLevel.ERROR);
+          rnsLog(`${this} No multicast echoes received on ${ifname}. The networking hardware or a firewall may be blocking multicast traffic.`, LogLevel.DEBUG);
         }
       }
       

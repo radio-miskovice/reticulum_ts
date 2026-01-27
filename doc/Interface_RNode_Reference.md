@@ -363,31 +363,36 @@ const rnode = new RNodeInterface({
 
 ### Initialization
 
-#### async initialize(): Promise<void>
+#### protected async performInitialization(): Promise<void>
 
 Performs asynchronous initialization: opens connection, configures device, waits for ready.
 
 **Returns**: Promise<void> - Resolves when interface is online and ready
 
 **Process**:
-1. Detect carrier type from port string
-2. Open appropriate PhysicalConnection (Serial/TCP/BLE)
-3. Setup event handlers (data, disconnect, error, connect)
-4. Send KISS configuration commands:
-   - Set frequency (4 bytes, big-endian)
-   - Set bandwidth (4 bytes, big-endian)
-   - Set TX power (1 byte)
-   - Set spreading factor (1 byte)
-   - Set coding rate (1 byte)
-   - Enable radio (RADIO_STATE_ON)
-5. Wait for CMD_READY from device
-6. Set `online = true`
+1. Call `openPort()` which:
+   - Detects carrier type from port string
+   - Opens appropriate PhysicalConnection (Serial/TCP/BLE)
+   - Sets up event handlers (data, disconnect, error, connect)
+2. Calls `initRadio()` which:
+   - Detects device and validates firmware version
+   - Sends KISS configuration commands:
+     - Set frequency (4 bytes, big-endian)
+     - Set bandwidth (4 bytes, big-endian)
+     - Set TX power (1 byte)
+     - Set spreading factor (1 byte)
+     - Set coding rate (1 byte)
+     - Enable radio (CMD_RADIO_STATE with 0x01)
+   - Validates configuration
+   - Starts frame timeout and heartbeat monitoring
+   - Sets `online = true` and `interfaceReady = true`
 
 **Example**:
 ```typescript
 const rnode = new RNodeInterface({ name: 'rnode0', port: '/dev/ttyUSB0', ... });
+// Base class calls performInitialization() via initialize()
 try {
-  await rnode.initialize();
+  await rnode.initialize();  // Base class method
   console.log('RNode initialized successfully');
 } catch (error) {
   console.error('Initialization failed:', error);
@@ -396,14 +401,16 @@ try {
 
 **Throws**:
 - Error if connection cannot be opened
-- Error if device does not respond to configuration
-- Error if firmware version incompatible
+- Error if device does not respond to detection sequence
+- Error if firmware version incompatible (< 1.52)
+- Error if device configuration fails
 - Error if device not found or wrong port
 
 **Notes**:
-- Must be called before interface can transmit/receive
-- Called automatically by base Interface class
-- Implements `performInitialization()` abstract method
+- Protected method called by base Interface class `initialize()`
+- Must complete before interface can transmit/receive
+- Implements abstract method from Interface base class
+- Constructor is synchronous; all async work happens here
 
 ### Data Processing
 
@@ -467,28 +474,38 @@ rnode.processIncoming(receivedData);
 
 #### async detach(): Promise<void>
 
-Detaches interface and closes connection gracefully.
+Detaches interface and closes connection gracefully with proper hardware shutdown.
 
 **Returns**: Promise<void> - Resolves when connection closed
 
 **Process**:
 1. Set `shouldReconnect = false` to disable auto-reconnect
 2. Set `online = false`
-3. Close PhysicalConnection
-4. Clear connection reference
+3. Stop all monitoring timers (timeout, heartbeat, display, ID beacon)
+4. Clear all timeout handles
+5. **Disable radio transceiver**:
+   - Send CMD_RADIO_STATE with 0x00 (OFF)
+   - Wait up to 3 seconds for radio state confirmation
+   - Validate radio state is 0x00 (offline)
+   - Log error if radio fails to disable but continue
+6. Send leave command to notify device of disconnect
+7. Close PhysicalConnection with 10-second timeout
+8. Clear connection reference
 
 **Example**:
 ```typescript
 // Shutdown interface when no longer needed
 await rnode.detach();
-console.log('RNode detached');
+console.log('RNode detached, radio transceiver disabled');
 ```
 
 **Notes**:
 - Should be called before removing interface or shutting down
+- **Radio transceiver is properly disabled** before disconnect (new in current version)
 - Prevents automatic reconnection attempts
 - Closes underlying serial/TCP/BLE connection
 - Safe to call multiple times
+- Continues with cleanup even if radio disable fails or times out
 
 #### private async reconnect(): Promise<void>
 
@@ -622,26 +639,33 @@ this.sendKISSCommand(KISS.CMD_FREQUENCY, freqBytes);
 ```
 
 **Notes**:
-- Used during device configuration
+- Used during device configuration  
 - Automatically escapes data before framing
 - Writes to PhysicalConnection
 - No response waiting or validation
-- Internal method used by `configureDevice()`
+- Internal method used by `initRadio()`
 
 ### Device Configuration
 
-#### private async configureDevice(): Promise<void>
+#### private async initRadio(): Promise<void>
 
-Configures RNode device with LoRa parameters (internal method).
+Initializes and configures RNode device with LoRa parameters (internal method).
 
 **Configuration Sequence**:
-1. Send frequency (4 bytes, big-endian, Hz)
-2. Send bandwidth (4 bytes, big-endian, Hz)
-3. Send TX power (1 byte, dBm)
-4. Send spreading factor (1 byte, 7-12)
-5. Send coding rate (1 byte, 5-8)
-6. Enable radio (RADIO_STATE_ON)
-7. Wait for CMD_READY response
+1. **detectDevice()**: Send detect sequence, wait for response
+2. **checkFirmwareVersion()**: Validate firmware >= 1.52
+3. **setRadioParameters()**: Configure radio:
+   - Send frequency (4 bytes, big-endian, Hz)
+   - Send bandwidth (4 bytes, big-endian, Hz)
+   - Send TX power (1 byte, dBm)
+   - Send spreading factor (1 byte, 7-12)
+   - Send coding rate (1 byte, 5-8)
+4. **enableRadio()**: Turn on radio (CMD_RADIO_STATE with 0x01)
+5. **validateConfiguration()**: Check device accepted parameters
+6. **updateBitrate()**: Calculate effective bitrate
+7. **startFrameTimeoutMonitoring()**: Begin frame timeout checks
+8. **startHeartbeatMonitoring()**: Begin heartbeat monitoring
+9. Set `online = true` and `interfaceReady = true`
 
 **Timing**:
 - 10ms delay between commands
@@ -660,15 +684,15 @@ Spreading Factor: 9
 Coding Rate: 5 (4/5)
   → CMD: 0x05, Data: [0x05]
 Radio State: ON
-  → CMD: 0x09, Data: [0x01]
+  → CMD: 0x06, Data: [0x01]
 ```
 
 **Notes**:
-- Called automatically after connection opened
+- Called automatically by `performInitialization()` after connection opened
 - Multi-byte values sent in big-endian byte order
 - Sets `online = false` on error
-- Device responds with CMD_READY when ready
-- Internal method called by `openPort()`
+- Throws error on failure (firmware incompatible, device not responding, etc.)
+- Internal method called by `openPort()` sequence
 
 #### private detectCarrierType(): void
 
