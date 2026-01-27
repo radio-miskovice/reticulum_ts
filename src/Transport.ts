@@ -3784,6 +3784,11 @@ export class Transport {
     // 8. Add interface to Transport's registry
     this.interfaces.push(iface);
     
+    // 9. Wire up event listener to route incoming packets to Transport
+    iface.on('inbound', (data: Buffer) => {
+      this.inbound(data, iface);
+    });
+    
     rnsLog(`Started interface: ${config.name} (${interfaceType})`, LogLevel.VERBOSE);
     } catch (error) {
       const errorMsg = `Failed to register interface ${config.name} (${interfaceType}): ${(error as Error).message}`;

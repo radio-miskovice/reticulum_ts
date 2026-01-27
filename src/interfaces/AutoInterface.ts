@@ -982,7 +982,7 @@ export class AutoInterfacePeer extends Interface {
 
         this.rxb += _data.length;
         (this.parentInterface as AutoInterface).rxb += _data.length;
-        this.emit('data', _data);
+        this.emit('inbound', _data);
       }
     }
   }

@@ -439,7 +439,7 @@ export class Interface extends EventEmitter {
             
             setImmediate(() => {
               // Emit data event instead of calling transport.inbound directly
-              this.emit('data', selectedAnnouncePacket!.raw);
+              this.emit('inbound', selectedAnnouncePacket!.raw);
             });
           }
         }

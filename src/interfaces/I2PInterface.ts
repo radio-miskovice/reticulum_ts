@@ -1448,7 +1448,7 @@ export class I2PInterfacePeer extends Interface {
       this.parentInterface.rxb += data.length;
     }
 
-    this.emit('data', data);
+    this.emit('inbound', data);
   }
 
   /**

@@ -241,58 +241,6 @@ export class KISSRNodeFraming extends KISSFraming {
   }
 
   /**
-   * Set or query short-term airtime lock
-   * @param {number} percent Airtime limit percentage (0-100). 
-   *    Special value 0xFF to query current value.
-   * @returns {Buffer} Encoded KISS command buffer
-   */
-  setShortAirtimeLock(percent: number): Buffer {
-    // Encode as 16-bit value (percent * 100)
-    const value = percent === 0xFF ? 0xFFFF : Math.floor(percent * 100);
-    return Buffer.from([
-      KISSFraming.FEND,
-      KISS_CONSTANTS.CMD_ST_ALOCK,
-      (value >> 8) & 0xFF,
-      value & 0xFF,
-      KISSFraming.FEND
-    ]);
-  }
-
-  /**
-   * Set or query long-term airtime lock
-   * @param {number} percent Airtime limit percentage (0-100). 
-   *    Special value 0xFF to query current value.
-   * @returns {Buffer} Encoded KISS command buffer
-   */
-  setLongAirtimeLock(percent: number): Buffer {
-    // Encode as 16-bit value (percent * 100)
-    const value = percent === 0xFF ? 0xFFFF : Math.floor(percent * 100);
-    return Buffer.from([
-      KISSFraming.FEND,
-      KISS_CONSTANTS.CMD_LT_ALOCK,
-      (value >> 8) & 0xFF,
-      value & 0xFF,
-      KISSFraming.FEND
-    ]);
-  }
-
-  /**
-   * Query board/model ID
-   * @returns {Buffer} Encoded KISS command buffer
-   */
-  queryBoard(): Buffer {
-    return this.createCommand(KISS_CONSTANTS.CMD_BOARD, 0x00);
-  }
-
-  /**
-   * Detect RNode device
-   * @returns {Buffer} Encoded KISS command buffer 
-   */
-  detect(): Buffer {
-    return this.createCommand(KISS_CONSTANTS.CMD_DETECT);
-  }
-
-  /**
    * KISS-unescape data buffer
    * Reverses KISS escaping:
    * - FESC + TFESC -> FESC

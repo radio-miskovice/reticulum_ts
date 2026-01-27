@@ -510,7 +510,7 @@ export class KISSInterface extends Interface {
    */
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
-    this.emit('data', data);
+    this.emit('inbound', data);
   }
 
   /**

@@ -482,7 +482,7 @@ export class AX25KISSInterface extends Interface {
   private processIncoming(data: Buffer): void {
     // Data already decoded by middleware pipeline
     this.rxb += data.length;
-    this.emit('data', data);
+    this.emit('inbound', data);
   }
 
   /**

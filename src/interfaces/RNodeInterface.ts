@@ -572,6 +572,7 @@ export class RNodeInterface extends Interface {
   /**
    * Set short-time airtime limits.
    * @param {number} staLock airtime limit in percent (float, 0.0-100.0)
+   * 0.0 means no limit
    */
   async setAskShortAirtimeLimits(staLock: number): Promise<void> {
     staLock = staLock > 100 || staLock < 0 ? 0 : staLock * 100; // convert to int16 (x 0.01%)
@@ -584,6 +585,7 @@ export class RNodeInterface extends Interface {
   /**
    * Set long-time airtime limits.
    * @param {number} ltaLock airtime limit in percent (float, 0.0-100.0)
+   * 0.0 means no limit
    */
   async setAskLongAirtimeLimits(ltaLock: number): Promise<void> {
     ltaLock = ltaLock > 100 || ltaLock < 0 ? 0 : ltaLock * 100; // convert to int16 (x 0.01%)
@@ -619,7 +621,7 @@ export class RNodeInterface extends Interface {
       throw new Error("Connection not available");
     }
     try {
-      const frame = this.kiss.encode(data); // Wraps data in KISS frame and handles escaping
+      const frame = this.kiss.encode(data, true); // Wraps data in KISS frame and handles escaping
       await this.connection.write(frame);
       rnsLog(`Sent command 0x${frame[1].toString(16)}`, LogLevel.VERBOSE);
     } catch (error) {
@@ -1166,34 +1168,34 @@ export class RNodeInterface extends Interface {
 
     try {
       // Set frequency
-      await this.sendCommand(this.kiss.setFrequency(this.frequency));
+      await this.setAskFrequency(this.frequency);
       await this.delay(10);
 
       // Set bandwidth
-      await this.sendCommand(this.kiss.setBandwidth(this.bandwidth));
+      await this.setAskBandwidth(this.bandwidth)  ;
       await this.delay(10);
 
       // Set TX power
-      await this.sendCommand(this.kiss.setTXPower(this.txpower));
+      await this.setAskTxPower(this.txpower);
       await this.delay(10);
 
       // Set spreading factor
-      await this.sendCommand(this.kiss.setSpreadingFactor(this.sf));
+      await this.setAskSpreadingFactor(this.sf);
       await this.delay(10);
 
       // Set coding rate
-      await this.sendCommand(this.kiss.setCodingRate(this.cr));
+      await this.setAskCodingRate(this.cr);
       await this.delay(10);
 
       // Set short-term airtime lock if configured
       if (this.stAlock !== undefined) {
-        await this.setSTALock(this.stAlock);
+        await this.setAskShortAirtimeLimits(this.stAlock);
         await this.delay(10);
       }
 
       // Set long-term airtime lock if configured
       if (this.ltAlock !== undefined) {
-        await this.setLTALock(this.ltAlock);
+        await this.setAskLongAirtimeLimits(this.ltAlock);
         await this.delay(10);
       }
 
@@ -1216,92 +1218,9 @@ export class RNodeInterface extends Interface {
    * @private
    */
   private async enableRadio(): Promise<void> {
-    if (!this.connection) {
-      throw new Error("Connection not available");
-    }
-
-    rnsLog(`Enabling radio on ${this.name}...`, LogLevel.DEBUG);
-
-    try {
-      await this.sendCommand(this.kiss.setRadioState(true));
-      await this.delay(100);
-
-      rnsLog(`Radio enabled on ${this.name}`, LogLevel.DEBUG);
-    } catch (error) {
-      throw new Error(`Failed to enable radio: ${(error as Error).message}`);
-    }
-  }
-
-  /**
-   * Sets short-term airtime lock limit.
-   *
-   * Configures the percentage of airtime the device is allowed to use
-   * over a short time period (typically seconds). Used for regulatory
-   * compliance with duty cycle limits.
-   *
-   * @param {number} percent - Airtime limit as percentage (0-100)
-   * @returns {Promise<void>}
-   * @throws {Error} If command fails
-   * @private
-   */
-  private async setSTALock(percent: number): Promise<void> {
-    if (!this.connection) {
-      throw new Error("Connection not available");
-    }
-
-    // Convert percentage to integer (0-10000 represents 0.00-100.00%)
-    const at = Math.floor(percent * 100);
-    const c1 = (at >> 8) & 0xff;
-    const c2 = at & 0xff;
-
-    const data = KISS.escape(Buffer.from([c1, c2]));
-    const command = Buffer.concat([
-      Buffer.from([KISS.FEND, KISS.CMD_ST_ALOCK]),
-      data,
-      Buffer.from([KISS.FEND]),
-    ]);
-
-    await this.connection.write(command);
-    rnsLog(
-      `Set short-term airtime lock to ${percent}% for ${this.name}`,
-      LogLevel.DEBUG,
-    );
-  }
-
-  /**
-   * Sets long-term airtime lock limit.
-   *
-   * Configures the percentage of airtime the device is allowed to use
-   * over a long time period (typically hours). Used for regulatory
-   * compliance with duty cycle limits.
-   *
-   * @param {number} percent - Airtime limit as percentage (0-100)
-   * @returns {Promise<void>}
-   * @throws {Error} If command fails
-   * @private
-   */
-  private async setLTALock(percent: number): Promise<void> {
-    if (!this.connection) {
-      throw new Error("Connection not available");
-    }
-
-    // Convert percentage to integer (0-10000 represents 0.00-100.00%)
-    const at = Math.floor(percent * 100);
-    const c1 = (at >> 8) & 0xff;
-    const c2 = at & 0xff;
-
-    const data = KISS.escape(Buffer.from([c1, c2]));
-    const command = Buffer.concat([
-      Buffer.from([KISS.FEND, KISS.CMD_LT_ALOCK]),
-      data,
-      Buffer.from([KISS.FEND]),
-    ]);
-
-    await this.connection.write(command);
-    rnsLog(
-      `Set long-term airtime lock to ${percent}% for ${this.name}`,
-      LogLevel.DEBUG,
-    );
+    const data = Buffer.from([KISS.CMD_RADIO_STATE, 0x01]); // 0x01 = enable
+    await this.sendCommand(data);
+    rnsLog(`Radio transceiver enabled for ${this.name}`, LogLevel.DEBUG);
   }
 
   /**
@@ -1315,14 +1234,8 @@ export class RNodeInterface extends Interface {
    * @throws {Error} If command fails
    */
   async hardReset(): Promise<void> {
-    if (!this.connection || !this.connection.isConnected()) {
-      throw new Error("Connection not available for hard reset");
-    }
-
-    rnsLog(`Sending hard reset to ${this.name}`, LogLevel.WARNING);
-
     const command = Buffer.from([KISS.FEND, KISS.CMD_RESET, 0xf8, KISS.FEND]);
-    await this.connection.write(command);
+    await this.sendCommand(command);
 
     // Device will be offline for ~2.25 seconds
     this.online = false;
@@ -2553,7 +2466,7 @@ export class RNodeInterface extends Interface {
    */
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
-    this.emit("data", data);
+    this.emit("inbound", data);
   }
 
   /**
@@ -3419,7 +3332,7 @@ export class RNodeSubInterface extends Interface {
    */
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
-    this.parent.emit('data', data);
+    this.parent.emit('inbound', data);
   }
 
   /**

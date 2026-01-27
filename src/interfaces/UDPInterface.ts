@@ -217,7 +217,7 @@ export class UDPInterface extends Interface {
     this.rxb += data.length;
     try {
       // Emit data event for Transport to handle
-      this.emit('data', data);
+      this.emit('inbound', data);
     } catch (e) {
       rnsLog(
         `Error processing incoming UDP data: ${(e as Error).message}`,

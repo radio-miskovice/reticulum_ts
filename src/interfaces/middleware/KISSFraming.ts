@@ -34,8 +34,12 @@ export class KISSFraming implements FramingMiddleware {
   /**
    * Encode data with KISS framing
    */
-  encode(data: Buffer): Buffer {
-    const encoded: number[] = [KISSFraming.FEND, KISSFraming.CMD_DATA];
+  encode(data: Buffer, hasCommand: boolean = false): Buffer {
+    const encoded: number[] = [KISSFraming.FEND];
+    if(!hasCommand) {
+      // Prepend command byte for data frame
+      encoded.push(KISSFraming.CMD_DATA);
+    }
 
     for (const byte of data) {
       if (byte === KISSFraming.FEND) {
@@ -46,7 +50,6 @@ export class KISSFraming implements FramingMiddleware {
         encoded.push(byte);
       }
     }
-
     encoded.push(KISSFraming.FEND);
     return Buffer.from(encoded);
   }

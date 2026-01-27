@@ -440,7 +440,7 @@ export class LocalClientInterface extends Interface {
 
     try {
       // Emit data event for Transport to handle
-      this.emit('data', data);
+      this.emit('inbound', data);
     } catch (e) {
       rnsLog(
         `An error in the processing of an incoming frame for ${this}: ${(e as Error).message}`,

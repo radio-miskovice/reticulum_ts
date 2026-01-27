@@ -316,7 +316,7 @@ export class TCPClientInterface extends Interface {
     if (this.online) {
       this.rxb += data.length;
       // Emit data event for Transport to handle
-      this.emit('data', data);
+      this.emit('inbound', data);
     }
   }
 
