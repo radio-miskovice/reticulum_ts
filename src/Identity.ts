@@ -55,7 +55,7 @@ import { Destination } from "./Destination";
 import { ContextFlag, Packet, PacketContext, PacketHeader, PacketType, ProofDestination } from "./Packet";
 import { LogLevel, prettyHexrep, rnsLog, traceException } from "./RNS";
 import { Reticulum } from "./Reticulum";
-import { Transport, TransportType } from "./Transport";
+import { Transport, TransportHandling } from "./Transport";
 
 type StoredDestinations = Map<string, [number, Buffer, Buffer, Buffer | undefined]>;
 // value is [timestamp (seconds), packet_hash (Buffer), public_key (Buffer), app_data (Buffer or undefined)]
@@ -1271,7 +1271,7 @@ export class Identity {
       proofData,
       PacketType.PROOF,
       PacketContext.NONE,
-      TransportType.BROADCAST,
+      TransportHandling.BROADCAST,
       PacketHeader.HEADER_1,
       undefined,
       packet.receivingInterface,

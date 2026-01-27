@@ -45,7 +45,7 @@ import {TRUNCATED_HASH_BYTES,
   SIG_BYTES,} from "./Cryptography";
 import * as Cryptography from "./Cryptography";
 import { Destination, DestinationType } from "./Destination";
-import { Transport, TransportType } from "./Transport";
+import { Transport } from "./Transport";
 import { Link, LinkState } from "./Link";
 import { Reticulum } from "./Reticulum";
 import { Interface } from "./interfaces/Interface";
@@ -56,6 +56,16 @@ export enum PacketType {
   ANNOUNCE = 0x01, // Announces
   LINKREQUEST = 0x02, // Link requests
   PROOF = 0x03, // Proofs
+}
+
+/**
+ * Packet transport type - wire format only (1-bit field in packet header)
+ * Used internally by Packet for encoding/decoding the transport type flag.
+ * Exported for testing purposes only.
+ */
+export enum PacketTransportType {
+  BROADCAST = 0x00, // Broadcast to all interfaces
+  TRANSPORT = 0x01  // Route via transport ID (requires HEADER_2)
 }
 
 /** Packet header type enumeration */
@@ -181,7 +191,7 @@ export class Packet {
     const announceContext = isResponse ? PacketContext.RESPONSE : PacketContext.NONE;
     return new Packet(
       destination, data, PacketType.ANNOUNCE, announceContext,
-      TransportType.BROADCAST, PacketHeader.HEADER_1, undefined, attachedInterface, true, contextFlag);
+      PacketTransportType.BROADCAST, PacketHeader.HEADER_1, undefined, attachedInterface, true, contextFlag);
   }
 
   /**
@@ -203,7 +213,7 @@ export class Packet {
     data: Buffer,
     packet_type: PacketType = PacketType.DATA,
     context: PacketContext = PacketContext.NONE,
-    transport_type: TransportType = TransportType.BROADCAST,
+    transport_type: number = PacketTransportType.BROADCAST,
     header_type: PacketHeader = PacketHeader.HEADER_1,
     transport_id?: Buffer,
     attached_interface?: Interface,
@@ -212,7 +222,7 @@ export class Packet {
   ) {
     if (destination !== undefined) {
       if (transport_type === undefined) {
-        transport_type = TransportType.BROADCAST;
+        transport_type = PacketTransportType.BROADCAST;
       }
 
       this.headerType = header_type;
@@ -250,7 +260,7 @@ export class Packet {
       // Initialize required properties for unpacked packets
       this.headerType = PacketHeader.HEADER_1;
       this.packetType = PacketType.DATA;
-      this.transportType = TransportType.BROADCAST;
+      this.transportType = PacketTransportType.BROADCAST;
       this.context = PacketContext.NONE;
       this.contextFlag = ContextFlag.UNSET;
       this.data = Buffer.alloc(0);

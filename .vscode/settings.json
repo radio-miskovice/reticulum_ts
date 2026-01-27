@@ -26,6 +26,7 @@
     "/^node tst/reticulum/transport-init-test\\.js 2>&1 \\| Select-String -Pattern \"\\(RNode\\|COM30\\|COM31\\|Active interfaces\\)\" -Context 0,0$/": {
       "approve": true,
       "matchCommandLine": true
-    }
+    },
+    "npm test": true
   }
 }

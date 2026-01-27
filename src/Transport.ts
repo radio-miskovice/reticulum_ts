@@ -64,13 +64,16 @@ export interface AnnounceHandler {
 }
 
 /**
- * Transport types for packet routing
+ * Transport handling modes - internal routing strategy
+ * These represent how Transport internally processes packets, not the wire format.
+ * Only BROADCAST and TRANSPORT are used in packet headers (1-bit field).
+ * RELAY and TUNNEL are internal routing modes.
  */
-export enum TransportType {
-  BROADCAST = 0x00,
-  TRANSPORT = 0x01,
-  RELAY = 0x02,
-  TUNNEL = 0x03
+export enum TransportHandling {
+  BROADCAST = 0x00,  // Broadcast to all interfaces
+  TRANSPORT = 0x01,  // Route via specific path (uses HEADER_2 with transport_id)
+  RELAY = 0x02,      // Relay mode - intermediate node forwarding
+  TUNNEL = 0x03      // Tunnel mode - VPN-like encapsulation
 }
 
 /**
@@ -215,7 +218,7 @@ export class Transport {
   static readonly REVERSE_TIMEOUT = 8 * 60; // Reverse path timeout (8 minutes)
   static readonly ROAMING_PATH_TIME = 60 * 60 * 6; // Path lifetime (6 hours) for roaming interfaces
   static readonly TABLES_CULL_INTERVAL = 5.0; // Interval to cull expired table entries (5 seconds)
-  static readonly types = [TransportType.BROADCAST, TransportType.TRANSPORT, TransportType.RELAY, TransportType.TUNNEL]; // All valid transport types
+  static readonly types = [TransportHandling.BROADCAST, TransportHandling.TRANSPORT, TransportHandling.RELAY, TransportHandling.TUNNEL]; // All valid transport types
 
   // ============================================================================
   // INSTANCE PROPERTIES (sorted alphabetically)
@@ -1006,7 +1009,7 @@ export class Transport {
           // Bit 7-6: Header type (0x01 for header with transport address)
           // Bit 5-4: Transport type (TRANSPORT = 0x01)
           // Bit 3-0: Original flags preserved
-          const newFlags = (0x01 << 6) | (TransportType.TRANSPORT << 4) | (packet.flags & 0b00001111);
+          const newFlags = (0x01 << 6) | (TransportHandling.TRANSPORT << 4) | (packet.flags & 0b00001111);
           let newRaw = Buffer.alloc(1);
           newRaw.writeUInt8(newFlags, 0); // New flags byte
           newRaw = Buffer.concat([
@@ -1026,7 +1029,7 @@ export class Transport {
       else if (pathEntry[PathTableIndex.HOPS] === 1 && this.isConnectedToSharedInstance) {
         if (packet.headerType === PacketHeader.HEADER_1) {
           // Insert packet into transport
-          const newFlags = (0x01 << 6) | (TransportType.TRANSPORT << 4) | (packet.flags & 0b00001111);
+          const newFlags = (0x01 << 6) | (TransportHandling.TRANSPORT << 4) | (packet.flags & 0b00001111);
           let newRaw = Buffer.alloc(1);
           newRaw.writeUInt8(newFlags, 0);
           newRaw = Buffer.concat([
@@ -1588,7 +1591,7 @@ export class Transport {
           ]);
         } else if (remainingHops === 1) {
           // One hop away - strip transport headers
-          const newFlags = (PacketHeader.HEADER_1 << 6) | (TransportType.BROADCAST << 4) | (packet.flags & 0b00001111);
+          const newFlags = (PacketHeader.HEADER_1 << 6) | (TransportHandling.BROADCAST << 4) | (packet.flags & 0b00001111);
           newRaw = Buffer.concat([
             Buffer.from([newFlags]),
             Buffer.from([packet.hops]),
@@ -1990,7 +1993,7 @@ export class Transport {
                   announceData,
                   PacketType.ANNOUNCE,
                   announceContext,
-                  TransportType.TRANSPORT,
+                  TransportHandling.TRANSPORT,
                   PacketHeader.HEADER_2,
                   this.identity.hash,
                   localInterface
@@ -2030,7 +2033,7 @@ export class Transport {
               announceData,
               PacketType.ANNOUNCE,
               PacketContext.PATH_RESPONSE,
-              TransportType.TRANSPORT,
+              TransportHandling.TRANSPORT,
               PacketHeader.HEADER_2,
               this.identity.hash,
               attachedInterface
@@ -2407,7 +2410,7 @@ export class Transport {
         data,
         PacketType.DATA,
         PacketContext.NONE,
-        TransportType.BROADCAST,
+        TransportHandling.BROADCAST,
         PacketHeader.HEADER_1,
         undefined, // transport_id
         iface // attached_interface
@@ -3150,7 +3153,7 @@ export class Transport {
       pathRequestData,
       PacketType.DATA,
       PacketContext.NONE,
-      TransportType.BROADCAST,
+      TransportHandling.BROADCAST,
       PacketHeader.HEADER_1,
       undefined, // transport_id
       onInterface // attached_interface
