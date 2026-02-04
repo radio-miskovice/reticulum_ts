@@ -186,6 +186,13 @@ export enum IFMode {
   GATEWAY = 0x06
 }
 
+export enum PhysicalStats {
+  NONE = 0x00,
+  RSSI = 0x01,
+  SNR = 0x02,
+  NOISE_FLOOR = 0x04,
+  Q = 0x08
+}
 /**
  * Base class for all Reticulum network interfaces
  * 
@@ -236,7 +243,7 @@ export class Interface extends EventEmitter {
   static readonly DISCOVER_PATHS_FOR = [
     IFMode.ACCESS_POINT,
     IFMode.GATEWAY,
-    IFMode.ROAMING
+    IFMode.ROAMING,
   ];
 
   // How many samples to use for announce frequency calculations
@@ -254,10 +261,10 @@ export class Interface extends EventEmitter {
   state: InterfaceState = InterfaceState.CREATED;
   initializationError?: Error;
   bitrate: number = 62500;
-  hwMtu: number = MTU ; // use default MTU in base class to prevent `undefined` issues
-                        // the actual value will be set in subclasses
+  hwMtu: number = MTU; // use default MTU in base class to prevent `undefined` issues
+  // the actual value will be set in subclasses
 
-  parentInterface?: Interface; 
+  parentInterface?: Interface;
   spawnedInterfaces?: Map<string, Interface>;
   tunnelId?: Buffer;
   ingressControl: boolean = true;
@@ -282,6 +289,12 @@ export class Interface extends EventEmitter {
 
   // Interface mode
   mode?: IFMode;
+
+  phyStats: number = PhysicalStats.NONE;
+  rStatRssi?: number; // received signal strength indicator; used only when phyStats flag RSSI is set
+  rStatSnr?: number; // signal-to-noise ratio; used only when phyStats flag SNR is set
+  rNoiseFloor?: number; // noise floor level; used only when phyStats flag NOISE_FLOOR is set
+  rStatQ?: number; // link quality; used only when phyStats flag Q is set  
 
   // Interface Access Control properties
   ifacSize?: number;
@@ -322,7 +335,7 @@ export class Interface extends EventEmitter {
    * @returns {Buffer} The interface hash
    */
   getHash(): Buffer {
-    return Cryptography.fullHash(Buffer.from(this.toString(), 'utf-8'));
+    return Cryptography.fullHash(Buffer.from(this.toString(), "utf-8"));
   }
 
   /**
@@ -331,13 +344,15 @@ export class Interface extends EventEmitter {
    */
   shouldIngressLimit(): boolean {
     if (this.ingressControl) {
-      const freqThreshold = this.age() < this.icNewTime 
-        ? this.icBurstFreqNew 
-        : this.icBurstFreq;
+      const freqThreshold =
+        this.age() < this.icNewTime ? this.icBurstFreqNew : this.icBurstFreq;
       const iaFreq = this.incomingAnnounceFrequency();
 
       if (this.icBurstActive) {
-        if (iaFreq < freqThreshold && Date.now() / 1000 > this.icBurstActivated + this.icBurstHold) {
+        if (
+          iaFreq < freqThreshold &&
+          Date.now() / 1000 > this.icBurstActivated + this.icBurstHold
+        ) {
           this.icBurstActive = false;
           this.icHeldRelease = Date.now() / 1000 + this.icBurstPenalty;
         }
@@ -382,9 +397,12 @@ export class Interface extends EventEmitter {
         this.hwMtu = 2048;
       } else if (this.bitrate > 62_500) {
         this.hwMtu = 1024;
-      } 
+      }
     }
-    rnsLog(`${this.toString()} hardware MTU set to ${this.hwMtu}`, LogLevel.DEBUG);
+    rnsLog(
+      `${this.toString()} hardware MTU set to ${this.hwMtu}`,
+      LogLevel.DEBUG,
+    );
   }
 
   /**
@@ -414,17 +432,20 @@ export class Interface extends EventEmitter {
    */
   processHeldAnnounces(): void {
     try {
-      if (!this.shouldIngressLimit() && this.heldAnnounces.size > 0 && Date.now() / 1000 > this.icHeldRelease) {
-        const freqThreshold = this.age() < this.icNewTime 
-          ? this.icBurstFreqNew 
-          : this.icBurstFreq;
+      if (
+        !this.shouldIngressLimit() &&
+        this.heldAnnounces.size > 0 &&
+        Date.now() / 1000 > this.icHeldRelease
+      ) {
+        const freqThreshold =
+          this.age() < this.icNewTime ? this.icBurstFreqNew : this.icBurstFreq;
         const iaFreq = this.incomingAnnounceFrequency();
-        
+
         if (iaFreq < freqThreshold) {
           let selectedAnnouncePacket: AnnouncePacket | undefined = undefined;
           // Use a large constant for PATHFINDER_M (avoid Transport dependency)
           let minHops = 128; // Transport.PATHFINDER_M equivalent
-          
+
           for (const [, announcePacket] of this.heldAnnounces) {
             if (announcePacket.hops < minHops) {
               minHops = announcePacket.hops;
@@ -433,19 +454,25 @@ export class Interface extends EventEmitter {
           }
 
           if (selectedAnnouncePacket !== undefined) {
-            rnsLog(`Releasing held announce packet ${selectedAnnouncePacket} from ${this}`, LogLevel.EXTREME);
+            rnsLog(
+              `Releasing held announce packet ${selectedAnnouncePacket} from ${this}`,
+              LogLevel.EXTREME,
+            );
             this.icHeldRelease = Date.now() / 1000 + this.icHeldReleaseInterval;
             this.heldAnnounces.delete(selectedAnnouncePacket.destinationHash);
-            
+
             setImmediate(() => {
               // Emit data event instead of calling transport.inbound directly
-              this.emit('inbound', selectedAnnouncePacket!.raw);
+              this.emit("inbound", selectedAnnouncePacket!.raw);
             });
           }
         }
       }
     } catch (e) {
-      rnsLog(`Error processing held announces: ${(e as Error).message}`, LogLevel.ERROR);
+      rnsLog(
+        `Error processing held announces: ${(e as Error).message}`,
+        LogLevel.ERROR,
+      );
     }
   }
 
@@ -459,7 +486,7 @@ export class Interface extends EventEmitter {
     if (this.iaFreqDeque.length > Interface.IA_FREQ_SAMPLES) {
       this.iaFreqDeque.shift();
     }
-    
+
     if (this.parentInterface != undefined) {
       this.parentInterface.receivedAnnounce(true);
     }
@@ -475,7 +502,7 @@ export class Interface extends EventEmitter {
     if (this.oaFreqDeque.length > Interface.OA_FREQ_SAMPLES) {
       this.oaFreqDeque.shift();
     }
-    
+
     if (this.parentInterface !== undefined) {
       this.parentInterface.sentAnnounce(true);
     }
@@ -491,12 +518,12 @@ export class Interface extends EventEmitter {
     } else {
       const dqLen = this.iaFreqDeque.length;
       let deltaSum = 0;
-      
+
       for (let i = 1; i < dqLen; i++) {
         deltaSum += this.iaFreqDeque[i] - this.iaFreqDeque[i - 1];
       }
       deltaSum += Date.now() / 1000 - this.iaFreqDeque[dqLen - 1];
-      
+
       if (deltaSum === 0) {
         return 0;
       } else {
@@ -515,12 +542,12 @@ export class Interface extends EventEmitter {
     } else {
       const dqLen = this.oaFreqDeque.length;
       let deltaSum = 0;
-      
+
       for (let i = 1; i < dqLen; i++) {
         deltaSum += this.oaFreqDeque[i] - this.oaFreqDeque[i - 1];
       }
       deltaSum += Date.now() / 1000 - this.oaFreqDeque[dqLen - 1];
-      
+
       if (deltaSum === 0) {
         return 0;
       } else {
@@ -537,7 +564,7 @@ export class Interface extends EventEmitter {
     try {
       const now = Date.now() / 1000;
       const stale: AnnounceQueueEntry[] = [];
-      
+
       for (const a of this.announceQueue) {
         if (now > a.time + QUEUED_ANNOUNCE_LIFE) {
           stale.push(a);
@@ -552,9 +579,9 @@ export class Interface extends EventEmitter {
       }
 
       if (this.announceQueue.length > 0) {
-        const minHops = Math.min(...this.announceQueue.map(e => e.hops));
+        const minHops = Math.min(...this.announceQueue.map((e) => e.hops));
         const entries = this.announceQueue
-          .filter(e => e.hops === minHops)
+          .filter((e) => e.hops === minHops)
           .sort((a, b) => a.time - b.time);
         const selected = entries[0];
 
@@ -576,8 +603,14 @@ export class Interface extends EventEmitter {
       }
     } catch (e) {
       this.announceQueue = [];
-      rnsLog(`Error while processing announce queue on ${this}. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
-      rnsLog('The announce queue for this interface has been cleared.', LogLevel.ERROR);
+      rnsLog(
+        `Error while processing announce queue on ${this}. The contained exception was: ${(e as Error).message}`,
+        LogLevel.ERROR,
+      );
+      rnsLog(
+        "The announce queue for this interface has been cleared.",
+        LogLevel.ERROR,
+      );
     }
   }
 
@@ -588,31 +621,39 @@ export class Interface extends EventEmitter {
    * - Establishing TCP connections
    * - Connecting to I2P routers
    * - BLE device pairing
-   * 
+   *
    * This method handles state transitions and error handling.
    * Subclasses should override performInitialization() instead.
-   * 
+   *
    * @returns Promise that resolves when initialization completes
    * @throws Error if initialization fails
    */
   async initialize(): Promise<void> {
     if (this.state !== InterfaceState.CREATED) {
-      throw new Error(`Cannot initialize interface ${this.name} - current state: ${this.state}`);
+      throw new Error(
+        `Cannot initialize interface ${this.name} - current state: ${this.state}`,
+      );
     }
 
     this.state = InterfaceState.INITIALIZING;
-    
+
     try {
       await this.performInitialization();
       this.state = InterfaceState.ONLINE;
       this.online = true;
-      rnsLog(`Interface ${this.name} initialized successfully`, LogLevel.VERBOSE);
-      this.emit('ready');
+      rnsLog(
+        `Interface ${this.name} initialized successfully`,
+        LogLevel.VERBOSE,
+      );
+      this.emit("ready");
     } catch (e) {
       this.state = InterfaceState.FAILED;
       this.online = false;
       this.initializationError = e as Error;
-      rnsLog(`Interface ${this.name} initialization failed: ${(e as Error).message}`, LogLevel.ERROR);
+      rnsLog(
+        `Interface ${this.name} initialization failed: ${(e as Error).message}`,
+        LogLevel.ERROR,
+      );
       throw e;
     }
   }
@@ -621,12 +662,12 @@ export class Interface extends EventEmitter {
    * Perform async initialization operations.
    * Override in subclasses that require async setup.
    * Default implementation is a no-op for synchronous interfaces.
-   * 
+   *
    * Examples:
    * - RNodeInterface: detectCarrierType(), openPort(), configureDevice()
    * - TCPClientInterface: connect to remote host
    * - I2PInterface: connect to I2P router
-   * 
+   *
    * @returns Promise that resolves when initialization completes
    * @protected
    */
@@ -652,7 +693,7 @@ export class Interface extends EventEmitter {
    */
   processOutgoing(data: Buffer): void {
     // Override in subclasses
-    throw new Error('processOutgoing must be implemented by subclass');
+    throw new Error("processOutgoing must be implemented by subclass");
   }
 
   /**
@@ -660,9 +701,9 @@ export class Interface extends EventEmitter {
    * @returns {string} String representation (default: name or 'Interface')
    */
   toString(): string {
-    return this.name || 'Interface';
+    return this.name || "Interface";
   }
-  }
+}
 
 
 /**

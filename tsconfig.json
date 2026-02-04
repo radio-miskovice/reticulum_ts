@@ -33,6 +33,7 @@
 		"downlevelIteration": true,
 		"declaration": true,
 		"skipLibCheck": true,
+		"resolveJsonModule": true,
 
 		"pretty": true
 	},
@@ -41,6 +42,7 @@
 		"**/*.test.ts",
 		"**/*.spec.ts",
 		"tst/**/*",
+		"test/**/*",
 		"dist/**/*",
 		"lib/**/*",
 		"bin/**/*",

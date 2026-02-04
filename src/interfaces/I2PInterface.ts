@@ -604,7 +604,7 @@ export class I2PController {
     const keyfilePath = this.getDestinationKeyPath(interfaceName);
 
     // Try to load existing key
-    if (fs.existsSync(keyfilePath)) {
+    if (fs.statSync(keyfilePath, { throwIfNoEntry: false })?.isFile()) {
       try {
         const privateKeyBase64 = fs.readFileSync(keyfilePath, 'utf-8').trim();
         rnsLog(`Loaded existing I2P destination from ${keyfilePath}`, LogLevel.DEBUG);
@@ -1290,6 +1290,12 @@ export class I2PInterfacePeer extends Interface {
 
     if (this.connection) {
       try {
+        // Remove all event handlers before closing
+        this.connection.removeAllListeners('data');
+        this.connection.removeAllListeners('disconnect');
+        this.connection.removeAllListeners('error');
+        this.connection.removeAllListeners();
+
         await this.connection.close();
         this.connection = undefined;
       } catch (error) {
@@ -2161,6 +2167,10 @@ export class I2PInterface extends Interface {
       await this.i2pController.stop();
 
       if (this.server && typeof this.server.close === 'function') {
+        // Remove event listeners before closing
+        this.server.removeAllListeners('error');
+        this.server.removeAllListeners('close');
+        this.server.removeAllListeners();
         this.server.close();
       }
 

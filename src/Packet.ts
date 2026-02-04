@@ -169,8 +169,8 @@ export class Packet {
   sent_at?: number;
   packetHash?: Buffer;
   ratchetId?: Buffer;
-  attachedInterface?: any;
-  receivingInterface?: any;
+  attachedInterface?: Interface;
+  receivingInterface?: Interface;
   rssi?: number;
   snr?: number;
   q?: number;

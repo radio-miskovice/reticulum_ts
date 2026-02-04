@@ -85,7 +85,7 @@ export enum RRStatus {
 /**
  * Link teardown reason enumeration
  */
-enum Reason {
+export enum Reason {
   TIMEOUT = 0x01,
   INITIATOR_CLOSED = 0x02,
   DESTINATION_CLOSED = 0x03,

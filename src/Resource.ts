@@ -994,7 +994,7 @@ export class Resource {
             expectedProofPacket.pack();
             
             // Request proof packet from network cache
-            Transport.getInstance().cacheRequest(expectedProofPacket.packetHash, this.link);
+            Transport.getInstance().cacheRequest(expectedProofPacket.packetHash!, this.link!.destination!);
             
             this.lastPartSent = Date.now() / 1000;
             sleepTime = 0.001;
@@ -1133,7 +1133,7 @@ export class Resource {
       
       // Read data from storage file for proof generation
       let dataBuffer: Buffer;
-      if (this.storagepath && fs.existsSync(this.storagepath)) {
+      if (this.storagepath && fs.statSync(this.storagepath, { throwIfNoEntry: false })?.isFile()) {
         dataBuffer = fs.readFileSync(this.storagepath);
       } else if (this.data && Buffer.isBuffer(this.data)) {
         dataBuffer = this.data;

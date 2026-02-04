@@ -51,12 +51,12 @@ interface Callbacks {
 
 type ResponseGenerator = (
   path: string,
-  data: Buffer,
+  data: Buffer | string | undefined,
   requestId: Buffer,
   linkId: Buffer,
   remoteIdentity: Identity | undefined,
   requestedAt: number
-) => Buffer | undefined;
+) => unknown;
 
 type RequestHandler = [string, ResponseGenerator, number, Buffer[] | undefined, boolean | number];
 
@@ -275,7 +275,7 @@ export class Destination {
    */
   private _cleanRatchets(): void {
     if (this.ratchets) {
-      this.ratchets = this.ratchets.slice(0, Destination.RATCHET_COUNT);
+      this.ratchets = this.ratchets.slice(0, this.retainedRatchets);
     }
   }
 
@@ -310,7 +310,7 @@ export class Destination {
       fs.writeFileSync(tempWritePath, Buffer.from(encode(persistedData)));
       
       // Replace old file atomically
-      if (fs.existsSync(this.ratchetsPath!)) {
+      if (fs.statSync(this.ratchetsPath!, { throwIfNoEntry: false })?.isFile()) {
         fs.unlinkSync(this.ratchetsPath!);
       }
       fs.renameSync(tempWritePath, this.ratchetsPath!);
@@ -687,7 +687,7 @@ export class Destination {
    * @throws Error if the file exists but is corrupted, has invalid signature, or cannot be read
    */
   private _reloadRatchets(ratchetsPath: string): void {
-    if (fs.existsSync(ratchetsPath)) {
+    if (fs.statSync(ratchetsPath, { throwIfNoEntry: false })?.isFile()) {
       try {
         const fileData = fs.readFileSync(ratchetsPath);
         const persistedData = decode(fileData) as any;

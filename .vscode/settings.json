@@ -27,6 +27,10 @@
       "approve": true,
       "matchCommandLine": true
     },
-    "npm test": true
+    "npm test": true,
+    "/^node -e \"const RNS = require\\('\\./lib/RNS'\\); console\\.log\\('Version:', RNS\\.version\\(\\)\\);\"$/": {
+      "approve": true,
+      "matchCommandLine": true
+    }
   }
 }

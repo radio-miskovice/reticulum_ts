@@ -34,13 +34,75 @@ import { Interface } from './Interface';
 import { Identity } from '../Identity';
 import { Reticulum } from '../Reticulum';
 import * as Cryptography from '../Cryptography';
-import { ConfigObj } from '../vendor/config_object';
+import { ConfigObj } from '../ConfigSchema';
 import { rnsLog, LogLevel } from '../RNS';
 import { IFAC_SALT } from '../Constants';
 import * as dgram from 'dgram';
 import * as os from 'os';
 import { validateConfig, AutoInterfaceSchema, ValidatedConfig } from '../ConfigSchema';
-import { formatIPv6WithZone, getIPv6ZoneId, isWindows } from '../platform_utilities';
+
+/**
+ * Get the interface index for a given interface name
+ * 
+ * On Windows, Node.js interface names can be UUIDs (like "{GUID}") which don't
+ * work with socket operations that require numeric interface indexes. This function
+ * extracts the scopeid from IPv6 addresses which provides the correct interface index.
+ * 
+ * On Unix-like systems, interface names can be used directly with %ifname syntax,
+ * so this function returns 0 to indicate name-based resolution.
+ * 
+ * @param {string} ifname - Interface name
+ * @returns {number} Interface index, or 0 if name-based resolution should be used
+ */
+function getInterfaceIndex(ifname: string): number {
+  const networkInterfaces = os.networkInterfaces();
+  
+  // On Windows, Node.js provides scopeid in the address info
+  if (os.platform() === 'win32') {
+    for (const [name, addresses] of Object.entries(networkInterfaces)) {
+      if (name === ifname && addresses) {
+        // Find any IPv6 address with a scopeid
+        for (const addr of addresses) {
+          if (addr.family === 'IPv6' && addr.scopeid !== undefined) {
+            return addr.scopeid;
+          }
+        }
+      }
+    }
+    // If no scopeid found, return 0 (will cause issues, but better than crashing)
+    return 0;
+  }
+  
+  // On Unix-like systems, we can rely on the interface name directly
+  // Node.js doesn't expose if_nametoindex, but for IPv6 zone IDs we can use the name
+  // The actual index resolution happens in the kernel when using %ifname syntax
+  return 0; // Return 0 to indicate name-based resolution should be used
+}
+
+/**
+ * Get the IPv6 zone identifier for an interface
+ * On Windows this returns the numeric interface index
+ * On other platforms it returns the interface name
+ * @param {string} ifname - Interface name  
+ * @returns {string} Zone identifier (numeric index on Windows, name on Unix)
+ */
+function getIPv6ZoneId(ifname: string): string {
+  if (os.platform() === 'win32') {
+    const index = getInterfaceIndex(ifname);
+    return index > 0 ? index.toString() : ifname;
+  }
+  return ifname;
+}
+
+/**
+ * Format an IPv6 address with zone identifier for the current platform
+ * @param {string} address - IPv6 address (without zone)
+ * @param {string} ifname - Interface name
+ * @returns {string} IPv6 address with proper zone identifier (e.g., "fe80::1%eth0" or "fe80::1%5")
+ */
+function formatIPv6WithZone(address: string, ifname: string): string {
+  return `${address}%${getIPv6ZoneId(ifname)}`;
+}
 
 interface PeerInfo {
   ifname: string;
@@ -122,6 +184,12 @@ export class AutoInterface extends Interface {
   /** Map of interface name to data server socket */
   interfaceServers: Map<string, dgram.Socket> = new Map();
   
+  /** Map of interface name to unicast discovery sockets */
+  unicastDiscoverySockets: Map<string, dgram.Socket> = new Map();
+  
+  /** Map of interface name to multicast discovery sockets */
+  mcastDiscoverySockets: Map<string, dgram.Socket> = new Map();
+  
   /** Map of interface name to last multicast echo timestamp */
   multicastEchoes: Map<string, number> = new Map();
   
@@ -194,7 +262,7 @@ export class AutoInterface extends Interface {
     if (os.platform() === 'android') {
       this.peeringTimeout *= 1.25;
     }
-
+    
     this.allowedInterfaces = c.devices || [];
     this.ignoredInterfaces = c.ignored_devices || [];
 
@@ -356,6 +424,7 @@ export class AutoInterface extends Interface {
   private setupDiscoveryListeners(ifname: string, linkLocalAddr: string): void {
     // Setup unicast discovery socket
     const unicastSocket = dgram.createSocket({ type: 'udp6', reuseAddr: true });
+    this.unicastDiscoverySockets.set(ifname, unicastSocket);
     
     unicastSocket.on('error', (err) => {
       rnsLog(`Unicast discovery socket error on ${ifname}: ${err.message}`, LogLevel.ERROR);
@@ -369,6 +438,7 @@ export class AutoInterface extends Interface {
 
     // Setup multicast discovery socket
     const mcastSocket = dgram.createSocket({ type: 'udp6', reuseAddr: true });
+    this.mcastDiscoverySockets.set(ifname, mcastSocket);
     
     mcastSocket.on('error', (err) => {
       rnsLog(`Multicast discovery socket error on ${ifname}: ${err.message}`, LogLevel.ERROR);
@@ -403,7 +473,9 @@ export class AutoInterface extends Interface {
 
     socket.on('message', (data, rinfo) => {
       const peeringHash = data.subarray(0, Cryptography.HASH_BYTES);
-      const expectedHash = Cryptography.fullHash(Buffer.concat([this.groupId, Buffer.from(rinfo.address, 'utf-8')]));
+      // Descope the address before hashing, as the sender uses descoped addresses
+      const descopedAddress = this.descopeLinklocal(rinfo.address);
+      const expectedHash = Cryptography.fullHash(Buffer.concat([this.groupId, Buffer.from(descopedAddress, 'utf-8')]));
       
       if (peeringHash.equals(expectedHash)) {
         this.addPeer(rinfo.address, ifname);
@@ -487,9 +559,10 @@ export class AutoInterface extends Interface {
       const discoveryToken = Cryptography.fullHash(Buffer.concat([this.groupId, Buffer.from(linkLocalAddress, 'utf-8')]));
       const announceSocket = dgram.createSocket('udp6');
       
-      const peerAddrWithZone = formatIPv6WithZone(peerAddr, ifname);
+      // peerAddr from rinfo.address already includes the correct zone index (e.g., fe80::1234%13)
+      // Use it directly - don't modify it
       const sendPromise = new Promise<void>((resolve, reject) => {
-        announceSocket.send(discoveryToken, 0, discoveryToken.length, this.unicastDiscoveryPort, peerAddrWithZone, (err) => {
+        announceSocket.send(discoveryToken, 0, discoveryToken.length, this.unicastDiscoveryPort, peerAddr, (err) => {
           if (err) reject(err);
           else resolve();
         });
@@ -761,7 +834,7 @@ export class AutoInterface extends Interface {
         }
         (this.spawnedInterfaces! as AutoInterfacePeerMap).set(addr, spawnedInterface);
 
-        rnsLog(`${this} added peer ${addr} on ${ifname}`, LogLevel.DEBUG);
+        rnsLog(`${this} added peer ${addr} on ${ifname}`, LogLevel.NOTICE);
       } else {
         this.refreshPeer(addr);
       }
@@ -828,9 +901,45 @@ export class AutoInterface extends Interface {
       this.peerJobTimeout = undefined;
     }
 
+    // Close unicast discovery sockets first (close immediately, then remove listeners)
+    for (const [ifname, socket] of this.unicastDiscoverySockets) {
+      try {
+        socket.close();
+      } catch (e) {
+        rnsLog(`Error closing unicast discovery socket for ${ifname}: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
+    }
+    for (const [ifname, socket] of this.unicastDiscoverySockets) {
+      try {
+        socket.removeAllListeners();
+      } catch (e) {
+        rnsLog(`Error removing unicast discovery listeners for ${ifname}: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
+    }
+    this.unicastDiscoverySockets.clear();
+
+    // Close multicast discovery sockets
+    for (const [ifname, socket] of this.mcastDiscoverySockets) {
+      try {
+        socket.close();
+      } catch (e) {
+        rnsLog(`Error closing multicast discovery socket for ${ifname}: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
+    }
+    for (const [ifname, socket] of this.mcastDiscoverySockets) {
+      try {
+        socket.removeAllListeners();
+      } catch (e) {
+        rnsLog(`Error removing multicast discovery listeners for ${ifname}: ${(e as Error).message}`, LogLevel.DEBUG);
+      }
+    }
+    this.mcastDiscoverySockets.clear();
+
     // Close all interface servers (data sockets)
     for (const [ifname, socket] of this.interfaceServers) {
       try {
+        socket.removeAllListeners('message');
+        socket.removeAllListeners('error');
         socket.removeAllListeners();
         socket.close();
         rnsLog(`Closed data socket for ${ifname}`, LogLevel.DEBUG);
@@ -843,6 +952,8 @@ export class AutoInterface extends Interface {
     // Close outbound UDP socket if it exists
     if (this.outboundUdpSocket) {
       try {
+        this.outboundUdpSocket.removeAllListeners('message');
+        this.outboundUdpSocket.removeAllListeners('error');
         this.outboundUdpSocket.removeAllListeners();
         this.outboundUdpSocket.close();
         this.outboundUdpSocket = undefined;

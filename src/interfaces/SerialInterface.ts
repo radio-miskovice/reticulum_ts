@@ -340,6 +340,16 @@ export class SerialInterface extends Interface {
       try {
         rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
         
+        // Remove all event handlers before closing
+        if (this.handlersSetup) {
+          this.connection.removeAllListeners('data');
+          this.connection.removeAllListeners('disconnect');
+          this.connection.removeAllListeners('error');
+          this.connection.removeAllListeners('connect');
+          this.connection.removeAllListeners();
+          this.handlersSetup = false;
+        }
+        
         // Close with 5 second timeout
         await Promise.race([
           this.connection.close(),

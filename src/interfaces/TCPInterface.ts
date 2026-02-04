@@ -36,6 +36,8 @@ import { rnsLog, LogLevel } from '../RNS';
 import * as net from 'net';
 import { ValidatedConfig } from '../ConfigSchema';
 import { TCPConnection, TCPConfig } from './PhysicalConnection';
+import { PacketType, PacketContext } from '../Packet';
+import { TRUNCATED_HASH_BYTES } from '../Cryptography';
 
 /**
  * TCP client interface for network connectivity.
@@ -108,6 +110,8 @@ export class TCPClientInterface extends Interface {
   constructor(config: ValidatedConfig, connectedSocket?: net.Socket) {
     super();
 
+    this.IN = true;
+    this.OUT = false;
     this.mode = IFMode.FULL;
     this.hwMtu = TCPClientInterface.HW_MTU;
     this.bitrate = TCPClientInterface.BITRATE_GUESS;
@@ -315,6 +319,45 @@ export class TCPClientInterface extends Interface {
   private processIncoming(data: Buffer): void {
     if (this.online) {
       this.rxb += data.length;
+      
+      // Debug: Parse and log packet header info
+      if (data.length >= 2 + TRUNCATED_HASH_BYTES + 1) {
+        const flags = data[0];
+        const hops = data[1];
+        const packetType = flags & 0b00000011;
+        const contextFlag = (flags & 0b00100000) >> 5;
+        const headerType = (flags & 0b01000000) >> 6;
+        
+        // Extract destination hash (position depends on header type)
+        const DST_LEN = TRUNCATED_HASH_BYTES;
+        let destHash: Buffer;
+        let context: number;
+        
+        if (headerType === 1) { // HEADER_2
+          destHash = data.subarray(2 + DST_LEN, 2 + DST_LEN * 2);
+          context = data[2 + DST_LEN * 2];
+        } else { // HEADER_1
+          destHash = data.subarray(2, 2 + DST_LEN);
+          context = data[2 + DST_LEN];
+        }
+        
+        const packetTypeNames = ['DATA', 'ANNOUNCE', 'LINKREQUEST', 'PROOF'];
+        const contextNames: {[key: number]: string} = {
+          0x00: 'NONE', 0x01: 'RESOURCE', 0x02: 'RESOURCE_ADV', 0x03: 'RESOURCE_REQ',
+          0x04: 'RESOURCE_HMU', 0x05: 'RESOURCE_PRF', 0x06: 'RESOURCE_ICL', 
+          0x07: 'RESOURCE_RCL', 0x08: 'CACHE_REQUEST', 0x09: 'REQUEST',
+          0x0a: 'RESPONSE', 0x0b: 'PATH_RESPONSE', 0x0c: 'COMMAND',
+          0x0d: 'COMMAND_STATUS', 0x0e: 'CHANNEL', 0xfa: 'KEEPALIVE', 0xfb: 'LRPROOF'
+        };
+        
+        console.log(
+          `[TCP-RX] [${this.name}] ${packetTypeNames[packetType] || 'UNKNOWN'} ` +
+          `ctx=${contextNames[context] || context.toString(16)} ` +
+          `dst=${destHash.toString('hex')} ` +
+          `hops=${hops} len=${data.length}`
+        );
+      }
+      
       // Emit data event for Transport to handle
       this.emit('inbound', data);
     }

@@ -31,20 +31,43 @@
 // TypeScript implementation of RNodeInterface.py from Reticulum
 // NOTE: RNode is a LoRa radio interface with extensive parameter configuration
 
-import { Interface } from './Interface';
-import { KISSRNodeFraming, KISS_CONSTANTS as KISS } from './middleware/KISSRNodeFraming';
-import { rnsLog, LogLevel } from '../RNS';
-import { ValidatedConfig } from '../ConfigSchema';
-import { PhysicalConnection, SerialConnection, SerialConfig, TCPConnection, TCPConfig, BLEConnection, BLEConfig } from './PhysicalConnection';
+import { Interface, PhysicalStats } from "./Interface";
+import {
+  KISSRNodeFraming,
+  KISS_CONSTANTS as KISS,
+} from "./middleware/KISSRNodeFraming";
+import { rnsLog, LogLevel } from "../RNS";
+import { ValidatedConfig } from "../ConfigSchema";
+import {
+  PhysicalConnection,
+  SerialConnection,
+  SerialConfig,
+  TCPConnection,
+  TCPConfig,
+  BLEConnection,
+  BLEConfig,
+} from "./PhysicalConnection";
+
+const RNodePlatform: { [key: number]: string } = {
+  0x80: "ESP32",
+  0x70: "nRF52",
+};
+
+const RNodeMCU: { [key: number]: string } = {
+  0x91: "ATmega1284P",
+  0x92: "ATmega2560",
+  0x81: "ESP32",
+  0x71: "nRF52",
+};
 
 /**
  * RNode LoRa radio interface for long-range wireless communication.
- * 
+ *
  * This interface provides communication with RNode devices - standalone LoRa radio modules
  * that support extended range and low-power wireless connectivity. RNode devices use
  * Semtech SX127x/SX126x LoRa transceivers and are configured via an extended KISS protocol
  * over USB serial, TCP, or Bluetooth Low Energy connection.
- * 
+ *
  * Connection Methods:
  * - **Serial**: Direct USB/UART connection (default)
  *   Example: port = "/dev/ttyUSB0" or "COM3"
@@ -52,13 +75,13 @@ import { PhysicalConnection, SerialConnection, SerialConfig, TCPConnection, TCPC
  *   Example: port = "tcp://192.168.1.100:4242"
  * - **BLE**: Bluetooth Low Energy wireless connection
  *   Example: port = "ble://RNode-A1B2" or "ble://00:11:22:33:44:55"
- * 
+ *
  * RNode Overview:
  * RNode is an open-source LoRa transceiver platform designed for amateur radio packet
  * networks and off-grid communication. It supports ultra-long range (up to 100+ km line
  * of sight) with low power consumption, making it ideal for remote monitoring, emergency
  * communications, and mesh networking.
- * 
+ *
  * Features:
  * - LoRa modulation with configurable frequency, bandwidth, and spreading factor
  * - Power control (1-30 dBm transmit power, hardware dependent)
@@ -68,31 +91,31 @@ import { PhysicalConnection, SerialConnection, SerialConfig, TCPConnection, TCPC
  * - Automatic firmware version detection and validation
  * - KISS protocol for data framing and configuration
  * - Listen-before-talk carrier sense
- * 
+ *
  * LoRa Parameters:
  * - Frequency: Operating frequency in Hz (must match all nodes in network)
  * - Bandwidth: Channel bandwidth (125/250/500 kHz - wider = faster but shorter range)
  * - Spreading Factor (SF): 7-12, higher = longer range but slower (SF7=5.5kbps, SF12=300bps)
  * - Coding Rate (CR): 4/5 to 4/8, higher = more error correction but slower
  * - TX Power: 1-30 dBm (hardware dependent, typically max 20 dBm for SX127x)
- * 
+ *
  * Configuration requires:
  * - port: Serial port device path (e.g., /dev/ttyUSB0, COM3)
- * 
+ *
  * Optional configuration:
  * - frequency: LoRa frequency in Hz (default: 867 MHz)
  * - bandwidth: LoRa bandwidth in Hz (default: 125 kHz)
  * - txpower: Transmit power in dBm (default: 14)
  * - sf: Spreading factor 7-12 (default: 7, higher = longer range, slower speed)
  * - cr: Coding rate denominator 5-8 (default: 5, 4/5 = least error correction)
- * 
+ *
  * Initialization sequence:
  * 1. Open serial port to RNode device
  * 2. Send configuration commands (frequency, bandwidth, power, SF, CR)
  * 3. Wait for CMD_READY response
  * 4. Enable radio (CMD_RADIO_STATE ON)
  * 5. Start data transfer with CMD_DATA frames
- * 
+ *
  * @example
  * // Configure RNode for 868 MHz with SF9 for extended range
  * const rnode = new RNodeInterface({
@@ -149,9 +172,9 @@ export class RNodeInterface extends Interface {
   /** AVR-based platform (Arduino Mega, etc.) */
   static readonly PLATFORM_AVR = 0xa0;
   /** ESP32-based platform */
-  static readonly PLATFORM_ESP32 = 0x81;
+  static readonly PLATFORM_ESP32 = 0x80;
   /** NRF52-based platform */
-  static readonly PLATFORM_NRF52 = 0x71;
+  static readonly PLATFORM_NRF52 = 0x70;
 
   // MCU identifiers
   /** Unknown MCU */
@@ -250,8 +273,6 @@ export class RNodeInterface extends Interface {
   private minVersion?: number; // firmware minor version
   private rStatRx?: number; // received packets count
   private rStatTx?: number; // transmitted packets count
-  private rStatRssi?: number; // received signal strength indicator
-  private rStatSnr?: number; // signal-to-noise ratio
   private rStAlock?: number; // sync word lock status
   private rLtAlock?: number; // listen-before-talk lock status
   private rAirtimeShort?: number; // short-term airtime usage
@@ -259,7 +280,6 @@ export class RNodeInterface extends Interface {
   private rChannelLoadShort?: number; // short-term channel load
   private rChannelLoadLong?: number; // long-term channel load
   private rCurrentRssi?: number; // current RSSI reading
-  private rNoiseFloor?: number; // noise floor level
   private rBattery?: number; // battery level
   private rTemperature?: number; // device temperature
   private platform?: number; // hardware platform identifier
@@ -270,8 +290,8 @@ export class RNodeInterface extends Interface {
   private commandBuffer: Buffer = Buffer.alloc(0);
 
   // KISS data processing: chunk queue → frame buffer → frame queue
-  private chunkQueue: Buffer[] = [];      // Raw chunks from serial (pushed by data handler)
-  private frameQueue: Buffer[] = [];      // Complete KISS-unescaped frames (pushed by KISS handler)
+  private chunkQueue: Buffer[] = []; // Raw chunks from serial (pushed by data handler)
+  private frameQueue: Buffer[] = []; // Complete KISS-unescaped frames (pushed by KISS handler)
   private processingKISS: boolean = false; // Lock to prevent concurrent KISS processing
 
   // Device state flags
@@ -362,7 +382,8 @@ export class RNodeInterface extends Interface {
    */
   constructor(config: ValidatedConfig) {
     super();
-
+    this.phyStats =
+      PhysicalStats.RSSI | PhysicalStats.SNR | PhysicalStats.NOISE_FLOOR | PhysicalStats.Q;
     this.hwMtu = RNodeInterface.HW_MTU;
     this.bitrate = RNodeInterface.BITRATE_GUESS;
 
@@ -964,7 +985,7 @@ export class RNodeInterface extends Interface {
         await this.connection.open();
         // Connection opened successfully, wait then configure
         this.configureTimeout = setTimeout(() => {
-          this.configureDevice();
+          this.initRadio();
         }, 200);
 
         rnsLog(`Successfully reconnected RNode ${this.name}`, LogLevel.INFO);
@@ -1170,7 +1191,7 @@ export class RNodeInterface extends Interface {
       await this.delay(10);
 
       // Set bandwidth
-      await this.setAskBandwidth(this.bandwidth)  ;
+      await this.setAskBandwidth(this.bandwidth);
       await this.delay(10);
 
       // Set TX power
@@ -2117,12 +2138,12 @@ export class RNodeInterface extends Interface {
 
   /**
    * Process KISS data from RNode device - extracts frames from chunk queue.
-   * 
+   *
    * This is the KISS handler that exclusively:
    * - Shifts chunks from chunkQueue (no one else can shift)
    * - Maintains the frame buffer (framedata) exclusively
    * - Extracts complete frames and pushes to frameQueue
-   * 
+   *
    * Process:
    * 1. Shift chunk from chunkQueue and append to frame buffer
    * 2. Extract all complete frames (data between FEND markers)
@@ -2182,10 +2203,10 @@ export class RNodeInterface extends Interface {
 
   /**
    * Process complete KISS frames from the frame queue.
-   * 
+   *
    * Processes all frames currently in frameQueue. Each frame has already been
    * KISS-unescaped by processKISSData, so it's ready for command interpretation.
-   * 
+   *
    * Takes no parameters - reads directly from frameQueue which is populated by
    * the KISS handler.
    */
@@ -2204,257 +2225,268 @@ export class RNodeInterface extends Interface {
       // Update heartbeat timestamp
       this.updateHeartbeat();
 
-    switch (cmd) {
-      case KISS.CMD_DATA:
-        if (data.length > 0) {
-          // Data frame - forward to application
-          this.processIncoming(data);
-        }
-        break;
-
-      case KISS.CMD_READY:
-        rnsLog(`RNode ${this.name} reports ready`, LogLevel.DEBUG);
-        // Process any queued packets
-        // TODO: check impact, maybe we need to report ready state somewhere
-        this.processQueue();
-        break;
-
-      case KISS.CMD_FREQUENCY:
-        if (data.length === 4) {
-          this.rFrequency =
-            (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
-          rnsLog(
-            `RNode ${this.name} reports frequency ${this.rFrequency / 1000000} MHz`,
-            LogLevel.DEBUG,
-          );
-        }
-        break;
-
-      case KISS.CMD_BANDWIDTH:
-        if (data.length === 4) {
-          this.rBandwidth =
-            (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
-          rnsLog(
-            `RNode ${this.name} reports bandwidth ${this.rBandwidth / 1000} kHz`,
-            LogLevel.DEBUG,
-          );
-        }
-        break;
-
-      case KISS.CMD_TXPOWER:
-        if (data.length === 1) {
-          this.rTxPower = data[0];
-          rnsLog(
-            `RNode ${this.name} reports TX power ${this.rTxPower} dBm`,
-            LogLevel.DEBUG,
-          );
-        }
-        break;
-
-      case KISS.CMD_SF:
-        if (data.length === 1) {
-          this.rSf = data[0];
-          rnsLog(
-            `RNode ${this.name} reports spreading factor ${this.rSf}`,
-            LogLevel.DEBUG,
-          );
-        }
-        break;
-
-      case KISS.CMD_CR:
-        if (data.length === 1) {
-          this.rCr = data[0];
-          rnsLog(
-            `RNode ${this.name} reports coding rate ${this.rCr}`,
-            LogLevel.DEBUG,
-          );
-        }
-        break;
-
-      case KISS.CMD_RADIO_STATE:
-        if (data.length === 1) {
-          this.rState = data[0];
-          if (this.rState) {
-            rnsLog(`RNode ${this.name} radio is online`, LogLevel.DEBUG);
-          } else {
-            rnsLog(`RNode ${this.name} radio is offline`, LogLevel.DEBUG);
+      switch (cmd) {
+        case KISS.CMD_DATA:
+          if (data.length > 0) {
+            // Data frame - forward to application
+            this.processIncoming(data);
           }
-        }
-        break;
+          break;
 
-      case KISS.CMD_RADIO_LOCK:
-        if (data.length === 1) {
-          this.rLock = data[0];
-        }
-        break;
+        case KISS.CMD_READY:
+          rnsLog(`RNode ${this.name} reports ready`, LogLevel.DEBUG);
+          // Process any queued packets
+          // TODO: check impact, maybe we need to report ready state somewhere
+          this.processQueue();
+          break;
 
-      case KISS.CMD_STAT_RX:
-        if (data.length === 4) {
-          this.rStatRx =
-            (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
-        }
-        break;
-
-      case KISS.CMD_STAT_TX:
-        if (data.length === 4) {
-          this.rStatTx =
-            (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
-        }
-        break;
-
-      case KISS.CMD_STAT_RSSI:
-        if (data.length === 1) {
-          this.rStatRssi = data[0] - 157; // RSSI_OFFSET
-        }
-        break;
-
-      case KISS.CMD_STAT_SNR:
-        if (data.length === 1) {
-          // Convert to signed byte then multiply by 0.25
-          this.rStatSnr = (data[0] > 127 ? data[0] - 256 : data[0]) * 0.25;
-        }
-        break;
-
-      case KISS.CMD_FW_VERSION:
-        if (data.length === 2) {
-          this.majVersion = data[0];
-          this.minVersion = data[1];
-          rnsLog(
-            `RNode ${this.name} firmware v${this.majVersion}.${this.minVersion}`,
-            LogLevel.DEBUG,
-          );
-          this.validateFirmware();
-        }
-        break;
-
-      case KISS.CMD_PLATFORM:
-        if (data.length === 1) {
-          this.platform = data[0];
-          // If we have both platform and MCU, detect capabilities
-          if (this.mcu !== undefined) {
-            this.detectPlatformCapabilities();
+        case KISS.CMD_FREQUENCY:
+          if (data.length === 4) {
+            this.rFrequency =
+              (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
+            rnsLog(
+              `RNode ${this.name} reports frequency ${this.rFrequency / 1000000} MHz`,
+              LogLevel.DEBUG,
+            );
           }
-        }
-        break;
+          break;
 
-      case KISS.CMD_MCU:
-        if (data.length === 1) {
-          this.mcu = data[0];
-          // If we have both platform and MCU, detect capabilities
-          if (this.platform !== undefined) {
-            this.detectPlatformCapabilities();
+        case KISS.CMD_BANDWIDTH:
+          if (data.length === 4) {
+            this.rBandwidth =
+              (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
+            rnsLog(
+              `RNode ${this.name} reports bandwidth ${this.rBandwidth / 1000} kHz`,
+              LogLevel.DEBUG,
+            );
           }
-        }
-        break;
+          break;
 
-      case KISS.CMD_ST_ALOCK:
-        if (data.length === 2) {
-          const at = (data[0] << 8) | data[1];
-          this.rStAlock = at / 100.0;
-          rnsLog(
-            `RNode ${this.name} short-term airtime limit ${this.rStAlock}%`,
-            LogLevel.DEBUG,
-          );
-        }
-        break;
-
-      case KISS.CMD_LT_ALOCK:
-        if (data.length === 2) {
-          const at = (data[0] << 8) | data[1];
-          this.rLtAlock = at / 100.0;
-          rnsLog(
-            `RNode ${this.name} long-term airtime limit ${this.rLtAlock}%`,
-            LogLevel.DEBUG,
-          );
-        }
-        break;
-
-      case KISS.CMD_STAT_CHTM:
-        if (data.length === 11) {
-          const ats = (data[0] << 8) | data[1];
-          const atl = (data[2] << 8) | data[3];
-          const cus = (data[4] << 8) | data[5];
-          const cul = (data[6] << 8) | data[7];
-          const crs = data[8];
-          const nfl = data[9];
-          this.rAirtimeShort = ats / 100.0;
-          this.rAirtimeLong = atl / 100.0;
-          this.rChannelLoadShort = cus / 100.0;
-          this.rChannelLoadLong = cul / 100.0;
-          this.rCurrentRssi = crs - 157; // RSSI_OFFSET
-          this.rNoiseFloor = nfl - 157; // RSSI_OFFSET
-        }
-        break;
-
-      case KISS.CMD_STAT_BAT:
-        if (data.length === 1) {
-          this.rBattery = data[0];
-        } else if (data.length === 2) {
-          // Extended battery state with state + percentage
-          this.rBatteryState = data[0];
-          this.rBatteryPercent = data[1];
-          rnsLog(
-            `RNode ${this.name} battery: ${this.getBatteryStateString()} (${this.rBatteryPercent}%)`,
-            LogLevel.DEBUG,
-          );
-        }
-        break;
-
-      case KISS.CMD_STAT_TEMP:
-        if (data.length === 1) {
-          this.rTemperature = data[0];
-        }
-        break;
-
-      case KISS.CMD_FB_READ:
-        if (data.length > 0) {
-          this.rFramebuffer = data;
-          this.rFramebufferLatency = Date.now() - this.rFramebufferReadtime;
-          rnsLog(
-            `RNode ${this.name} framebuffer read (${data.length} bytes, latency ${this.rFramebufferLatency}ms)`,
-            LogLevel.DEBUG,
-          );
-        }
-        break;
-
-      case KISS.CMD_DISP_READ:
-        if (data.length > 0) {
-          this.rDisp = data;
-          this.rDispLatency = Date.now() - this.rDispReadtime;
-          rnsLog(
-            `RNode ${this.name} display read (${data.length} bytes, latency ${this.rDispLatency}ms)`,
-            LogLevel.DEBUG,
-          );
-        }
-        break;
-
-      case KISS.CMD_ERROR:
-        if (data.length === 1) {
-          const errorCode = data[0];
-          const errorNames: Record<number, string> = {
-            [KISS.ERROR_INITRADIO]: "INITRADIO",
-            [KISS.ERROR_TXFAILED]: "TXFAILED",
-            [KISS.ERROR_EEPROM_LOCKED]: "EEPROM_LOCKED",
-            [KISS.ERROR_QUEUE_FULL]: "QUEUE_FULL",
-            [KISS.ERROR_MEMORY_LOW]: "MEMORY_LOW",
-            [KISS.ERROR_MODEM_TIMEOUT]: "MODEM_TIMEOUT",
-          };
-          const errorName = errorNames[errorCode] || `UNKNOWN(${errorCode})`;
-          rnsLog(`RNode ${this.name} error: ${errorName}`, LogLevel.ERROR);
-          this.online = false;
-        }
-        break;
-
-      case KISS.CMD_DETECT:
-        if (data.length === 1) {
-          if (data[0] === KISS.DETECT_RESP) {
-            this.detected = true;
-            rnsLog(`RNode ${this.name} detected`, LogLevel.DEBUG);
-          } else {
-            this.detected = false;
+        case KISS.CMD_TXPOWER:
+          if (data.length === 1) {
+            this.rTxPower = data[0];
+            rnsLog(
+              `RNode ${this.name} reports TX power ${this.rTxPower} dBm`,
+              LogLevel.DEBUG,
+            );
           }
-        }
-        break;
+          break;
+
+        case KISS.CMD_SF:
+          if (data.length === 1) {
+            this.rSf = data[0];
+            rnsLog(
+              `RNode ${this.name} reports spreading factor ${this.rSf}`,
+              LogLevel.DEBUG,
+            );
+          }
+          break;
+
+        case KISS.CMD_CR:
+          if (data.length === 1) {
+            this.rCr = data[0];
+            rnsLog(
+              `RNode ${this.name} reports coding rate ${this.rCr}`,
+              LogLevel.DEBUG,
+            );
+          }
+          break;
+
+        case KISS.CMD_RADIO_STATE:
+          if (data.length === 1) {
+            this.rState = data[0];
+            if (this.rState) {
+              rnsLog(`RNode ${this.name} radio is online`, LogLevel.DEBUG);
+            } else {
+              rnsLog(`RNode ${this.name} radio is offline`, LogLevel.DEBUG);
+            }
+          }
+          break;
+
+        case KISS.CMD_RADIO_LOCK:
+          if (data.length === 1) {
+            this.rLock = data[0];
+          }
+          break;
+
+        case KISS.CMD_STAT_RX:
+          if (data.length === 4) {
+            this.rStatRx =
+              (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
+          }
+          break;
+
+        case KISS.CMD_STAT_TX:
+          if (data.length === 4) {
+            this.rStatTx =
+              (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
+          }
+          break;
+
+        case KISS.CMD_STAT_RSSI:
+          if (data.length === 1) {
+            this.rStatRssi = data[0] - 157; // RSSI_OFFSET
+          }
+          break;
+
+        case KISS.CMD_STAT_SNR:
+          if (data.length === 1) {
+            // Convert to signed byte then multiply by 0.25
+            this.rStatSnr = (data[0] > 127 ? data[0] - 256 : data[0]) * 0.25;
+            try {
+              const sfs = this.sf - 7;
+              const snr = this.rStatSnr;
+              const qSnrMin =
+                RNodeInterface.Q_SNR_MIN_BASE - sfs * RNodeInterface.Q_SNR_STEP;
+              const qSnrMax = RNodeInterface.Q_SNR_MAX;
+              const qSnrSpan = qSnrMax - qSnrMin;
+              const quality =
+                Math.round(((snr - qSnrMin) / qSnrSpan) * 1000) / 10;
+              this.rStatQ = Math.min(100, Math.max(0, quality));
+            } catch (error) {}
+          }
+          break;
+
+        case KISS.CMD_FW_VERSION:
+          if (data.length === 2) {
+            this.majVersion = data[0];
+            this.minVersion = data[1];
+            rnsLog(
+              `RNode ${this.name} firmware v${this.majVersion}.${this.minVersion}`,
+              LogLevel.DEBUG,
+            );
+            this.validateFirmware();
+          }
+          break;
+
+        case KISS.CMD_PLATFORM:
+          if (data.length === 1) {
+            this.platform = data[0];
+            // If we have both platform and MCU, detect capabilities
+            if (this.mcu !== undefined) {
+              this.detectPlatformCapabilities();
+            }
+          }
+          break;
+
+        case KISS.CMD_MCU:
+          if (data.length === 1) {
+            this.mcu = data[0];
+            // If we have both platform and MCU, detect capabilities
+            if (this.platform !== undefined) {
+              this.detectPlatformCapabilities();
+            }
+          }
+          break;
+
+        case KISS.CMD_ST_ALOCK:
+          if (data.length === 2) {
+            const at = (data[0] << 8) | data[1];
+            this.rStAlock = at / 100.0;
+            rnsLog(
+              `RNode ${this.name} short-term airtime limit ${this.rStAlock}%`,
+              LogLevel.DEBUG,
+            );
+          }
+          break;
+
+        case KISS.CMD_LT_ALOCK:
+          if (data.length === 2) {
+            const at = (data[0] << 8) | data[1];
+            this.rLtAlock = at / 100.0;
+            rnsLog(
+              `RNode ${this.name} long-term airtime limit ${this.rLtAlock}%`,
+              LogLevel.DEBUG,
+            );
+          }
+          break;
+
+        case KISS.CMD_STAT_CHTM:
+          if (data.length === 11) {
+            const ats = (data[0] << 8) | data[1];
+            const atl = (data[2] << 8) | data[3];
+            const cus = (data[4] << 8) | data[5];
+            const cul = (data[6] << 8) | data[7];
+            const crs = data[8];
+            const nfl = data[9];
+            this.rAirtimeShort = ats / 100.0;
+            this.rAirtimeLong = atl / 100.0;
+            this.rChannelLoadShort = cus / 100.0;
+            this.rChannelLoadLong = cul / 100.0;
+            this.rCurrentRssi = crs - 157; // RSSI_OFFSET
+            this.rNoiseFloor = nfl - 157; // RSSI_OFFSET
+          }
+          break;
+
+        case KISS.CMD_STAT_BAT:
+          if (data.length === 1) {
+            this.rBattery = data[0];
+          } else if (data.length === 2) {
+            // Extended battery state with state + percentage
+            this.rBatteryState = data[0];
+            this.rBatteryPercent = data[1];
+            rnsLog(
+              `RNode ${this.name} battery: ${this.getBatteryStateString()} (${this.rBatteryPercent}%)`,
+              LogLevel.DEBUG,
+            );
+          }
+          break;
+
+        case KISS.CMD_STAT_TEMP:
+          if (data.length === 1) {
+            this.rTemperature = data[0];
+          }
+          break;
+
+        case KISS.CMD_FB_READ:
+          if (data.length > 0) {
+            this.rFramebuffer = data;
+            this.rFramebufferLatency = Date.now() - this.rFramebufferReadtime;
+            rnsLog(
+              `RNode ${this.name} framebuffer read (${data.length} bytes, latency ${this.rFramebufferLatency}ms)`,
+              LogLevel.DEBUG,
+            );
+          }
+          break;
+
+        case KISS.CMD_DISP_READ:
+          if (data.length > 0) {
+            this.rDisp = data;
+            this.rDispLatency = Date.now() - this.rDispReadtime;
+            rnsLog(
+              `RNode ${this.name} display read (${data.length} bytes, latency ${this.rDispLatency}ms)`,
+              LogLevel.DEBUG,
+            );
+          }
+          break;
+
+        case KISS.CMD_ERROR:
+          if (data.length === 1) {
+            const errorCode = data[0];
+            const errorNames: Record<number, string> = {
+              [KISS.ERROR_INITRADIO]: "INITRADIO",
+              [KISS.ERROR_TXFAILED]: "TXFAILED",
+              [KISS.ERROR_EEPROM_LOCKED]: "EEPROM_LOCKED",
+              [KISS.ERROR_QUEUE_FULL]: "QUEUE_FULL",
+              [KISS.ERROR_MEMORY_LOW]: "MEMORY_LOW",
+              [KISS.ERROR_MODEM_TIMEOUT]: "MODEM_TIMEOUT",
+            };
+            const errorName = errorNames[errorCode] || `UNKNOWN(${errorCode})`;
+            rnsLog(`RNode ${this.name} error: ${errorName}`, LogLevel.ERROR);
+            this.online = false;
+          }
+          break;
+
+        case KISS.CMD_DETECT:
+          if (data.length === 1) {
+            if (data[0] === KISS.DETECT_RESP) {
+              this.detected = true;
+              rnsLog(`RNode ${this.name} detected`, LogLevel.DEBUG);
+            } else {
+              this.detected = false;
+            }
+          }
+          break;
       }
     } // end while loop
   }
@@ -2921,36 +2953,36 @@ export class RNodeInterface extends Interface {
 
 /**
  * RNodeMultiInterface for managing multiple RNode channels on a single device.
- * 
+ *
  * Advanced RNode devices (typically with dual-radio hardware or TDMA capability) can
  * operate multiple independent LoRa channels simultaneously. This interface manages
  * multiple logical sub-interfaces on a single physical RNode device, allowing concurrent
  * operation on different frequencies, spreading factors, or other configurations.
- * 
+ *
  * Use cases:
  * - Multi-band operation (e.g., 433 MHz + 868 MHz simultaneously)
  * - Different data rates for different traffic types (SF7 for fast, SF12 for long range)
  * - Frequency diversity for reliability (parallel transmissions on multiple channels)
  * - Gateway operation (multiple uplinks from various devices)
- * 
+ *
  * Architecture:
  * - One RNodeMultiInterface manages the physical serial connection
  * - Multiple RNodeSubInterface instances represent logical channels
  * - Data routing between Transport and appropriate sub-interface based on configuration
  * - KISS protocol multiplexing using sub-interface index in frame header
- * 
+ *
  * Limitations:
  * - Maximum 11 sub-interfaces per device (hardware and firmware dependent)
  * - Shared transmit power budget across all channels
  * - Total bandwidth limited by device processing capability
- * 
+ *
  * Configuration:
  * Each sub-interface requires its own frequency/SF/BW/power configuration.
  * Sub-interfaces are defined in configuration file with indexed naming:
  * - [[RNode Multi sub1]]
  * - [[RNode Multi sub2]]
  * etc.
- * 
+ *
  * @example
  * // Configure multi-band RNode with two channels
  * const multiRnode = new RNodeMultiInterface({
@@ -2962,43 +2994,43 @@ export class RNodeInterface extends Interface {
 export class RNodeMultiInterface extends Interface {
   /** Maximum number of sub-interfaces supported per RNode device (hardware/firmware limit) */
   static readonly MAX_SUBINTERFACES = 11;
-  
+
   /** Maximum transmission unit per sub-interface (508 bytes) */
   static readonly HW_MTU = 508;
-  
+
   /** Maximum data chunk size for transmission (32KB) */
   static readonly MAX_CHUNK = 32768;
-  
+
   /** Default interface datagram size in bytes */
   static readonly DEFAULT_IFAC_SIZE = 8;
 
   /** Serial port device path for the physical RNode device */
   port: string;
-  
+
   /** Original port string before parsing */
   private portOriginal!: string;
-  
+
   /** Parsed port string (with protocol prefix removed) */
-  private parsedPort: string = '';
-  
+  private parsedPort: string = "";
+
   /** Carrier type determined from port string ('serial', 'tcp', or 'ble') */
-  private carrierType: 'serial' | 'tcp' | 'ble' = 'serial';
-  
+  private carrierType: "serial" | "tcp" | "ble" = "serial";
+
   /** PhysicalConnection for the physical layer (Serial, TCP, or BLE) */
   connection?: PhysicalConnection;
-  
+
   /** Array of logical sub-interfaces managed by this multi-interface */
   subinterfaces: RNodeSubInterface[] = [];
-  
+
   /** Number of active sub-interface connections (currently connected and operational) */
   clientsConnected: number = 0;
 
   /**
    * Returns the number of currently active sub-interfaces.
-   * 
+   *
    * Used for monitoring and management of multi-interface operation.
    * Active sub-interfaces are those successfully initialized and online.
-   * 
+   *
    * @returns {number} Count of spawned and connected sub-interfaces
    */
   clientCount(): number {
@@ -3007,24 +3039,24 @@ export class RNodeMultiInterface extends Interface {
 
   /**
    * Creates an RNodeMultiInterface instance with multiple logical sub-interfaces.
-   * 
+   *
    * Parses configuration to create and initialize multiple RNodeSubInterface instances,
    * each with independent LoRa parameters. Opens shared serial connection and coordinates
    * data routing between sub-interfaces.
-   * 
+   *
    * Initialization sequence:
    * 1. Parse configuration for sub-interface definitions
    * 2. Create RNodeSubInterface instances with individual parameters
    * 3. Open physical serial port connection
    * 4. Configure each sub-interface via KISS commands with index
    * 5. Start data multiplexing/demultiplexing loop
-   * 
+   *
    * Configuration format:
    * Parent interface defines port, then sub-interfaces define individual parameters:
    * - [[RNode Multi sub1]]: frequency, bandwidth, txpower, sf, cr
    * - [[RNode Multi sub2]]: frequency, bandwidth, txpower, sf, cr
    * etc.
-   * 
+   *
    * @param {ValidatedConfig} config - Validated configuration object
    * @param {string} config.name - Unique identifier for this multi-interface
    * @param {string} config.port - Serial port device path
@@ -3046,24 +3078,24 @@ export class RNodeMultiInterface extends Interface {
     // [[RNode Multi sub1]]
     // [[RNode Multi sub2]]
     // Each with their own frequency, bandwidth, txpower, sf, cr parameters
-    
+
     let subInterfaceIndex = 0;
-    
+
     // In TypeScript, we expect config to have subinterfaces array
     // This is a placeholder - actual parsing depends on config structure
     // For now, initialize empty subinterfaces array
     // Real implementation needs config.subinterfaces array populated by ConfigSchema
-    
+
     if (config.subinterfaces && Array.isArray(config.subinterfaces)) {
       for (const subConfig of config.subinterfaces) {
         if (subInterfaceIndex >= RNodeMultiInterface.MAX_SUBINTERFACES) {
           rnsLog(
             `RNodeMultiInterface ${this.name} exceeded max ${RNodeMultiInterface.MAX_SUBINTERFACES} sub-interfaces`,
-            LogLevel.ERROR
+            LogLevel.ERROR,
           );
           break;
         }
-        
+
         // Create RNodeSubInterface instance with current constructor signature
         const subInterface = new RNodeSubInterface(
           this, // parent
@@ -3073,40 +3105,40 @@ export class RNodeMultiInterface extends Interface {
           subConfig.bandwidth,
           subConfig.txpower,
           subConfig.sf,
-          subConfig.cr
+          subConfig.cr,
         );
-        
+
         this.subinterfaces.push(subInterface);
         subInterfaceIndex++;
       }
     }
-    
+
     rnsLog(
       `Created RNodeMultiInterface ${this.name} with ${this.subinterfaces.length} sub-interfaces`,
-      LogLevel.INFO
+      LogLevel.INFO,
     );
   }
 
   /**
    * Processes incoming data from serial port and routes to appropriate sub-interface.
-   * 
+   *
    * KISS frames from multi-interface RNodes include a sub-interface index in the
    * command byte. This method extracts the index and routes the packet to the
    * corresponding RNodeSubInterface for processing.
-   * 
+   *
    * Frame format:
    * FEND + (CMD_DATA | index) + payload + FEND
-   * 
+   *
    * The command byte combines operation (CMD_DATA) with sub-interface index:
    * - Bits 7-4: Command type
    * - Bits 3-0: Sub-interface index (0-11)
-   * 
+   *
    * Routing process:
    * 1. Parse KISS frame and extract sub-interface index
    * 2. Look up corresponding RNodeSubInterface
    * 3. Forward payload to sub-interface's processIncoming
    * 4. Update statistics
-   * 
+   *
    * @param {Buffer} data - The received KISS frame (including index)
    * @returns {void}
    */
@@ -3114,52 +3146,52 @@ export class RNodeMultiInterface extends Interface {
     // Parse KISS frame to extract sub-interface index
     // Frame format: FEND + (CMD_DATA | index) + payload + FEND
     // The command byte combines CMD_DATA (0x00) with sub-interface index in bits 3-0
-    
+
     if (data.length < 3) {
       rnsLog(
         `RNodeMultiInterface ${this.name} received invalid frame (too short: ${data.length} bytes)`,
-        LogLevel.WARNING
+        LogLevel.WARNING,
       );
       return;
     }
-    
+
     // First byte should be FEND
     if (data[0] !== KISS.FEND) {
       rnsLog(
         `RNodeMultiInterface ${this.name} received frame without FEND header`,
-        LogLevel.WARNING
+        LogLevel.WARNING,
       );
       return;
     }
-    
+
     // Second byte is command with index encoded
     const commandByte = data[1];
-    const command = commandByte & 0xF0; // Upper nibble
-    const subInterfaceIndex = commandByte & 0x0F; // Lower nibble
-    
+    const command = commandByte & 0xf0; // Upper nibble
+    const subInterfaceIndex = commandByte & 0x0f; // Lower nibble
+
     // Verify it's a data command
     if (command !== KISS.CMD_DATA) {
       rnsLog(
         `RNodeMultiInterface ${this.name} received non-data command: 0x${commandByte.toString(16)}`,
-        LogLevel.DEBUG
+        LogLevel.DEBUG,
       );
       return;
     }
-    
+
     // Validate sub-interface index
     if (subInterfaceIndex >= this.subinterfaces.length) {
       rnsLog(
         `RNodeMultiInterface ${this.name} received frame for invalid sub-interface ${subInterfaceIndex} (have ${this.subinterfaces.length})`,
-        LogLevel.WARNING
+        LogLevel.WARNING,
       );
       return;
     }
-    
+
     // Extract payload (between command byte and final FEND)
     const lastByte = data[data.length - 1];
     const payloadEnd = lastByte === KISS.FEND ? data.length - 1 : data.length;
     const payload = data.subarray(2, payloadEnd);
-    
+
     // Route to sub-interface
     this.rxb += payload.length;
     this.subinterfaces[subInterfaceIndex].processIncoming(payload);
@@ -3167,98 +3199,103 @@ export class RNodeMultiInterface extends Interface {
 
   /**
    * Processes outgoing data from sub-interface and transmits via serial port.
-   * 
+   *
    * Called by RNodeSubInterface when data needs to be transmitted. Adds sub-interface
    * index to KISS frame header so RNode hardware can route to correct radio channel.
-   * 
+   *
    * Frame building:
    * 1. Determine which sub-interface is sending (from call context)
    * 2. Build KISS command byte: CMD_DATA | sub_index
    * 3. Escape payload data
    * 4. Construct frame: FEND + command_with_index + escaped_payload + FEND
    * 5. Write to serial port
-   * 
+   *
    * Multiplexing:
    * Multiple sub-interfaces may call this concurrently. Implementation must ensure
    * proper frame sequencing and avoid interleaving data within single frames.
-   * 
+   *
    * @param {Buffer} data - The packet data to transmit
    * @returns {void}
    */
   processOutgoing(data: Buffer, sourceSubInterface?: RNodeSubInterface): void {
     // Called by RNodeSubInterface with source reference
     // Build KISS frame with sub-interface index encoded in command byte
-    
+
     if (!sourceSubInterface) {
       rnsLog(
         `RNodeMultiInterface ${this.name} processOutgoing called without source sub-interface`,
-        LogLevel.ERROR
+        LogLevel.ERROR,
       );
       return;
     }
-    
+
     // Verify sub-interface belongs to this parent
     if (sourceSubInterface.parentInterface !== this) {
       rnsLog(
         `RNodeMultiInterface ${this.name} received data from foreign sub-interface`,
-        LogLevel.ERROR
+        LogLevel.ERROR,
       );
       return;
     }
-    
+
     if (!this.online) {
       rnsLog(
         `RNodeMultiInterface ${this.name} cannot send - interface offline`,
-        LogLevel.WARNING
+        LogLevel.WARNING,
       );
       return;
     }
-    
+
     // Build command byte: CMD_DATA | sub-interface index
-    const commandByte = KISS.CMD_DATA | (sourceSubInterface.index & 0x0F);
-    
+    const commandByte = KISS.CMD_DATA | (sourceSubInterface.index & 0x0f);
+
     // Escape payload data
     const escapedData = KISS.escape(data);
-    
+
     // Build KISS frame:
     // FEND + CMD_SEL_INT + index + FEND + FEND + command_byte + escaped_payload + FEND
     // Python uses CMD_SEL_INT to select interface, then sends data
     const frame = Buffer.concat([
-      Buffer.from([KISS.FEND, KISS.CMD_SEL_INT, sourceSubInterface.index, KISS.FEND]),
+      Buffer.from([
+        KISS.FEND,
+        KISS.CMD_SEL_INT,
+        sourceSubInterface.index,
+        KISS.FEND,
+      ]),
       Buffer.from([KISS.FEND, commandByte]),
       escapedData,
-      Buffer.from([KISS.FEND])
+      Buffer.from([KISS.FEND]),
     ]);
-    
+
     try {
       // Write to physical connection (serial/TCP/BLE)
       if (!this.connection || !this.connection.isConnected()) {
         rnsLog(
           `RNodeMultiInterface ${this.name} connection not available`,
-          LogLevel.WARNING
+          LogLevel.WARNING,
         );
         this.online = false;
         return;
       }
-      
-      this.connection.write(frame).catch(err => {
+
+      this.connection.write(frame).catch((err) => {
         rnsLog(
           `RNodeMultiInterface ${this.name} transmit error: ${err.message}`,
-          LogLevel.ERROR
+          LogLevel.ERROR,
         );
         this.online = false;
       });
-      
+
       this.txb += data.length;
-      
+
       rnsLog(
         `RNodeMultiInterface ${this.name} sub-interface ${sourceSubInterface.index} transmitted ${data.length} bytes`,
-        LogLevel.VERBOSE
+        LogLevel.VERBOSE,
       );
     } catch (error) {
       rnsLog(
         `RNodeMultiInterface ${this.name} transmit error: ${error}`,
-        LogLevel.ERROR
+        LogLevel.ERROR,
       );
       this.online = false;
     }
@@ -3266,10 +3303,10 @@ export class RNodeMultiInterface extends Interface {
 
   /**
    * Returns a string representation of the multi-interface for logging.
-   * 
+   *
    * Format: "RNodeMultiInterface[name:port]"
    * Example: "RNodeMultiInterface[multi_rnode:/dev/ttyUSB0]"
-   * 
+   *
    * @returns {string} Human-readable interface identifier
    */
   toString(): string {
@@ -3279,33 +3316,33 @@ export class RNodeMultiInterface extends Interface {
 
 /**
  * RNodeSubInterface for individual channels managed by RNodeMultiInterface.
- * 
+ *
  * Represents a single logical LoRa channel within a multi-channel RNode device.
  * Each sub-interface operates independently with its own frequency, spreading factor,
  * bandwidth, and transmit power settings, but shares the physical hardware with other
  * sub-interfaces through the parent RNodeMultiInterface.
- * 
+ *
  * Architecture:
  * - Created and managed by RNodeMultiInterface parent
  * - Has unique index (0-11) for KISS frame multiplexing
  * - Independent LoRa parameters (frequency, SF, BW, power)
  * - Routes all I/O through parent's serial connection
  * - Appears as separate Interface to Transport layer
- * 
+ *
  * Data flow:
  * - Incoming: RNode → parent.processIncoming → subinterface.processIncoming → Transport
  * - Outgoing: Transport → subinterface.processOutgoing → parent.processOutgoing → RNode
- * 
+ *
  * Use cases:
  * - Multi-band gateways (different frequencies)
  * - Mixed data rates (SF7 for fast local, SF12 for long-range)
  * - Frequency hopping implementations
  * - Channel bonding for higher throughput
- * 
+ *
  * Configuration:
  * Sub-interfaces are configured as part of parent multi-interface configuration,
  * each with independent radio parameters but sharing the physical device.
- * 
+ *
  * @example
  * // Created by RNodeMultiInterface, not directly instantiated
  * const sub = new RNodeSubInterface(
@@ -3322,36 +3359,36 @@ export class RNodeMultiInterface extends Interface {
 export class RNodeSubInterface extends Interface {
   /** Parent RNodeMultiInterface that manages this sub-interface */
   parent: RNodeMultiInterface;
-  
+
   /** Sub-interface index (0-11) used for KISS frame multiplexing */
   index: number;
-  
+
   /** LoRa operating frequency in Hz for this channel */
   frequency: number;
-  
+
   /** LoRa bandwidth in Hz for this channel */
   bandwidth: number;
-  
+
   /** Transmit power in dBm for this channel */
   txpower: number;
-  
+
   /** Spreading factor (7-12) for this channel */
   sf: number;
-  
+
   /** Coding rate denominator (5-8) for this channel */
   cr: number;
 
   /**
    * Creates an RNodeSubInterface instance representing a logical channel.
-   * 
+   *
    * Typically called by RNodeMultiInterface during initialization to create
    * managed sub-interfaces. Each sub-interface gets unique parameters but shares
    * the parent's physical serial connection.
-   * 
+   *
    * The index is critical for KISS frame multiplexing - it's encoded in the
    * command byte of KISS frames to route data to/from the correct radio channel
    * on multi-channel RNode hardware.
-   * 
+   *
    * @param {RNodeMultiInterface} parent - The parent multi-interface managing this sub
    * @param {string} name - Unique identifier for this sub-interface
    * @param {number} index - Sub-interface index (0-11) for frame routing
@@ -3369,7 +3406,7 @@ export class RNodeSubInterface extends Interface {
     bandwidth: number,
     txpower: number,
     sf: number,
-    cr: number
+    cr: number,
   ) {
     super();
 
@@ -3385,39 +3422,39 @@ export class RNodeSubInterface extends Interface {
 
   /**
    * Processes incoming data packets received on this sub-interface's channel.
-   * 
+   *
    * Called by parent RNodeMultiInterface after demultiplexing KISS frames based
    * on sub-interface index. Forwards packet to Transport layer with this sub-interface
    * as the source.
-   * 
+   *
    * Data flow:
-   * RNode radio → parent serial → parent.processIncoming → [demux by index] → 
+   * RNode radio → parent serial → parent.processIncoming → [demux by index] →
    * sub.processIncoming → Transport.inbound
-   * 
+   *
    * Note: Uses parent.transport for forwarding to the Transport layer, as the
    * parent manages the Transport registration.
-   * 
+   *
    * @param {Buffer} data - The received packet data (already KISS-decoded and demuxed)
    * @returns {void}
    */
   processIncoming(data: Buffer): void {
     this.rxb += data.length;
-    this.parent.emit('inbound', data);
+    this.parent.emit("inbound", data);
   }
 
   /**
    * Processes outgoing data packets for transmission on this sub-interface's channel.
-   * 
+   *
    * Delegates to parent RNodeMultiInterface which handles KISS frame multiplexing,
    * encoding the sub-interface index in the frame header before transmitting.
-   * 
+   *
    * Data flow:
-   * Transport.outbound → sub.processOutgoing → parent.processOutgoing → 
+   * Transport.outbound → sub.processOutgoing → parent.processOutgoing →
    * [mux with index] → KISS frame → serial → RNode radio
-   * 
+   *
    * Note: Parent will encode this sub-interface's index in KISS command byte so
    * RNode hardware routes the packet to the correct radio channel.
-   * 
+   *
    * @param {Buffer} data - The packet data to transmit
    * @returns {void}
    */
@@ -3430,10 +3467,10 @@ export class RNodeSubInterface extends Interface {
 
   /**
    * Returns a string representation of the sub-interface for logging.
-   * 
+   *
    * Format: "RNodeSub[name:index]"
    * Example: "RNodeSub[rnode_868mhz:0]"
-   * 
+   *
    * @returns {string} Human-readable sub-interface identifier
    */
   toString(): string {

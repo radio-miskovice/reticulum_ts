@@ -32,9 +32,9 @@
 
 import * as fs from 'fs';
 import * as crypto from 'crypto';
+import * as packageJson from '../package.json';
 
-
-export const __version__ = "0.1.0"; // Import from version file
+export const __version__ = packageJson.version;
 
 // Import other modules (these would need to be implemented separately)
 // Loglevel is managed by Reticulum and stored here to avoid circular dependency
@@ -48,22 +48,18 @@ export function setLoglevel(level: number): void {
   _loglevel = level;
 }
 
+export function setLogdest(destination: LogDestination, filepath?: string): void {
+  logdest = destination;
+  if (destination === LogDestination.LOG_FILE && filepath) {
+    logfile = filepath;
+  }
+}
+
 // For backward compatibility
 export const loglevel = {
   get value(): number { return _loglevel; },
   set value(level: number) { _loglevel = level; }
 };
-
-// export { Identity } from './Identity';
-// export { Link, RequestReceipt } from './Link';
-// export { MessageBase } from './Channel';
-// export { ChannelStream, RawChannelReader, RawChannelWriter, StreamDataMessage } from './StreamBuffer';
-// export { Transport } from './Transport';
-// export { Destination } from './Destination';
-// export { Packet, PacketReceipt } from './Packet';
-// export { Resolver } from './Resolver';
-// export { Resource, ResourceAdvertisement } from './Resource';
-// export { HKDF, Hashes } from './Cryptography';
 
 export enum LogLevel {
  NONE = -1,
@@ -88,13 +84,15 @@ export const LOG_MAXSIZE = 5 * 1024 * 1024;
 export let logfile: string | undefined = undefined;
 export let logdest = LogDestination.LOG_STDOUT;
 export let logcall: ((msg: string) => void) | undefined = undefined;
-// export let logtimefmt = "%Y-%m-%d %H:%M:%S";
-// export let logtimefmt_p = "%H:%M:%S.%f";
 export let compact_log_fmt = false;
 
 const instanceRandom = crypto.randomBytes(10);
 let _always_override_destination = false;
 const loggingLock = { locked: false };
+
+export function debug( msg: string ): void {
+  console.log(msg);
+}
 
 export function loglevelname(level: LogLevel): string {
   switch (level) {
@@ -200,7 +198,7 @@ export function rnsLog(msg: string, level: LogLevel = LogLevel.NOTICE, overrideD
         const stats = fs.statSync(logfile);
         if (stats.size > LOG_MAXSIZE) {
           const prevfile = logfile + ".1";
-          if (fs.existsSync(prevfile)) {
+          if (fs.statSync(prevfile, { throwIfNoEntry: false })?.isFile()) {
             fs.unlinkSync(prevfile);
           }
           fs.renameSync(logfile, prevfile);

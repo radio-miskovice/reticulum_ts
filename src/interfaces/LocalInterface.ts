@@ -558,9 +558,17 @@ export class LocalClientInterface extends Interface {
       try {
         rnsLog(`Detaching ${this}`, LogLevel.DEBUG);
 
+        // Remove all event handlers before closing
+        if (this.handlersSetup) {
+          this.connection.removeAllListeners('data');
+          this.connection.removeAllListeners('disconnect');
+          this.connection.removeAllListeners('error');
+          this.connection.removeAllListeners();
+          this.handlersSetup = false;
+        }
+
         await this.connection.close();
         this.connection = undefined;
-        this.handlersSetup = false;
       } catch (e) {
         rnsLog(`Error while closing connection for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);
       }
@@ -669,20 +677,20 @@ export class LocalServerInterface extends Interface {
   static readonly AUTOCONFIGURE_MTU = true;
 
   /** IP address to bind TCP server to (default: localhost) */
-  bindIp: string = '127.0.0.1';
-  
+  bindIp: string = "127.0.0.1";
+
   /** TCP port number to bind to */
   bindPort?: number;
-  
+
   /** Unix socket path to bind to */
   bindSocketPath?: string;
-  
+
   /** Current number of connected clients */
   clientsConnected: number = 0;
-  
+
   /** Node.js TCP/Unix server object */
   server?: net.Server;
-  
+
   /** Flag indicating this is a shared instance server (always true for LocalServerInterface) */
   isLocalSharedInstance: boolean = false;
   
@@ -691,7 +699,7 @@ export class LocalServerInterface extends Interface {
 
   /**
    * Returns the current number of connected clients.
-   * 
+   *
    * @returns {number} Count of active client connections
    */
   clientCount(): number {
@@ -700,11 +708,11 @@ export class LocalServerInterface extends Interface {
 
   /**
    * Creates a LocalServerInterface instance that listens for client connections.
-   * 
+   *
    * Creates either a TCP server or Unix socket server based on parameters.
    * The server automatically spawns LocalClientInterface instances for each
    * accepted connection and registers them with Transport.
-   * 
+   *
    * @param {number} [bindPort] - TCP port to bind to (for TCP mode)
    * @param {string} [bindSocketPath] - Unix socket path to bind to (for Unix socket mode)
    * @throws {Error} If server creation fails or invalid parameters
@@ -720,7 +728,7 @@ export class LocalServerInterface extends Interface {
     // Configure as ingress-only interface (server doesn't send directly)
     this.IN = true;
     this.OUT = false;
-    this.name = 'Reticulum';
+    this.name = "Reticulum";
     this.mode = IFMode.FULL;
 
     // Mark as shared instance server
@@ -732,22 +740,22 @@ export class LocalServerInterface extends Interface {
     });
 
     // Set up error handler before listen to catch bind failures
-    this.server.on('error', (err: Error) => {
+    this.server.on("error", (err: Error) => {
       rnsLog(`Server error: ${err.message}`, LogLevel.ERROR);
       this.online = false;
-      
+
       // Handle specific error cases
-      if ((err as any).code === 'EADDRINUSE') {
+      if ((err as any).code === "EADDRINUSE") {
         const target = bindSocketPath || `${this.bindIp}:${bindPort}`;
         rnsLog(
           `Address ${target} is already in use. Another Reticulum instance may be running.`,
-          LogLevel.CRITICAL
+          LogLevel.CRITICAL,
         );
-      } else if ((err as any).code === 'EACCES') {
+      } else if ((err as any).code === "EACCES") {
         const target = bindSocketPath || `${this.bindIp}:${bindPort}`;
         rnsLog(
           `Permission denied to bind to ${target}. Try using a different port or running with elevated privileges.`,
-          LogLevel.CRITICAL
+          LogLevel.CRITICAL,
         );
       }
     });
@@ -761,11 +769,16 @@ export class LocalServerInterface extends Interface {
     } else if (bindPort) {
       // TCP server
       this.server.listen(bindPort, this.bindIp, () => {
-        rnsLog(`Local server listening on ${this.bindIp}:${bindPort}`, LogLevel.INFO);
+        rnsLog(
+          `Local server listening on ${this.bindIp}:${bindPort}`,
+          LogLevel.INFO,
+        );
         this.online = true;
       });
     } else {
-      throw new Error('LocalServerInterface requires either bindPort or bindSocketPath');
+      throw new Error(
+        "LocalServerInterface requires either bindPort or bindSocketPath",
+      );
     }
 
     // Set high bitrate for local connections (1 Gbps)
@@ -774,27 +787,27 @@ export class LocalServerInterface extends Interface {
 
   /**
    * Handles an incoming client connection by spawning a LocalClientInterface.
-   * 
+   *
    * Process:
    * 1. Create new LocalClientInterface with the connected socket
    * 2. Configure interface properties (IN, OUT, bitrate, parent)
    * 3. Set connection details (IP, port)
    * 4. Register with Transport layer
    * 5. Increment client counter
-   * 
+   *
    * @param {net.Socket} socket - Connected client socket
    * @returns {boolean} True if connection accepted successfully
    */
   incomingConnection(socket: net.Socket): boolean {
     const interfaceName = String(socket.remotePort);
-    
+
     // Spawn new client interface with connected socket
     const spawnedInterface = new LocalClientInterface(
       interfaceName,
       undefined,
-      socket
+      socket,
     );
-    
+
     // Configure spawned interface properties from parent
     spawnedInterface.OUT = this.OUT;
     spawnedInterface.IN = this.IN;
@@ -807,22 +820,25 @@ export class LocalServerInterface extends Interface {
     }
 
     // Emit event so Transport can register the spawned interface
-    this.emit('interface-spawned', spawnedInterface);
-    
+    this.emit("interface-spawned", spawnedInterface);
+
     this.clientsConnected++;
-    
-    rnsLog(`Client connected from ${socket.remoteAddress}:${socket.remotePort}`, LogLevel.VERBOSE);
-    
+
+    rnsLog(
+      `Client connected from ${socket.remoteAddress}:${socket.remotePort}`,
+      LogLevel.VERBOSE,
+    );
+
     return true;
   }
 
   /**
    * Processes outgoing data (no-op for server interface).
-   * 
+   *
    * Server interfaces don't send data directly - they spawn LocalClientInterface
    * instances that handle actual data transmission. This method exists only to
    * satisfy the Interface base class contract.
-   * 
+   *
    * @param {Buffer} data - Data to send (ignored)
    * @returns {void}
    */
@@ -832,7 +848,7 @@ export class LocalServerInterface extends Interface {
 
   /**
    * Detaches the server interface and closes the server gracefully.
-   * 
+   *
    * @returns {Promise<void>}
    */
   async detach(): Promise<void> {
@@ -848,14 +864,17 @@ export class LocalServerInterface extends Interface {
         });
         this.server = undefined;
       } catch (e) {
-        rnsLog(`Error while closing server for ${this}: ${(e as Error).message}`, LogLevel.DEBUG);
+        rnsLog(
+          `Error while closing server for ${this}: ${(e as Error).message}`,
+          LogLevel.DEBUG,
+        );
       }
     }
   }
 
   /**
    * Returns a string representation of the server interface for logging.
-   * 
+   *
    * @returns {string} Human-readable server identifier
    */
   toString(): string {

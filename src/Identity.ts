@@ -37,18 +37,17 @@ import * as path from "path";
 import { decode, encode } from '@msgpack/msgpack';
 import {
   DERIVED_KEY_LENGTH,
+  NAME_HASH_BYTES,
+  SIG_BYTES,
+  TRUNCATED_HASH_BYTES,
   exportPrivateBytes,
   exportPublicBytes,
   fullHash,
   hkdf,
   loadEd25519PrivateKey,
   loadX25519PrivateKey,
-  NAME_HASH_BYTES,
-  NAME_HASH_LENGTH,
   publicKeyFromBytes,
-  SIG_BYTES,
   Token,
-  TRUNCATED_HASH_BYTES,
   truncatedHash
 } from "./Cryptography";
 import { Destination } from "./Destination";
@@ -289,7 +288,7 @@ export class Identity {
    * Loads known destinations from disk. If the file does not exist or is corrupted,
    * known destinations will be an empty map, and the file will be (re-)created on exit.
    */
-  static load_known_destinations(): void {
+  static loadKnownDestinations(): void {
     try {
       const knownIdentitiesPath = path.join(
         Reticulum.storagepath,
@@ -383,7 +382,7 @@ export class Identity {
    * @param destinationHash
    * @param ratchet
    */
-  private static async _storeRatchet(destinationHash: Buffer, ratchet: Buffer) {
+  private static async storeRatchet(destinationHash: Buffer, ratchet: Buffer) {
     const hexhash = destinationHash.toString("hex");
     const ratchetData = {
       ratchet: ratchet,
@@ -438,7 +437,7 @@ export class Identity {
         );
         if (!Transport.getInstance().isConnectedToSharedInstance) {
           setImmediate(async () => {
-            await Identity._storeRatchet(destinationHash, ratchet);
+            await Identity.storeRatchet(destinationHash, ratchet);
           });
         }
       }
@@ -459,13 +458,13 @@ export class Identity {
    * Periodically cleans up expired ratchets from storage. Ratchets are retained for a limited
    * time (RATCHET_EXPIRY seconds, default 30 days). This method removes stale or corrupted ratchet files.
    */
-  private static _cleanRatchets(): void {
+  private static cleanRatchets(): void {
     rnsLog("Cleaning ratchets...", LogLevel.DEBUG);
     try {
       const now = Date.now() / 1000;
       const ratchetDir = path.join(Reticulum.storagepath, "ratchets");
 
-      if (fs.existsSync(ratchetDir) && fs.statSync(ratchetDir).isDirectory()) {
+      if (fs.statSync(ratchetDir, { throwIfNoEntry: false })?.isDirectory()) {
         const files = fs.readdirSync(ratchetDir);
 
         for (const filename of files) {
@@ -533,8 +532,9 @@ export class Identity {
     if (!ratchet) {
       const ratchetDir = path.join(Reticulum.storagepath, "ratchets");
       const filePath = path.join(ratchetDir, key);
+      const stat = fs.statSync(filePath, { throwIfNoEntry: false });
 
-      if (fs.statSync(filePath).isFile()) {
+      if (stat?.isFile()) {
         try {
           const data = decode(fs.readFileSync(filePath)) as {
             ratchet: Buffer;
@@ -794,7 +794,7 @@ export class Identity {
    * Handler called on application exit to persist data.
    * @returns Promise that resolves when cleanup completes
    */
-  static async exit_handler(): Promise<void> {
+  static async exitHandler(): Promise<void> {
     // Persist known destinations if needed
     await Identity.persistData();
   }
@@ -1138,7 +1138,7 @@ export class Identity {
               privateKey: ratchetPrv,
               publicKey: peerPub,
             });
-            plaintext = this._decrypt(sharedKey, ciphertext);
+            plaintext = this.decryptInternal(sharedKey, ciphertext);
             if (ratchetIdReceiver) {
               ratchetIdReceiver.latestRatchetId = ratchetId;
             }
@@ -1168,7 +1168,7 @@ export class Identity {
           privateKey: this.prv,
           publicKey: peerPub,
         });
-        plaintext = this._decrypt(sharedKey, ciphertext);
+        plaintext = this.decryptInternal(sharedKey, ciphertext);
         if (ratchetIdReceiver) {
           ratchetIdReceiver.latestRatchetId = undefined;
         }
@@ -1189,7 +1189,7 @@ export class Identity {
    * @param {Buffer} ciphertext
    * @returns {Buffer | undefined}
    */
-  private _decrypt(sharedKey: Buffer, ciphertext: Buffer): Buffer | undefined {
+  private decryptInternal(sharedKey: Buffer, ciphertext: Buffer): Buffer | undefined {
     try {
       // Derive a key from the shared secret using HKDF with SHA256.
       // This provides key separation and expansion for security.

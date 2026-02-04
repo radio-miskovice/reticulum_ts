@@ -39,15 +39,28 @@ import * as net from "net";
 import { DEFAULT_PER_HOP_TIMEOUT } from "./Constants";
 
 import { Identity } from "./Identity";
-import { Transport, PathTableIndex } from "./Transport";
+import { Transport } from "./Transport";
 import * as Cryptography from "./Cryptography";
 import { Interface } from "./interfaces/Interface";
 // import * as RNS from "./RNS";
-import { ConfigObj } from "./vendor/config_object";
+import { ConfigObj } from "./ConfigSchema";
 import { LogLevel, rnsLog, setLoglevel } from "./RNS";
-import { ValidateSection, LoggingSchema, ReticulumSchema, InterfaceSchemas, CommonInterfaceSchema, validateConfig, ValidatedConfig } from "./ConfigSchema";
+import {
+  ValidateSection,
+  LoggingSchema,
+  ReticulumSchema,
+  InterfaceSchemas,
+  CommonInterfaceSchema,
+  validateConfig,
+  ValidatedConfig,
+} from "./ConfigSchema";
 import { IFAC_SALT, MTU } from "./Constants";
-import { LocalServerInterface, LocalClientInterface } from "./interfaces/LocalInterface";
+import {
+  LocalServerInterface,
+  LocalClientInterface,
+} from "./interfaces/LocalInterface";
+import { config } from "process";
+import { sign } from "crypto";
 
 export let loglevel = LogLevel.NOTICE;
 
@@ -55,98 +68,98 @@ export let loglevel = LogLevel.NOTICE;
  * Path table entry returned by getPathTable
  */
 export interface PathTableEntry {
-  hash: Buffer;              // Destination hash this path leads to
-  timestamp: number;         // Unix timestamp when path was learned (seconds)
-  via: Buffer;              // Next hop transport hash
-  hops: number;             // Number of hops to destination
-  expires: number;          // Unix timestamp when path expires (seconds)
-  interface: string;        // Name of interface where path was received
+  hash: Buffer; // Destination hash this path leads to
+  timestamp: number; // Unix timestamp when path was learned (seconds)
+  via: Buffer; // Next hop transport hash
+  hops: number; // Number of hops to destination
+  expires: number; // Unix timestamp when path expires (seconds)
+  interface: string; // Name of interface where path was received
 }
 
 /**
  * Rate table entry returned by getRateTable
  */
 export interface RateTableEntry {
-  hash: Buffer;              // Destination hash being rate-limited
-  last: number;             // Unix timestamp of last announce (seconds)
-  rate_violations: number;  // Count of announce rate violations
-  blocked_until: number;    // Unix timestamp when destination is unblocked (seconds)
-  timestamps: number[];     // Recent announce timestamps for rate calculation
+  hash: Buffer; // Destination hash being rate-limited
+  last: number; // Unix timestamp of last announce (seconds)
+  rate_violations: number; // Count of announce rate violations
+  blocked_until: number; // Unix timestamp when destination is unblocked (seconds)
+  timestamps: number[]; // Recent announce timestamps for rate calculation
 }
 
 /**
  * Interface statistics
  */
 export interface InterfaceStats {
-  name: string;                      // Full interface display name
-  short_name?: string;               // Short interface name without parent info
-  hash: Buffer;                      // Interface identity hash
-  type: string;                      // Interface class name (e.g., "AutoInterface")
-  rxb: number;                       // Total bytes received
-  txb: number;                       // Total bytes transmitted
-  status: boolean;                   // Whether interface is online
-  mode?: number;                     // Interface mode (FULL, GATEWAY, etc.)
-  clients?: number;                  // Number of connected clients (server interfaces)
-  parent_interface_name?: string;    // Name of parent interface (spawned clients)
-  parent_interface_hash?: Buffer;    // Hash of parent interface
-  bitrate?: number;                  // Interface bitrate in bits per second
-  rxs?: number;                      // Current receive speed (bytes/sec)
-  txs?: number;                      // Current transmit speed (bytes/sec)
-  peers?: number;                    // Number of peers (peer-based interfaces)
-  ifac_signature?: Buffer;           // IFAC announcement signature
-  ifac_size?: number;                // IFAC announcement size in bytes
-  ifac_netname?: string;             // IFAC network name
-  incoming_announce_frequency?: number;  // Rate of incoming announces
-  outgoing_announce_frequency?: number;  // Rate of outgoing announces
-  held_announces?: number;           // Number of announces held in queue
-  announce_queue?: number;           // Size of announce queue
+  name: string; // Full interface display name
+  short_name?: string; // Short interface name without parent info
+  hash: Buffer; // Interface identity hash
+  type: string; // Interface class name (e.g., "AutoInterface")
+  rxb: number; // Total bytes received
+  txb: number; // Total bytes transmitted
+  status: boolean; // Whether interface is online
+  mode?: number; // Interface mode (FULL, GATEWAY, etc.)
+  clients?: number; // Number of connected clients (server interfaces)
+  parent_interface_name?: string; // Name of parent interface (spawned clients)
+  parent_interface_hash?: Buffer; // Hash of parent interface
+  bitrate?: number; // Interface bitrate in bits per second
+  rxs?: number; // Current receive speed (bytes/sec)
+  txs?: number; // Current transmit speed (bytes/sec)
+  peers?: number; // Number of peers (peer-based interfaces)
+  ifac_signature?: Buffer; // IFAC announcement signature
+  ifac_size?: number; // IFAC announcement size in bytes
+  ifac_netname?: string; // IFAC network name
+  incoming_announce_frequency?: number; // Rate of incoming announces
+  outgoing_announce_frequency?: number; // Rate of outgoing announces
+  held_announces?: number; // Number of announces held in queue
+  announce_queue?: number; // Size of announce queue
   // I2P-specific stats
-  i2p_connectable?: boolean;         // Whether I2P interface is connectable
-  i2p_b32?: string;                  // I2P base32 address (.b32.i2p)
-  tunnelstate?: string;              // I2P tunnel state description
+  i2p_connectable?: boolean; // Whether I2P interface is connectable
+  i2p_b32?: string; // I2P base32 address (.b32.i2p)
+  tunnelstate?: string; // I2P tunnel state description
   // Radio/RNode-specific stats
-  airtime_short?: number;            // Short-term radio airtime utilization
-  airtime_long?: number;             // Long-term radio airtime utilization
-  channel_load_short?: number;       // Short-term channel load percentage
-  channel_load_long?: number;        // Long-term channel load percentage
-  noise_floor?: number;              // Radio noise floor in dBm
-  interference?: number;             // Interference level in dBm
-  interference_last_ts?: number;     // Timestamp of last interference measurement
-  interference_last_dbm?: number;    // Last interference measurement in dBm
+  airtime_short?: number; // Short-term radio airtime utilization
+  airtime_long?: number; // Long-term radio airtime utilization
+  channel_load_short?: number; // Short-term channel load percentage
+  channel_load_long?: number; // Long-term channel load percentage
+  noise_floor?: number; // Radio noise floor in dBm
+  interference?: number; // Interference level in dBm
+  interference_last_ts?: number; // Timestamp of last interference measurement
+  interference_last_dbm?: number; // Last interference measurement in dBm
   // Device stats
-  cpu_temp?: number;                 // Device CPU temperature in Celsius
-  cpu_load?: number;                 // Device CPU load percentage
-  mem_load?: number;                 // Device memory load percentage
+  cpu_temp?: number; // Device CPU temperature in Celsius
+  cpu_load?: number; // Device CPU load percentage
+  mem_load?: number; // Device memory load percentage
   // Network topology
-  switch_id?: Buffer;                // Switch ID for backbone networks
-  via_switch_id?: Buffer;            // Via switch ID for routed connections
-  endpoint_id?: Buffer;              // Endpoint ID in backbone topology
+  switch_id?: Buffer; // Switch ID for backbone networks
+  via_switch_id?: Buffer; // Via switch ID for routed connections
+  endpoint_id?: Buffer; // Endpoint ID in backbone topology
   // Power stats
-  battery_state?: string;            // Battery state description
-  battery_percent?: number;          // Battery charge percentage
+  battery_state?: string; // Battery state description
+  battery_percent?: number; // Battery charge percentage
 }
 
 /**
  * Overall transport statistics
  */
 export interface TransportStats {
-  interfaces: InterfaceStats[];   // Array of per-interface statistics
-  rxb: number;                    // Total bytes received across all interfaces
-  txb: number;                    // Total bytes transmitted across all interfaces
-  rxs: number;                    // Current receive speed (bytes/sec)
-  txs: number;                    // Current transmit speed (bytes/sec)
-  transport_id?: Buffer;          // Transport identity hash (if transport enabled)
-  transport_uptime?: number;      // Transport uptime in seconds
-  probe_responder?: Buffer;       // Probe destination hash (if probes enabled)
+  interfaces: InterfaceStats[]; // Array of per-interface statistics
+  rxb: number; // Total bytes received across all interfaces
+  txb: number; // Total bytes transmitted across all interfaces
+  rxs: number; // Current receive speed (bytes/sec)
+  txs: number; // Current transmit speed (bytes/sec)
+  transport_id?: Buffer; // Transport identity hash (if transport enabled)
+  transport_uptime?: number; // Transport uptime in seconds
+  probe_responder?: Buffer; // Probe destination hash (if probes enabled)
 }
 
 /**
  * Reticulum - A cryptography-based networking stack for building wide-area networks.
- * 
+ *
  * The Reticulum class is the main entry point for using Reticulum within a program.
  * You must create exactly one instance of this class before carrying out any other
  * RNS operations, such as creating destinations or sending traffic.
- * 
+ *
  * This class manages:
  * - Configuration loading and validation
  * - Interface lifecycle and registration
@@ -154,14 +167,14 @@ export interface TransportStats {
  * - RPC server for remote management
  * - Periodic maintenance tasks (cache cleanup, data persistence)
  * - Network statistics and path table queries
- * 
+ *
  * @example
  * ```typescript
  * const reticulum = new Reticulum({
  *   configdir: '/path/to/config',
  *   loglevel: LogLevel.INFO
  * });
- * 
+ *
  * // Query network statistics
  * const stats = await reticulum.getInterfaceStats();
  * console.log(`Total RX: ${stats.rxb} bytes`);
@@ -179,7 +192,7 @@ export class Reticulum {
    * Prevents memory exhaustion from excessive announce backlog.
    */
   static readonly MAX_QUEUED_ANNOUNCES = 16384;
-  
+
   /**
    * Maximum lifetime for queued announces in seconds (24 hours).
    * Announces older than this are discarded.
@@ -209,22 +222,22 @@ export class Reticulum {
    * Resource files older than this are cleaned from cache.
    */
   static readonly RESOURCE_CACHE = 24 * 60 * 60;
-  
+
   /**
    * Interval between maintenance job runs in seconds (5 minutes).
    */
   static readonly JOB_INTERVAL = 5 * 60;
-  
+
   /**
    * Interval between cache cleanup operations in seconds (15 minutes).
    */
   static readonly CLEAN_INTERVAL = 15 * 60;
-  
+
   /**
    * Interval between data persistence operations in seconds (12 hours).
    */
   static readonly PERSIST_INTERVAL = 60 * 60 * 12;
-  
+
   /**
    * Grace period for triggering persistence during shutdown in seconds (5 minutes).
    * If this much time has passed since last persist, trigger immediate persistence.
@@ -233,127 +246,169 @@ export class Reticulum {
 
   /** Router instance for handling routing operations (not currently implemented). */
   static router?: any;
-  
+
   /** Loaded configuration object parsed from config file. */
   static config?: ConfigObj;
 
   /** User's home directory path. */
   static userdir = os.homedir();
-  
+
   /** Reticulum configuration directory path. */
   static configdir?: string;
-  
+
   /** Full path to configuration file. */
   static configpath = "";
-  
+
   /** Path to storage directory for persistent data. */
   static storagepath = "";
-  
+
   /** Path to cache directory for temporary data. */
   static cachepath = "";
-  
+
   /** Path to interfaces directory. */
   static interfacepath = "";
 
   /** Singleton Reticulum instance. */
   private static __instance?: Reticulum;
-  
+
   /** Flag indicating if interface detachment has been performed. */
   private static __interfaceDetachRan = false;
-  
+
   /** Flag indicating if exit handler has been executed. */
   private static __exitHandlerRan = false;
-  
-  /** Flag indicating if transport mode is enabled (packet forwarding). */
-  private static __transportEnabled = false;
-  
+
   /** Flag indicating if automatic link MTU discovery is enabled. */
   private static __linkMtuDiscovery = Reticulum.LINK_MTU_DISCOVERY;
-  
+
   /** Flag indicating if remote management is enabled. */
-  private static __remoteManagementEnabled = false;
-  
+  // private static __remoteManagementEnabled = false;
+
+  // get remoteManagementEnabled() {
+  //   return Reticulum.__remoteManagementEnabled;
+  // }
+
   /** Flag indicating if implicit proof mode is enabled. */
   private static __useImplicitProof = true;
-  
-  /** Flag indicating if probe destination is enabled. */
-  private static __allowProbes = false;
 
   /** Whether to panic (throw errors) when interface errors occur. */
   static panicOnInterfaceError = false;
 
   /** Port for LocalInterface data communication (default: 37428). */
   private localInterfacePort = 37428;
-  
+
   /** Port for RPC control communication (default: 37429). */
   private localControlPort = 37429;
-  
+
   /** Unix socket path for shared instance (used when useAFUnix is true). */
   private localSocketPath?: string;
-  
+
   /** Whether instance sharing is enabled. */
   private shareInstance = true;
-  
+
   /** Type of shared instance connection ("tcp" or "unix"). */
   private sharedInstanceType?: string;
-  
+
   /** RPC listener (net.Server instance). */
   private rpcListener: any = undefined;
-  
+
   /** RPC authentication key derived from transport identity. */
   private rpcKey?: Buffer;
-  
+
   /** RPC connection type ("AF_INET" for TCP or "AF_UNIX" for Unix socket). */
   private rpcType = "AF_INET";
-  
+
   /** Whether to use Unix sockets (abstract socket on Linux, named pipe on Windows). */
   useAFUnix = false;
-  
+
   /** Salt for Interface Access Control (IFAC) operations. */
   private ifacSalt = IFAC_SALT;
-  
+
   /** Requested log level from constructor options. */
   private requestedLoglevel?: number;
-  
+
   /** Requested verbosity level from constructor options. */
   private requestedVerbosity?: number;
-  
+
   /** Flag indicating this instance is running as a shared instance server. */
   private isSharedInstance = false;
-  
+
   /** LocalInterface instance for shared instance communication. */
   private sharedInstanceInterface: any = undefined;
-  
+
   /** Whether connection to shared instance is required. */
   private requireShared = false;
-  
+
   /** Flag indicating this instance is connected to a shared instance as a client. */
   isConnectedToSharedInstance = false;
-  
+
   /** Flag indicating this instance is running standalone (no shared instance). */
   private isStandaloneInstance = false;
-  
+
   /** Timestamp of last data persistence operation (seconds since epoch). */
   private lastDataPersist = Date.now() / 1000;
-  
+
   /** Timestamp of last cache cleanup operation (seconds since epoch). */
   private lastCacheClean = 0;
-  
+
   /** RPC server address (Unix socket path string or {host, port} object). */
   private rpcAddr?: any;
+
+  /** Timer handle for periodic maintenance jobs. */
+  private jobTimer?: NodeJS.Timeout;
+
+  /** Shutdown flag to prevent rescheduling jobs. */
+  private isShuttingDown = false;
+
+  /** Process signal handlers (stored for removal). */
+  // private readonly onSigint = this.createSignalHandler("SIGINT");
+  // private readonly onSigterm = this.createSignalHandler("SIGTERM");
+  private readonly onBeforeExit = () => {
+    Reticulum.exitHandler().catch((e) => {
+      rnsLog(
+        `Error during exit handler: ${(e as Error).message}`,
+        LogLevel.ERROR,
+      );
+    });
+  };
+
+  // /**
+  //  * Creates a signal handler function for the given signal name.
+  //  * Used to avoid duplicating signal handler logic.
+  //  * 
+  //  * @private
+  //  * @param signal - The signal name (e.g., "SIGINT", "SIGTERM")
+  //  * @returns Handler function that calls signalHandler with the signal name
+  //  */
+  // private createSignalHandler(signal: string): () => void {
+  //   return () => Reticulum.signalHandler(signal);
+  // }
+
+  /** Cached validated [reticulum] config section. */
+  private reticulumConfig?: ValidatedConfig;
+
+  /** Cached validated interface configurations. */
+  private interfaceConfigs: Array<{ type: string; config: ValidatedConfig }> =
+    [];
+
+  /** Cached remote management identities list. */
+  private remoteManagementIdentities: Buffer[] = [];
+
+  /** Transport instance owned by this Reticulum instance. */
+  private transport!: Transport;
 
   // Static Methods
 
   /**
    * Gracefully shuts down the Reticulum instance and exits the process.
    * Calls exitHandler() to clean up resources before terminating.
-   * 
+   *
    * @param {number} [exitCode=0] - The exit code to return to the OS (default: 0)
    * @returns {Promise<void>} Promise that resolves when shutdown completes (process then exits)
    */
-  static async exit(exitCode: number = 0): Promise<void> {
-    await Reticulum.exitHandler();
-    process.exit(exitCode);
+  static exit(exitCode: number = 0): void {
+    Reticulum.exitHandler().then(() => {
+      process.exit(exitCode);
+    });
   }
 
   /**
@@ -361,46 +416,81 @@ export class Reticulum {
    * Detaches all interfaces, persists data to disk, and performs final cleanup.
    * Only runs once, subsequent calls are no-ops.
    * Called automatically by exit() or process beforeExit event.
-   * 
+   *
    * @returns {Promise<void>} Promise that resolves when cleanup completes
    */
   static async exitHandler(): Promise<void> {
     if (!Reticulum.__exitHandlerRan) {
       Reticulum.__exitHandlerRan = true;
       rnsLog("Reticulum is shutting down...", LogLevel.NOTICE);
-      
+
+      const instance = Reticulum.__instance;
+      if (instance) {
+        instance.isShuttingDown = true;
+        if (instance.jobTimer) {
+          rnsLog('Stopping maintenance jobs...', LogLevel.DEBUG);
+          clearTimeout(instance.jobTimer);
+          instance.jobTimer = undefined;
+        }
+
+        if (instance.rpcListener) {
+          rnsLog('Shutting down RPC server...', LogLevel.DEBUG);
+          await new Promise<void>((resolve) => {
+            try {
+              instance.rpcListener.close(() => resolve());
+            } catch {
+              resolve();
+            }
+          });
+          rnsLog('RPC server shutdown complete', LogLevel.DEBUG);
+        }
+
+        process.off("SIGINT", (signal) => Reticulum.signalHandler(signal));
+        process.off("SIGTERM", (signal) => Reticulum.signalHandler(signal));
+        process.off("beforeExit", instance.onBeforeExit);
+      }
+
       if (!Reticulum.__interfaceDetachRan) {
         Reticulum.__interfaceDetachRan = true;
-        const transport = Transport.getInstance();
-        if (transport) {
-          await transport.detachInterfaces();
+        if (instance?.transport) {
+          rnsLog('Detaching all interfaces...', LogLevel.DEBUG);
+          await instance.transport.detachInterfaces();
+          rnsLog('All interfaces detached', LogLevel.DEBUG);
         }
       }
-      
-      const transport = Transport.getInstance();
-      if (transport) {
-        await transport.exitHandler();
+
+      if (instance?.transport) {
+        rnsLog('Persisting Transport state...', LogLevel.DEBUG);
+        await instance.transport.exitHandler();
+        rnsLog('Transport state persisted', LogLevel.DEBUG);
       }
-      
-      await Identity.exit_handler();
+
+      rnsLog('Saving Identity state...', LogLevel.DEBUG);
+      await Identity.exitHandler();
+      rnsLog('Identity state saved', LogLevel.DEBUG);
+
+      // Reset flags before final log to allow tests to run again
+      Reticulum.__exitHandlerRan = false;
+      Reticulum.__interfaceDetachRan = false;
+
       rnsLog("Reticulum shutdown complete", LogLevel.NOTICE);
     }
   }
 
   /**
    * Handles OS signals (SIGINT, SIGTERM) for graceful shutdown.
-   * 
+   *
    * @param {string} signal - The signal name received (e.g., "SIGINT", "SIGTERM")
    * @returns {Promise<void>} Promise that resolves when shutdown is complete
    */
-  static async signalHandler(signal: string): Promise<void> {
+  static signalHandler(signal: string): void {
     rnsLog(`Received ${signal}, shutting down...`, LogLevel.NOTICE);
-    await Reticulum.exit(0);
+    Reticulum.exit(0);
   }
 
   /**
    * Gets the singleton Reticulum instance.
-   * 
+   *
    * @returns {Reticulum | undefined} The active Reticulum instance, or undefined if not initialized
    */
   static getInstance(): Reticulum | undefined {
@@ -410,7 +500,7 @@ export class Reticulum {
   /**
    * Checks if implicit proof mode is enabled.
    * When enabled, packets are automatically acknowledged without explicit proof transmission.
-   * 
+   *
    * @returns {boolean} True if implicit proof is enabled, false otherwise
    */
   static shouldUseImplicitProof(): boolean {
@@ -420,141 +510,193 @@ export class Reticulum {
   /**
    * Checks if transport mode is enabled.
    * When enabled, this instance acts as a transport node, forwarding packets for other nodes.
-   * 
+   *
    * @returns {boolean} True if transport is enabled, false otherwise
    */
   static transportEnabled(): boolean {
-    return Reticulum.__transportEnabled;
+    const instance = Reticulum.getInstance();
+    return instance?.transport?.transportEnabled ?? false;
   }
 
   /**
    * Checks if automatic link MTU discovery is enabled.
    * When enabled, links automatically determine optimal MTU size through negotiation.
-   * 
+   *
    * @returns {boolean} True if link MTU discovery is enabled, false otherwise
    */
   static linkMtuDiscovery(): boolean {
     return Reticulum.__linkMtuDiscovery;
   }
 
-  /**
-   * Checks if remote management is enabled.
-   * When enabled, allows authorized remote identities to manage this instance.
-   * 
-   * @returns {boolean} True if remote management is enabled, false otherwise
-   */
-  static remoteManagementEnabled(): boolean {
-    return Reticulum.__remoteManagementEnabled;
-  }
+  // /**
+  //  * Checks if remote management is enabled.
+  //  * When enabled, allows authorized remote identities to manage this instance.
+  //  *
+  //  * @returns {boolean} True if remote management is enabled, false otherwise
+  //  */
+  // static remoteManagementEnabled(): boolean {
+  //   return Reticulum.__remoteManagementEnabled;
+  // }
 
   /**
    * Checks if probe destination is enabled.
    * When enabled, this instance responds to network probes for latency and path quality testing.
-   * 
+   *
    * @returns {boolean} True if probe destination is enabled, false otherwise
    */
   static probeDestinationEnabled(): boolean {
-    return Reticulum.__allowProbes;
+    const instance = Reticulum.getInstance();
+    return instance?.transport?.allowProbes ?? false;
   }
 
   // Constructor
 
   /**
-   * Initializes and starts a Reticulum instance. This must be
-   * done before any other operations, and Reticulum will not
-   * pass any traffic before being instantiated.
-   * 
-   * Only one Reticulum instance can exist per process. Attempting to create
-   * a second instance will throw an error.
+   * Private constructor. Use Reticulum.create() to initialize a new instance.
    *
    * @param {Object} [options] - Configuration options
-   * @param {string} [options.configdir] - Full path to a Reticulum configuration directory
-   * @param {number} [options.loglevel] - The minimum log level to output (0-7)
-   * @param {any} [options.logdest] - Specifies where logging output should be sent (not currently used)
-   * @param {number} [options.verbosity] - Additional verbosity level added to loglevel
-   * @param {boolean} [options.require_shared_instance] - Whether to require connection to a shared instance
-   * @param {string} [options.shared_instance_type] - The type of shared instance to connect to ("tcp" or "unix")
-   * @throws {Error} If Reticulum instance already exists
+   * @private
    */
-  constructor(
+  private constructor(
     options: {
+      alternateConfig?: string;
       configdir?: string;
       loglevel?: number;
       logdest?: any;
       verbosity?: number;
       require_shared_instance?: boolean;
       shared_instance_type?: string;
-    } = {}
+      force_standalone?: boolean; // Force standalone mode, ignore shared instance config
+    } = {},
   ) {
-    if (Reticulum.__instance !== undefined) {
-      throw new Error(
-        "Attempt to reinitialise Reticulum, when it was already running"
+    if (options.alternateConfig) {
+      rnsLog(
+        `Using alternate configuration file: ${options.alternateConfig}`,
+        LogLevel.INFO,
       );
     }
-
-    Reticulum.__instance = this;
-    Transport.start(this);
+    const configFile = options.alternateConfig ?? "config";
+    rnsLog(`Using configuration file: ${configFile}`, LogLevel.INFO);
 
     if (options.configdir) {
       Reticulum.configdir = options.configdir;
     } else {
       // Search for config in standard locations (priority order):
-      // 1. System-wide: /etc/reticulum
-      // 2. XDG config: ~/.config/reticulum
-      // 3. Legacy: ~/.reticulum
-      const etcPath = "/etc/reticulum";
-      const configPath = path.join(Reticulum.userdir, ".config", "reticulum");
+      // 1. System-wide: /etc/reticulum (process.env['PROGRAMDATA'] on Windows)
+      // 2. XDG config: ~/.config/reticulum (process.env['APPDATA'] on Windows)
+      // 3. Legacy: ~/.reticulum (user home directory + ".reticulum", both platforms)
+      const platform = os.platform();
+      const etcPath = platform === "win32" ? "C:\\ProgramData\\Reticulum" : "/etc/reticulum";
+      const configPath = platform === "win32" ? path.join(process.env['APPDATA'] || Reticulum.userdir, "Reticulum") : path.join(Reticulum.userdir, ".config", "reticulum");
       const defaultPath = path.join(Reticulum.userdir, ".reticulum");
 
-      if (fs.existsSync(path.join(etcPath, "config"))) {
+      if (
+        fs
+          .statSync(path.join(etcPath, configFile), { throwIfNoEntry: false })
+          ?.isFile()
+      ) {
         Reticulum.configdir = etcPath;
-      } else if (fs.existsSync(path.join(configPath, "config"))) {
+      } else if (
+        fs
+          .statSync(path.join(configPath, configFile), {
+            throwIfNoEntry: false,
+          })
+          ?.isFile()
+      ) {
         Reticulum.configdir = configPath;
       } else {
         Reticulum.configdir = defaultPath;
       }
     }
 
-    Reticulum.configpath = path.join(Reticulum.configdir, "config");
+    Reticulum.configpath = path.join(Reticulum.configdir, configFile);
     Reticulum.storagepath = path.join(Reticulum.configdir, "storage");
     Reticulum.cachepath = path.join(Reticulum.configdir, "storage", "cache");
     Reticulum.interfacepath = path.join(Reticulum.configdir, "interfaces");
 
-    this.requireShared = options.require_shared_instance ?? false;
-    this.sharedInstanceType = options.shared_instance_type;
-    this.requestedLoglevel = options.loglevel;
-    this.requestedVerbosity = options.verbosity;
+    this.requireShared = options.require_shared_instance ?? false;  // from the command line or application
+    this.sharedInstanceType = options.shared_instance_type;         // from the command line or application
+    this.requestedLoglevel = options.loglevel;                      // from the command line or application
+    this.requestedVerbosity = options.verbosity;                    // from the command line or application
 
-    this.__ensureDirectories();
-    this.__loadConfig();
-    this.__applyConfig();
-    
-    // Schedule async interface initialization in next tick to avoid async in constructor
-    // This allows constructor to complete synchronously
-    setImmediate(() => {
-      this.__initializeAllInterfaces().catch(error => {
-        rnsLog(`Failed to initialize interfaces: ${(error as Error).message}`, LogLevel.ERROR);
-        if (Reticulum.panicOnInterfaceError) {
-          throw error;
-        }
-      });
-    });
+    // Force standalone mode if requested - override config
+    if (options.force_standalone) {
+      this.shareInstance = false;
+    }
+
+    rnsLog('Ensuring required directories exist...', LogLevel.DEBUG);
+    this.__ensureDirectories(); // Ensure required directories exist
+    rnsLog('Loading configuration from file...', LogLevel.DEBUG);
+    this.__loadConfig();        // Load configuration from file
+    rnsLog('Applying configuration settings...', LogLevel.DEBUG);
+    this.__applyConfig();       // Parse loaded configuration and apply settings
+
+    // Log key configuration details
+    rnsLog(`Local Interface port: ${this.localInterfacePort}`, LogLevel.NOTICE);
+    rnsLog(`Local Control port: ${this.localControlPort}`, LogLevel.NOTICE);
+    // rnsLog(`Shared Instance port: ${this.sharedInstancePort}`, LogLevel.NOTICE);
+
+    // Load known destinations from storage (matches Python behavior)
+    rnsLog('Loading known destinations from storage...', LogLevel.DEBUG);
+    Identity.loadKnownDestinations();
+    rnsLog('Known destinations loaded', LogLevel.DEBUG);
 
     // Register signal handlers for graceful shutdown
-    process.on("SIGINT", () => Reticulum.signalHandler("SIGINT"));
-    process.on("SIGTERM", () => Reticulum.signalHandler("SIGTERM"));
+    process.on("SIGINT", (signal) => Reticulum.signalHandler(signal));
+    process.on("SIGTERM", (signal) => Reticulum.signalHandler(signal));
     // Use beforeExit for async cleanup - 'exit' event is synchronous only
-    process.on("beforeExit", () => {
-      Reticulum.exitHandler().catch((e) => {
-        rnsLog(`Error during exit handler: ${(e as Error).message}`, LogLevel.ERROR);
-      });
-    });
+    process.on("beforeExit", this.onBeforeExit);
+  }
+
+  /**
+   * Creates and initializes a new Reticulum instance.
+   * This is the primary way to start Reticulum. Only one instance can exist per process.
+   *
+   * @param {Object} [options] - Configuration options
+   * @param {string} [options.alternateConfig] - Name of an alternate configuration file
+   * @param {string} [options.configdir] - Full path to a Reticulum configuration directory
+   * @param {number} [options.loglevel] - The minimum log level to output (0-7)
+   * @param {any} [options.logdest] - Specifies where logging output should be sent (not currently used)
+   * @param {number} [options.verbosity] - Additional verbosity level added to loglevel
+   * @param {boolean} [options.require_shared_instance] - Whether to require connection to a shared instance
+   * @param {string} [options.shared_instance_type] - The type of shared instance to connect to ("tcp" or "unix")
+   * @param {boolean} [options.force_standalone] - Force standalone mode, ignore shared instance config
+   * @returns {Promise<Reticulum>} Promise resolving to fully initialized Reticulum instance
+   * @throws {Error} If Reticulum instance already exists
+   */
+  static async create(
+    options: {
+      alternateConfig?: string;
+      configdir?: string;
+      loglevel?: number;
+      logdest?: any;
+      verbosity?: number;
+      require_shared_instance?: boolean;
+      shared_instance_type?: string;
+      force_standalone?: boolean;
+    } = {},
+  ): Promise<Reticulum> {
+    if (Reticulum.__instance !== undefined) {
+      throw new Error(
+        "Attempt to reinitialise Reticulum, when it was already running",
+      );
+    }
+
+    const instance = new Reticulum(options);
+    Reticulum.__instance = instance;
+
+    // Initialize all interfaces before returning
+    rnsLog('Starting interface initialization...', LogLevel.DEBUG);
+    await instance.__initializeAllInterfaces();
+    rnsLog('Reticulum initialization complete', LogLevel.DEBUG);
+
+    return instance;
   }
 
   /**
    * Creates required Reticulum directories if they don't exist.
    * Directories created: storage, cache, announces, resources, identities, interfaces.
-   * 
+   *
    * @private
    * @returns {void}
    */
@@ -579,12 +721,14 @@ export class Reticulum {
    * Loads the Reticulum configuration file from disk.
    * If no config file exists, creates a default configuration.
    * Exits the process if configuration parsing fails.
-   * 
+   *
    * @private
    * @returns {void}
    */
   private __loadConfig(): void {
-    if (fs.existsSync(Reticulum.configpath)) {
+    if (
+      fs.statSync(Reticulum.configpath, { throwIfNoEntry: false })?.isFile()
+    ) {
       try {
         const configContent = fs.readFileSync(Reticulum.configpath, "utf-8");
         // Reticulum.config = parseConfig(configContent);
@@ -601,7 +745,7 @@ export class Reticulum {
   /**
    * Creates and writes a default configuration file to disk.
    * Called when no existing configuration is found.
-   * 
+   *
    * @private
    * @returns {void}
    */
@@ -613,7 +757,7 @@ export class Reticulum {
   /**
    * Generates the default Reticulum configuration file content.
    * Includes default settings for reticulum, logging, and interfaces sections.
-   * 
+   *
    * @private
    * @returns {string} The default configuration file content as a string
    */
@@ -640,7 +784,7 @@ loglevel = 4
    * Validates and processes [logging] and [reticulum] sections.
    * Sets up log levels, shared instance options, RPC settings, and transport modes.
    * Throws errors for invalid configuration values.
-   * 
+   *
    * @private
    * @returns {void}
    * @throws {Error} If configuration validation fails
@@ -651,9 +795,12 @@ loglevel = 4
     if (loggingSection) {
       try {
         const validatedLogging = ValidateSection(loggingSection, LoggingSchema);
-        
+
         // Only apply config loglevel if not overridden by constructor option
-        if (validatedLogging.loglevel !== undefined && this.requestedLoglevel === undefined) {
+        if (
+          validatedLogging.loglevel !== undefined &&
+          this.requestedLoglevel === undefined
+        ) {
           loglevel = validatedLogging.loglevel;
           // Add verbosity modifier if provided
           if (this.requestedVerbosity !== undefined) {
@@ -670,7 +817,10 @@ loglevel = 4
           setLoglevel(loglevel);
         }
       } catch (error) {
-        rnsLog(`Configuration validation error in [logging]: ${(error as Error).message}`, LogLevel.ERROR);
+        rnsLog(
+          `Configuration validation error in [logging]: ${(error as Error).message}`,
+          LogLevel.ERROR,
+        );
       }
     }
     // Apply Reticulum section
@@ -680,32 +830,40 @@ loglevel = 4
         const vr = ValidateSection(reticulumSection, ReticulumSchema);
 
         this.shareInstance = vr.shareInstance ?? this.shareInstance;
-        this.localSocketPath = vr.instanceName ?? this.localSocketPath;
+        this.localSocketPath = vr.localSocketPath ?? this.localSocketPath;
 
         // Validate shared instance type (only if not overridden by constructor)
-        if (vr.sharedInstanceType !== undefined && this.sharedInstanceType === undefined) {
+        if (
+          vr.sharedInstanceType !== undefined &&
+          this.sharedInstanceType === undefined
+        ) {
           const typeValue = vr.sharedInstanceType.toLowerCase();
           if (typeValue === "tcp" || typeValue === "unix") {
             this.sharedInstanceType = typeValue;
-          }
-          else {
-            throw new Error(`Invalid shared instance type: ${vr.sharedInstanceType}`);
+          } else {
+            throw new Error(
+              `Invalid shared instance type: ${vr.sharedInstanceType}`,
+            );
           }
         }
 
         // Validate and set port numbers (must be in valid TCP port range)
-        if (vr.sharedInstancePort !== undefined) {
-          if (vr.sharedInstancePort < 1 || vr.sharedInstancePort > 65535) {
-            throw new Error(`Invalid shared instance port: ${vr.sharedInstancePort} (must be 1-65535)`);
+        if (vr.localInterfacePort !== undefined) {
+          if (vr.localInterfacePort < 1 || vr.localInterfacePort > 65535) {
+            throw new Error(
+              `Invalid shared instance port: ${vr.localInterfacePort} (must be 1-65535)`,
+            );
           }
-          this.localInterfacePort = vr.sharedInstancePort;
+          this.localInterfacePort = vr.localInterfacePort;
         }
-        
-        if (vr.instanceControlPort !== undefined) {
-          if (vr.instanceControlPort < 1 || vr.instanceControlPort > 65535) {
-            throw new Error(`Invalid instance control port: ${vr.instanceControlPort} (must be 1-65535)`);
+
+        if (vr.localControlPort !== undefined) {
+          if (vr.localControlPort < 1 || vr.localControlPort > 65535) {
+            throw new Error(
+              `Invalid instance control port: ${vr.localControlPort} (must be 1-65535)`,
+            );
           }
-          this.localControlPort = vr.instanceControlPort;
+          this.localControlPort = vr.localControlPort;
         }
 
         if (vr.rpcKey !== undefined) {
@@ -715,49 +873,59 @@ loglevel = 4
           } catch (e) {
             rnsLog(
               "Invalid shared instance RPC key specified, falling back to default key",
-              LogLevel.ERROR
+              LogLevel.ERROR,
             );
             // Will generate default key in __setupRpcServer()
             this.rpcKey = undefined;
           }
         }
 
-        Reticulum.__transportEnabled = vr.transportEnabled ?? Reticulum.__transportEnabled;
-        Reticulum.__linkMtuDiscovery = vr.linkMtuDiscovery ?? Reticulum.__linkMtuDiscovery;
-        Reticulum.__remoteManagementEnabled = vr.remoteManagementEnabled ?? Reticulum.__remoteManagementEnabled;
+        Reticulum.__linkMtuDiscovery =
+          vr.linkMtuDiscovery ?? Reticulum.__linkMtuDiscovery;
+        // Reticulum.__remoteManagementEnabled = vr.remoteManagementEnabled ?? Reticulum.__remoteManagementEnabled;
+
+        const remoteManagementIdentities: Buffer[] = [];
 
         if (vr.remoteManagementAllowed !== undefined) {
-          const destLen = (Cryptography.TRUNCATED_HASH_BYTES) * 2;
+          const destLen = Cryptography.TRUNCATED_HASH_BYTES * 2;
 
           for (const hexhash of vr.remoteManagementAllowed) {
-            if (hexhash.length !== destLen) {
-              throw new Error(
-                `Identity hash length for remote management ACL ${hexhash} is invalid`
+            if (hexhash.length !== destLen || !/^[0-9a-fA-F]+$/.test(hexhash)) {
+              rnsLog(
+                `Identity hash length for remote management ACL ${hexhash} is invalid. Skipping;`,
+                LogLevel.ERROR,
               );
-            }
-            try {
+            } else {
               const allowedHash = Buffer.from(hexhash, "hex");
-              const transport = Transport.getInstance();
-              if (
-                !transport.remoteManagementAllowed.some((h) =>
-                  h.equals(allowedHash)
-                )
-              ) {
-                transport.remoteManagementAllowed.push(allowedHash);
-              }
-            } catch (e) {
-              throw new Error(
-                `Invalid identity hash for remote management ACL: ${hexhash}`
-              );
+              remoteManagementIdentities.push(allowedHash);
             }
+          }
+          if (remoteManagementIdentities.length == 0) {
+            rnsLog(
+              "No valid identities specified for remote management ACL. Remote management will be enabled but no identities will have access.",
+              LogLevel.WARNING,
+            );
+            vr.remoteManagementEnabled = false; // Do not enable remote management with empty ACL
           }
         }
 
-        Reticulum.__allowProbes = vr.allowProbes ?? Reticulum.__allowProbes;
-        Reticulum.panicOnInterfaceError = vr.panicOnInterfaceError ?? Reticulum.panicOnInterfaceError;
-        Reticulum.__useImplicitProof = vr.useImplicitProof ?? Reticulum.__useImplicitProof;
+        Reticulum.panicOnInterfaceError =
+          vr.panicOnInterfaceError ?? Reticulum.panicOnInterfaceError;
+        Reticulum.__useImplicitProof =
+          vr.useImplicitProof ?? Reticulum.__useImplicitProof;
+
+        if (vr.forceSharedInstanceBitrate !== undefined) {
+          (Reticulum as any)._force_shared_instance_bitrate =
+            vr.forceSharedInstanceBitrate;
+        }
+
+        this.reticulumConfig = vr;
+        this.remoteManagementIdentities = remoteManagementIdentities;
       } catch (error) {
-        rnsLog(`Configuration validation error in [reticulum]: ${(error as Error).message}`, LogLevel.ERROR);
+        rnsLog(
+          `Configuration validation error in [reticulum]: ${(error as Error).message}`,
+          LogLevel.ERROR,
+        );
         throw error;
       }
     }
@@ -777,174 +945,149 @@ loglevel = 4
   }
 
   /**
-   * Normalizes interface type name to match InterfaceSchemas Map keys.
-   * Handles case-insensitive lookup by mapping known types.
-   * 
-   * Examples:
-   * - "rnodeinterface" -> "RNodeInterface"
-   * - "tcpclientinterface" -> "TCPClientInterface" 
-   * - "RNodeInterface" -> "RNodeInterface" (unchanged)
-   * 
-   * @param type - The interface type string from config file
-   * @returns Normalized type name that matches InterfaceSchemas key
-   * @private
-   */
-  private __normalizeInterfaceType(type: string): string {
-    // Map of lowercase type names to correct PascalCase names
-    // Note: LocalClientInterface and LocalServerInterface are NOT included here
-    // as they are only used internally for RPC/IPC, never in config files
-    const typeMap: { [key: string]: string } = {
-      'autointerface': 'AutoInterface',
-      'ax25kissinterface': 'AX25KISSInterface',
-      'kissinterface': 'KISSInterface',
-      'tcpclientinterface': 'TCPClientInterface',
-      'tcpserverinterface': 'TCPServerInterface',
-      'backboneinterface': 'BackboneInterface',
-      'backboneclientinterface': 'BackboneClientInterface',
-      'serialinterface': 'SerialInterface',
-      'rnodeinterface': 'RNodeInterface',
-      'rnodemultiinterface': 'RNodeMultiInterface',
-      'pipeinterface': 'PipeInterface',
-      'udpinterface': 'UDPInterface',
-      'i2pinterface': 'I2PInterface',
-    };
-    
-    const lower = type.toLowerCase();
-    return typeMap[lower] || type; // Return mapped value or original if not found
-  }
-
-  /**
    * Initializes all interfaces in the correct order:
    * 1. LocalInterface (for shared instance communication) - always first
    * 2. All other configured interfaces - batch initialized concurrently via Transport
-   * 
+   *
    * This method is called via setImmediate() from constructor to avoid async in constructor.
-   * 
+   *
    * @private
    * @returns {Promise<void>} Promise that resolves when all interfaces are initialized
    * @throws {Error} If critical initialization fails
    */
   private async __initializeAllInterfaces(): Promise<void> {
+    // Read and validate interface configs before starting Transport
+    this.__collectInterfaceConfigs();
+
     // Step 1: Initialize LocalInterface first (shared instance communication)
+    rnsLog('Phase 1: Starting local interface and Transport...', LogLevel.DEBUG);
     await this.__startLocalInterface();
-    
+
     // Step 2: Collect and batch-initialize all other interfaces via Transport
+    rnsLog('Phase 2: Bringing up system interfaces...', LogLevel.DEBUG);
     await this.__bringUpInterfaces();
+    rnsLog('All interfaces initialization complete', LogLevel.DEBUG);
   }
 
   /**
    * Starts the local interface for shared instance communication.
    * Attempts to start as server first, falls back to client mode if port is occupied,
    * and finally runs as standalone if both fail.
-   * 
+   *
    * Modes:
    * - Server: Creates LocalServerInterface, enables RPC, becomes shared instance
    * - Client: Connects to existing shared instance via LocalClientInterface
    * - Standalone: Runs independently without shared instance support
-   * 
+   *
    * @private
    * @returns {Promise<void>} Promise that resolves when local interface is started
    * @throws {Error} If requireShared is true and connection fails
    */
   private async __startLocalInterface(): Promise<void> {
+    // Step 1: Determine shared instance status and create interface if needed
     if (this.shareInstance) {
       try {
+        // Try to start as shared instance server
         if (this.useAFUnix) {
-          // Unix socket (abstract socket path)
           rnsLog(
             `Starting shared instance on Unix socket: ${this.localSocketPath}`,
-            LogLevel.VERBOSE
+            LogLevel.VERBOSE,
           );
           this.sharedInstanceInterface = new LocalServerInterface(
-            undefined,  // bindPort
-            this.localSocketPath  // socketPath
+            undefined, // bindPort
+            this.localSocketPath, // socketPath
           );
         } else {
-          // TCP socket
           rnsLog(
             `Starting shared instance on TCP port: ${this.localInterfacePort}`,
-            LogLevel.VERBOSE
+            LogLevel.VERBOSE,
           );
           this.sharedInstanceInterface = new LocalServerInterface(
-            this.localInterfacePort,  // bindPort
-            undefined  // socketPath
+            this.localInterfacePort, // bindPort
+            undefined, // socketPath
           );
         }
-        
+
         this.isSharedInstance = true;
+        rnsLog(`Interface Local (LocalServerInterface): UP`, LogLevel.DEBUG);
         rnsLog(
           `Local shared instance interface started successfully`,
-          LogLevel.VERBOSE
+          LogLevel.VERBOSE,
         );
-        
-        // Register shared instance interface with Transport
-        Transport.getInstance().interfaces.push(this.sharedInstanceInterface);
-        
-        // Set up RPC control channel for shared instance
-        this.__setupRpcServer();
-        
-        this.__jobs();
       } catch (e) {
         rnsLog(
           `Could not start shared instance interface (${(e as Error).message}), attempting to connect to existing instance...`,
-          LogLevel.WARNING
+          LogLevel.WARNING,
         );
-        
+
         try {
+          // Try to connect as client to existing shared instance
           if (this.useAFUnix) {
-            // Connect to existing Unix socket
             this.sharedInstanceInterface = new LocalClientInterface(
               "Shared Instance",
-              undefined,  // targetPort
-              undefined,  // connectedSocket
-              this.localSocketPath  // socketPath
+              undefined, // targetPort
+              undefined, // connectedSocket
+              this.localSocketPath, // socketPath
             );
           } else {
-            // Connect to existing TCP socket
             this.sharedInstanceInterface = new LocalClientInterface(
               "Shared Instance",
-              this.localInterfacePort,  // targetPort
-              undefined,  // connectedSocket
-              undefined  // socketPath
+              this.localInterfacePort, // targetPort
+              undefined, // connectedSocket
+              undefined, // socketPath
             );
           }
-          
+
           this.isConnectedToSharedInstance = true;
-          
-          // Register client interface with Transport
-          Transport.getInstance().interfaces.push(this.sharedInstanceInterface);
-          
-          // Disable transport features when connected to shared instance
-          Reticulum.__transportEnabled = false;
-          Reticulum.__remoteManagementEnabled = false;
-          Reticulum.__allowProbes = false;
-          
-          rnsLog(
-            `Connected to existing shared instance`,
-            LogLevel.VERBOSE
-          );
+          rnsLog(`Interface Local (LocalClientInterface): UP - Connected to shared instance`, LogLevel.DEBUG);
+          rnsLog(`Connected to existing shared instance`, LogLevel.VERBOSE);
         } catch (connectError) {
+          // Failed to connect - either require shared or go standalone
           if (this.requireShared) {
             rnsLog(
               `Could not connect to shared instance, and shared instance is required. Exiting.`,
-              LogLevel.CRITICAL
+              LogLevel.CRITICAL,
             );
             Reticulum.exit(1);
           } else {
             rnsLog(
               `Could not connect to shared instance (${(connectError as Error).message}), running as standalone instance`,
-              LogLevel.WARNING
+              LogLevel.WARNING,
             );
             this.isStandaloneInstance = true;
-            this.__jobs();
+            this.sharedInstanceInterface = undefined;
           }
         }
       }
     } else {
+      // Shared instance disabled in config - run standalone
       this.isStandaloneInstance = true;
+      rnsLog(`Interface Local: DISABLED - Running in standalone mode`, LogLevel.DEBUG);
       rnsLog(`Running as standalone instance`, LogLevel.VERBOSE);
-      this.__jobs();
     }
+
+    // Step 2: Start Transport with final configuration
+    rnsLog('Starting Transport layer...', LogLevel.DEBUG);
+    this.transport = Transport.start(
+      this,
+      this.reticulumConfig ?? ({} as ValidatedConfig),
+      this.remoteManagementIdentities,
+    );
+    rnsLog('Transport layer started', LogLevel.DEBUG);
+
+    // Step 3: Configure Transport based on mode and register interface
+    if (this.isSharedInstance || this.isConnectedToSharedInstance) {
+      // Server mode - register interface and setup RPC
+      this.transport.interfaces.push(this.sharedInstanceInterface);
+      if (this.isSharedInstance) {
+        rnsLog('Setting up RPC server...', LogLevel.DEBUG);
+        this.__setupRpcServer();
+      }
+    }
+    // else: standalone mode - no local interface needed
+
+    // Step 4: Start maintenance jobs
+    this.__jobs();
   }
 
   /**
@@ -952,84 +1095,100 @@ loglevel = 4
    * Validates each interface configuration against its schema, collects them into an array,
    * and passes to Transport for concurrent batch initialization.
    * Skips disabled interfaces and handles errors per panicOnInterfaceError setting.
-   * 
+   *
    * @private
    * @returns {Promise<void>} Promise that resolves when all interfaces are initialized
    */
   private async __bringUpInterfaces(): Promise<void> {
     if (this.isSharedInstance || this.isStandaloneInstance) {
       rnsLog("Bringing up system interfaces...", LogLevel.VERBOSE);
-      const interfacesSection = Reticulum.config?.getSection("interfaces");
-      if (interfacesSection) {
-        // Collect all validated interface configurations
-        const interfaceConfigs: Array<{type: string, config: any}> = [];
-        
-        for (const [name, interfaceConfigValue] of interfacesSection) {
-          try {
-            // 1. Get the interface subsection (must be a ConfigObj)
-            if (!(interfaceConfigValue instanceof ConfigObj)) {
-              throw new Error(`Interface '${name}' is not a valid configuration subsection`);
-            }
-            const interfaceConfig = interfaceConfigValue;
+      if (this.interfaceConfigs.length > 0) {
+        await this.transport.registerInterfaces(
+          this.interfaceConfigs,
+          this.ifacSalt,
+          Reticulum.panicOnInterfaceError,
+        );
+      }
+    }
+  }
 
-            // 2. Read the type field
-            const interfaceType = interfaceConfig.get("type");
-            if (!interfaceType || typeof interfaceType !== "string") {
-              throw new Error(`Interface '${name}' missing required 'type' field`);
-            }
+  /**
+   * Collects and validates interface configurations from the [interfaces] section.
+   * This runs before Transport starts to satisfy configuration ordering requirements.
+   */
+  private __collectInterfaceConfigs(): void {
+    if (this.interfaceConfigs.length > 0) {
+      return;
+    }
 
-            // Normalize type to handle case-insensitive lookups
-            const normalizedType = this.__normalizeInterfaceType(interfaceType);
-
-            // 3. Check if interface is enabled
-            const enabled = interfaceConfig.get("enabled") ?? false;
-            if (enabled === false) {
-              rnsLog(`Interface ${name} is disabled, skipping`, LogLevel.DEBUG);
-              continue;
-            }
-
-            // 4. Load the appropriate schema for the type from InterfaceSchemas
-            const interfaceSpecificSchema = InterfaceSchemas.get(normalizedType);
-            if (!interfaceSpecificSchema) {
-              throw new Error(`Unknown interface type '${interfaceType}' (normalized: '${normalizedType}') for interface '${name}'`);
-            }
-
-            // 5. Merge CommonInterfaceSchema with interface-specific schema
-            const mergedSchema = { ...CommonInterfaceSchema, ...interfaceSpecificSchema };
-
-            // 6. Validate using the merged schema
-            const validatedConfig = validateConfig(
-              interfaceConfig,
-              mergedSchema,
-              name,
-            );
-
-            // 7. Add interface name to config
-            validatedConfig.name = name;
-
-            // 8. Collect for batch initialization
-            interfaceConfigs.push({
-              type: normalizedType,
-              config: validatedConfig
-            });
-          } catch (error) {
-            rnsLog(
-              `Configuration validation error for interface [${name}]: ${(error as Error).message}`,
-              LogLevel.ERROR
-            );
-            if (Reticulum.panicOnInterfaceError) {
-              throw error;
-            }
-          }
-        }
-        
-        // 9. Hand off all collected configs to Transport for concurrent initialization
-        if (interfaceConfigs.length > 0) {
-          await Transport.getInstance().registerInterfaces(
-            interfaceConfigs,
-            this.ifacSalt,
-            Reticulum.panicOnInterfaceError
+    const interfacesSection = Reticulum.config?.getSection("interfaces");
+    if (!interfacesSection) {
+      return;
+    }
+    // console.log('Reading interfaces section');
+    for (const [name, interfaceConfigValue] of interfacesSection) {
+      console.log(`Processing interface: ${name}`);
+      try {
+        // 1. Get the interface subsection (must be a ConfigObj)
+        if (!(interfaceConfigValue instanceof ConfigObj)) {
+          throw new Error(
+            `Interface '${name}' is not a valid configuration subsection`,
           );
+        }
+        const interfaceConfig = interfaceConfigValue;
+
+        // 2. Read the type field
+        let interfaceType = interfaceConfig.get("type");
+        if (!interfaceType || typeof interfaceType !== "string") {
+          throw new Error(`Interface '${name}' missing required 'type' field`);
+        }
+
+        // Normalize type to lowercase for schema lookup
+        const lowercaseType = interfaceType.toLowerCase();
+
+        // 3. Check if interface is enabled
+        const enabled = interfaceConfig.get("enabled") ?? false;
+        if (enabled === false) {
+          rnsLog(`Interface ${name} (${lowercaseType}): DISABLED`, LogLevel.DEBUG);
+          continue;
+        }
+
+        // 4. Load the appropriate schema for the type from InterfaceSchemas
+        const interfaceSpecificSchema = InterfaceSchemas.get(lowercaseType);
+        if (!interfaceSpecificSchema) {
+          throw new Error(
+            `Unknown interface type '${interfaceType}' (normalized: '${lowercaseType}') for interface '${name}'`,
+          );
+        }
+
+        // 5. Merge CommonInterfaceSchema with interface-specific schema
+        const mergedSchema = {
+          ...CommonInterfaceSchema,
+          ...interfaceSpecificSchema,
+        };
+
+        // 6. Validate using the merged schema
+        const validatedConfig = validateConfig(
+          interfaceConfig,
+          mergedSchema,
+          name,
+        );
+
+        // 7. Add interface name to config
+        validatedConfig.name = name;
+
+        // 8. Collect for batch initialization (use lowercase type for Transport)
+        this.interfaceConfigs.push({
+          type: lowercaseType,
+          config: validatedConfig,
+        });
+      } catch (error) {
+        rnsLog(
+          `Configuration validation error for interface [${name}]: ${(error as Error).message}`,
+          LogLevel.ERROR,
+        );
+        if (Reticulum.panicOnInterfaceError) {
+          throw error;
         }
       }
     }
@@ -1039,11 +1198,14 @@ loglevel = 4
    * Periodic maintenance job that runs every JOB_INTERVAL seconds.
    * Performs cache cleanup and data persistence based on configured intervals.
    * Automatically reschedules itself for continuous operation.
-   * 
+   *
    * @private
    * @returns {Promise<void>} Promise that resolves when job cycle completes
    */
   private async __jobs(): Promise<void> {
+    if (this.isShuttingDown) {
+      return;
+    }
     const now = Date.now() / 1000;
 
     if (now > this.lastCacheClean + Reticulum.CLEAN_INTERVAL) {
@@ -1057,24 +1219,32 @@ loglevel = 4
     }
 
     // Self-schedule next run
-    setTimeout(() => this.__jobs(), Reticulum.JOB_INTERVAL * 1000);
+    if (!this.isShuttingDown) {
+      this.jobTimer = setTimeout(
+        () => this.__jobs(),
+        Reticulum.JOB_INTERVAL * 1000,
+      );
+    }
   }
 
   /**
    * Persists Transport and Identity data to disk.
    * Updates lastDataPersist timestamp on successful completion.
    * Called periodically by __jobs() based on PERSIST_INTERVAL.
-   * 
+   *
    * @private
    * @returns {Promise<void>} Promise that resolves when persistence completes
    */
   private async __persistData(): Promise<void> {
     try {
-      await Transport.getInstance().persistData();
+      await this.transport.persistData();
       await Identity.persistData();
       this.lastDataPersist = Date.now() / 1000;
     } catch (error) {
-      rnsLog(`Error persisting data: ${(error as Error).message}`, LogLevel.ERROR);
+      rnsLog(
+        `Error persisting data: ${(error as Error).message}`,
+        LogLevel.ERROR,
+      );
     }
   }
 
@@ -1096,7 +1266,7 @@ loglevel = 4
     // Generate RPC key if not provided
     if (!this.rpcKey) {
       this.rpcKey = Cryptography.fullHash(
-        Transport.getInstance().identity.getPrivateKey()
+        this.transport.identity!.getPrivateKey(), // Transport always has Identity by the time this is called
       );
     }
 
@@ -1104,17 +1274,24 @@ loglevel = 4
     try {
       if (this.rpcType === "AF_UNIX") {
         // Unix socket listener
-        this.rpcListener = net.createServer((socket) => this.handleRpcConnection(socket));
+        this.rpcListener = net.createServer((socket) =>
+          this.handleRpcConnection(socket),
+        );
         this.rpcListener.listen(this.rpcAddr, () => {
-          rnsLog(`RPC listener started on Unix socket: ${this.rpcAddr}`, LogLevel.DEBUG);
+          rnsLog(
+            `RPC listener started on Unix socket: ${this.rpcAddr}`,
+            LogLevel.DEBUG,
+          );
         });
       } else {
         // TCP listener
-        this.rpcListener = net.createServer((socket) => this.handleRpcConnection(socket));
+        this.rpcListener = net.createServer((socket) =>
+          this.handleRpcConnection(socket),
+        );
         this.rpcListener.listen(this.rpcAddr.port, this.rpcAddr.host, () => {
           rnsLog(
             `RPC listener started on ${this.rpcAddr.host}:${this.rpcAddr.port}`,
-            LogLevel.DEBUG
+            LogLevel.DEBUG,
           );
         });
       }
@@ -1123,7 +1300,10 @@ loglevel = 4
         rnsLog(`RPC listener error: ${error.message}`, LogLevel.ERROR);
       });
     } catch (error) {
-      rnsLog(`Failed to start RPC listener: ${(error as Error).message}`, LogLevel.ERROR);
+      rnsLog(
+        `Failed to start RPC listener: ${(error as Error).message}`,
+        LogLevel.ERROR,
+      );
     }
   }
 
@@ -1219,7 +1399,7 @@ loglevel = 4
       } catch (error) {
         rnsLog(
           `Error handling RPC call from local client: ${(error as Error).message}`,
-          LogLevel.ERROR
+          LogLevel.ERROR,
         );
         socket.destroy();
       }
@@ -1235,7 +1415,7 @@ loglevel = 4
    * Resource cache files older than RESOURCE_CACHE (24 hours) are removed.
    * Packet cache files older than DESTINATION_TIMEOUT are removed.
    * Called periodically by __jobs() based on CLEAN_INTERVAL.
-   * 
+   *
    * @private
    * @returns {void}
    */
@@ -1245,27 +1425,36 @@ loglevel = 4
 
     // Clean resource caches
     const resourcePath = path.join(Reticulum.storagepath, "resources");
-    if (fs.existsSync(resourcePath)) {
+    if (fs.statSync(resourcePath, { throwIfNoEntry: false })?.isDirectory()) {
       try {
         const files = fs.readdirSync(resourcePath);
         for (const filename of files) {
           try {
             // Check if filename is a valid hash (32 bytes = 64 hex chars)
-            if (filename.length === (Cryptography.HASH_BYTES) * 2) {
+            if (filename.length === Cryptography.HASH_BYTES * 2) {
               const filepath = path.join(resourcePath, filename);
               const stats = fs.statSync(filepath);
               const age = now - stats.mtimeMs / 1000;
               if (age > Reticulum.RESOURCE_CACHE) {
                 fs.unlinkSync(filepath);
-                rnsLog(`Cleaned expired resource cache file: ${filename}`, LogLevel.EXTREME);
+                rnsLog(
+                  `Cleaned expired resource cache file: ${filename}`,
+                  LogLevel.EXTREME,
+                );
               }
             }
           } catch (e) {
-            rnsLog(`Error cleaning resource cache file ${filename}: ${(e as Error).message}`, LogLevel.ERROR);
+            rnsLog(
+              `Error cleaning resource cache file ${filename}: ${(e as Error).message}`,
+              LogLevel.ERROR,
+            );
           }
         }
       } catch (e) {
-        rnsLog(`Error reading resource cache directory: ${(e as Error).message}`, LogLevel.ERROR);
+        rnsLog(
+          `Error reading resource cache directory: ${(e as Error).message}`,
+          LogLevel.ERROR,
+        );
       }
     }
 
@@ -1276,22 +1465,31 @@ loglevel = 4
         for (const filename of files) {
           try {
             // Check if filename is a valid hash (32 bytes = 64 hex chars)
-            if (filename.length === (Cryptography.HASH_BYTES) * 2) {
+            if (filename.length === Cryptography.HASH_BYTES * 2) {
               const filepath = path.join(Reticulum.cachepath, filename);
               const stats = fs.statSync(filepath);
               const age = now - stats.mtimeMs / 1000;
               // Use Transport.DESTINATION_TIMEOUT for packet cache expiry
               if (age > Transport.DESTINATION_TIMEOUT) {
                 fs.unlinkSync(filepath);
-                rnsLog(`Cleaned expired packet cache file: ${filename}`, LogLevel.EXTREME);
+                rnsLog(
+                  `Cleaned expired packet cache file: ${filename}`,
+                  LogLevel.EXTREME,
+                );
               }
             }
           } catch (e) {
-            rnsLog(`Error cleaning packet cache file ${filename}: ${(e as Error).message}`, LogLevel.ERROR);
+            rnsLog(
+              `Error cleaning packet cache file ${filename}: ${(e as Error).message}`,
+              LogLevel.ERROR,
+            );
           }
         }
       } catch (e) {
-        rnsLog(`Error reading packet cache directory: ${(e as Error).message}`, LogLevel.ERROR);
+        rnsLog(
+          `Error reading packet cache directory: ${(e as Error).message}`,
+          LogLevel.ERROR,
+        );
       }
     }
   }
@@ -1302,7 +1500,7 @@ loglevel = 4
    * Checks if data persistence should be triggered based on time elapsed.
    * Triggers immediate persistence if GRACIOUS_PERSIST_INTERVAL has passed.
    * Typically called during graceful shutdown sequences.
-   * 
+   *
    * @returns {void}
    */
   _shouldPersistData(): void {
@@ -1318,7 +1516,7 @@ loglevel = 4
    * Legacy method name from Python implementation.
    * In Node.js, the RPC "loop" is implemented as an event-driven server
    * that handles connections via handleRpcConnection().
-   * 
+   *
    * @deprecated This method is not needed in the TypeScript implementation.
    *             RPC handling is automatic via net.Server event handlers.
    */
@@ -1328,7 +1526,7 @@ loglevel = 4
     // via the event loop, so this method is not needed.
     rnsLog(
       "rpcLoop() called but is not needed in TypeScript - RPC server runs automatically",
-      LogLevel.DEBUG
+      LogLevel.DEBUG,
     );
   }
 
@@ -1336,11 +1534,13 @@ loglevel = 4
    * Creates an RPC client connection to the shared instance.
    * Returns an object with send() and recv() methods for RPC communication.
    * The recv() method is Promise-based and resolves when the response is received.
-   * 
-   * @returns {{ send: (data: any) => void; recv: () => Promise<any> } | undefined} 
+   *
+   * @returns {{ send: (data: any) => void; recv: () => Promise<any> } | undefined}
    *          RPC client object with send/recv methods, or undefined if no RPC address configured or connection fails
    */
-  getRpcClient(): { send: (data: any) => void; recv: () => Promise<any> } | undefined {
+  getRpcClient():
+    | { send: (data: any) => void; recv: () => Promise<any> }
+    | undefined {
     if (!this.rpcAddr) {
       rnsLog("No RPC address configured", LogLevel.ERROR);
       return undefined;
@@ -1362,7 +1562,10 @@ loglevel = 4
             const response = JSON.parse(responseData.toString("utf-8"));
             resolveRecv(response);
           } catch (error) {
-            rnsLog(`Failed to parse RPC response: ${(error as Error).message}`, LogLevel.ERROR);
+            rnsLog(
+              `Failed to parse RPC response: ${(error as Error).message}`,
+              LogLevel.ERROR,
+            );
             resolveRecv(undefined);
           }
         }
@@ -1394,7 +1597,10 @@ loglevel = 4
         },
       };
     } catch (error) {
-      rnsLog(`Failed to create RPC client: ${(error as Error).message}`, LogLevel.ERROR);
+      rnsLog(
+        `Failed to create RPC client: ${(error as Error).message}`,
+        LogLevel.ERROR,
+      );
       return undefined;
     }
   }
@@ -1402,10 +1608,10 @@ loglevel = 4
   /**
    * Retrieves comprehensive statistics for all interfaces and transport layer.
    * If connected to shared instance, queries via RPC. Otherwise, aggregates from local Transport.
-   * 
+   *
    * Statistics include per-interface data (rx/tx bytes, speeds, mode, clients) and optional
    * interface-specific metrics (I2P tunnel state, RNode radio stats, device info, power state).
-   * 
+   *
    * @returns {Promise<TransportStats | undefined>} Promise resolving to complete transport statistics,
    *          or undefined if RPC connection fails
    */
@@ -1419,40 +1625,51 @@ loglevel = 4
       return undefined;
     } else {
       const interfaces: InterfaceStats[] = [];
-      const transport = Transport.getInstance();
-      for (const iface of transport.interfaces) {
+      for (const iface of this.transport.interfaces) {
         const ifstats: InterfaceStats = {
-        name: String(iface),
-        short_name: (iface as any).name || String(iface),
-        hash: iface.getHash(),
-        type: iface.constructor.name,
-        rxb: iface.rxb,
-        txb: iface.txb,
-        status: iface.online,
-        mode: iface.mode,
-        clients: iface.clientCount() > 0 ? iface.clientCount() : undefined,
-        parent_interface_name: iface.parentInterface !== undefined ? String(iface.parentInterface) : undefined,
-        parent_interface_hash: iface.parentInterface !== undefined ? iface.parentInterface.getHash() : undefined,
-        bitrate: iface.bitrate,
-        rxs: (iface as any).currentRxSpeed || 0,
-        txs: (iface as any).currentTxSpeed || 0,
-        peers: iface.peers !== undefined ? iface.peers.size : undefined,
-        ifac_signature: iface.ifacSignature,
-        ifac_size: iface.ifacSize,
-        ifac_netname: iface.ifacNetname,
-        incoming_announce_frequency: (iface as any).incomingAnnounceFrequency?.() || 0,
-        outgoing_announce_frequency: (iface as any).outgoingAnnounceFrequency?.() || 0,
-        held_announces: (iface as any).heldAnnounces?.length || 0,
-        announce_queue: (iface as any).announceQueue?.length || undefined,
+          name: String(iface),
+          short_name: (iface as any).name || String(iface),
+          hash: iface.getHash(),
+          type: iface.constructor.name,
+          rxb: iface.rxb,
+          txb: iface.txb,
+          status: iface.online,
+          mode: iface.mode,
+          clients: iface.clientCount() > 0 ? iface.clientCount() : undefined,
+          parent_interface_name:
+            iface.parentInterface !== undefined
+              ? String(iface.parentInterface)
+              : undefined,
+          parent_interface_hash:
+            iface.parentInterface !== undefined
+              ? iface.parentInterface.getHash()
+              : undefined,
+          bitrate: iface.bitrate,
+          rxs: (iface as any).currentRxSpeed || 0,
+          txs: (iface as any).currentTxSpeed || 0,
+          peers: iface.peers !== undefined ? iface.peers.size : undefined,
+          ifac_signature: iface.ifacSignature,
+          ifac_size: iface.ifacSize,
+          ifac_netname: iface.ifacNetname,
+          incoming_announce_frequency:
+            (iface as any).incomingAnnounceFrequency?.() || 0,
+          outgoing_announce_frequency:
+            (iface as any).outgoingAnnounceFrequency?.() || 0,
+          held_announces: (iface as any).heldAnnounces?.length || 0,
+          announce_queue: (iface as any).announceQueue?.length || undefined,
         };
-        
+
         // Add I2P-specific stats if available
         if ((iface as any).i2p !== undefined) {
-          (ifstats as any).i2p_connectable = (iface as any).connectable || false;
-          (ifstats as any).i2p_b32 = (iface as any).b32 ? `${(iface as any).b32}.b32.i2p` : undefined;
-          (ifstats as any).tunnelstate = (iface as any).i2pTunnelState || undefined;
+          (ifstats as any).i2p_connectable =
+            (iface as any).connectable || false;
+          (ifstats as any).i2p_b32 = (iface as any).b32
+            ? `${(iface as any).b32}.b32.i2p`
+            : undefined;
+          (ifstats as any).tunnelstate =
+            (iface as any).i2pTunnelState || undefined;
         }
-        
+
         // Add radio/RNode-specific stats if available
         if ((iface as any).rAirtimeShort !== undefined) {
           (ifstats as any).airtime_short = (iface as any).rAirtimeShort;
@@ -1461,7 +1678,9 @@ loglevel = 4
           (ifstats as any).airtime_long = (iface as any).rAirtimeLong;
         }
         if ((iface as any).rChannelLoadShort !== undefined) {
-          (ifstats as any).channel_load_short = (iface as any).rChannelLoadShort;
+          (ifstats as any).channel_load_short = (
+            iface as any
+          ).rChannelLoadShort;
         }
         if ((iface as any).rChannelLoadLong !== undefined) {
           (ifstats as any).channel_load_long = (iface as any).rChannelLoadLong;
@@ -1490,8 +1709,12 @@ loglevel = 4
         if ((iface as any).endpointId !== undefined) {
           (ifstats as any).endpoint_id = (iface as any).endpointId;
         }
-        if ((iface as any).rBatteryState !== undefined && (iface as any).rBatteryState !== 0x00) {
-          (ifstats as any).battery_state = (iface as any).getBatteryStateString?.() || undefined;
+        if (
+          (iface as any).rBatteryState !== undefined &&
+          (iface as any).rBatteryState !== 0x00
+        ) {
+          (ifstats as any).battery_state =
+            (iface as any).getBatteryStateString?.() || undefined;
           (ifstats as any).battery_percent = (iface as any).rBatteryPercent;
         }
 
@@ -1500,18 +1723,20 @@ loglevel = 4
 
       const stats: TransportStats = {
         interfaces: interfaces,
-        rxb: transport.trafficRxb,
-        txb: transport.trafficTxb,
-        rxs: transport.speedRx,
-        txs: transport.speedTx,
+        rxb: this.transport.trafficRxb,
+        txb: this.transport.trafficTxb,
+        rxs: this.transport.speedRx,
+        txs: this.transport.speedTx,
       };
 
       if (Reticulum.transportEnabled()) {
-        stats.transport_id = transport.identity.hash;
+        stats.transport_id = this.transport.identity!.hash; // Transport always has Identity by the time this is called
         stats.transport_uptime =
-          transport.startTime == undefined ? 0 : Date.now() / 1000 - transport.startTime;
+          this.transport.startTime == undefined
+            ? 0
+            : Date.now() / 1000 - this.transport.startTime;
         if (Reticulum.probeDestinationEnabled()) {
-          stats.probe_responder = transport.probeDestination?.hash || undefined;
+          stats.probe_responder = this.transport.probeDestination?.hash || undefined;
         } else {
           stats.probe_responder = undefined;
         }
@@ -1524,7 +1749,7 @@ loglevel = 4
   /**
    * Retrieves the path table containing all known routes to destinations.
    * If connected to shared instance, queries via RPC. Otherwise, reads from local Transport.
-   * 
+   *
    * @param {number} [maxHops] - Optional filter to only include paths with hop count <= maxHops
    * @returns {Promise<PathTableEntry[]>} Promise resolving to array of path entries
    */
@@ -1538,17 +1763,16 @@ loglevel = 4
       return [];
     } else {
       const pathTable: PathTableEntry[] = [];
-      const transport = Transport.getInstance();
-      for (const [dstHash, pathEntry] of transport.pathTable) {
-        const pathHops = pathEntry[PathTableIndex.HOPS];
+      for (const [dstHash, pathEntry] of this.transport.pathTable) {
+        const pathHops = pathEntry.hops;
         if (maxHops === undefined || pathHops <= maxHops) {
           const entry = {
             hash: dstHash,
-            timestamp: pathEntry[PathTableIndex.TIMESTAMP],
-            via: pathEntry[PathTableIndex.NEXT_HOP],
+            timestamp: pathEntry.timestamp,
+            via: pathEntry.nextHop,
             hops: pathHops,
-            expires: pathEntry[PathTableIndex.EXPIRES],
-            interface: String(pathEntry[PathTableIndex.RVCD_IF]),
+            expires: pathEntry.expires,
+            interface: String(pathEntry.receivedInterface),
           };
           pathTable.push(entry);
         }
@@ -1561,7 +1785,7 @@ loglevel = 4
    * Retrieves the rate limiting table for announce rate control.
    * Contains tracking data for destinations that have violated announce rate limits.
    * If connected to shared instance, queries via RPC. Otherwise, reads from local Transport.
-   * 
+   *
    * @returns {Promise<RateTableEntry[]>} Promise resolving to array of rate table entries
    */
   async getRateTable(): Promise<RateTableEntry[]> {
@@ -1574,13 +1798,12 @@ loglevel = 4
       return [];
     } else {
       const rateTable: RateTableEntry[] = [];
-      const transport = Transport.getInstance();
-      for (const [dstHash, record] of transport.announceRateTable.entries()) {
+      for (const [dstHash, record] of this.transport.announceRateTable.entries()) {
         const entry = {
           hash: dstHash,
           last: record.last,
-          rate_violations: record.rate_violations,
-          blocked_until: record.blocked_until,
+          rate_violations: record.rateViolations,
+          blocked_until: record.blockedUntil,
           timestamps: record.timestamps,
         };
         rateTable.push(entry);
@@ -1592,7 +1815,7 @@ loglevel = 4
   /**
    * Removes a specific path from the path table.
    * If connected to shared instance, sends RPC drop command. Otherwise, expires locally.
-   * 
+   *
    * @param {Buffer} destination - The destination hash to remove from path table
    * @returns {Promise<boolean>} Promise resolving to true if path was found and removed, false otherwise
    */
@@ -1605,7 +1828,7 @@ loglevel = 4
       }
       return false;
     } else {
-      return Transport.getInstance().expirePath(destination);
+      return this.transport.expirePath(destination);
     }
   }
 
@@ -1613,7 +1836,7 @@ loglevel = 4
    * Removes all paths that transit through a specific transport node.
    * Useful for removing paths when a transport node becomes unavailable.
    * If connected to shared instance, sends RPC drop command. Otherwise, expires locally.
-   * 
+   *
    * @param {Buffer} transportHash - The transport hash to filter paths by
    * @returns {Promise<number>} Promise resolving to count of paths removed
    */
@@ -1630,10 +1853,9 @@ loglevel = 4
       return 0;
     } else {
       let droppedCount = 0;
-      const transport = Transport.getInstance();
-      for (const [destinationHash, pathEntry] of transport.pathTable) {
-        if (pathEntry[PathTableIndex.NEXT_HOP].equals(transportHash)) {
-          transport.expirePath(Buffer.from(destinationHash));
+      for (const [destinationHash, pathEntry] of this.transport.pathTable) {
+        if (pathEntry.nextHop.equals(transportHash)) {
+          this.transport.expirePath(Buffer.from(destinationHash));
           droppedCount++;
         }
       }
@@ -1645,7 +1867,7 @@ loglevel = 4
    * Clears all announce queues across all interfaces.
    * Removes pending announces that haven't been transmitted yet.
    * If connected to shared instance, sends RPC drop command. Otherwise, clears locally.
-   * 
+   *
    * @returns {Promise<number>} Promise resolving to count of announces cleared
    */
   async dropAnnounceQueues(): Promise<number> {
@@ -1657,7 +1879,7 @@ loglevel = 4
       }
       return 0;
     } else {
-      return Transport.getInstance().dropAnnounceQueues();
+      return this.transport.dropAnnounceQueues();
     }
   }
 
@@ -1665,7 +1887,7 @@ loglevel = 4
    * Gets the interface name for the next hop to a destination.
    * Queries the routing table to determine which interface should be used.
    * If connected to shared instance, queries via RPC. Otherwise, queries local Transport.
-   * 
+   *
    * @param {Buffer} destination - The destination hash to query
    * @returns {Promise<string>} Promise resolving to interface name, or empty string if not found
    */
@@ -1681,7 +1903,7 @@ loglevel = 4
       }
       return "";
     } else {
-      return String(Transport.getInstance().nextHopInterface(destination));
+      return String(this.transport.nextHopInterface(destination));
     }
   }
 
@@ -1690,7 +1912,7 @@ loglevel = 4
    * Calculates based on interface characteristics and path quality.
    * If force_shared_instance_bitrate is set, adds simulated latency.
    * If connected to shared instance, queries via RPC. Otherwise, queries local Transport.
-   * 
+   *
    * @param {Buffer} destination - The destination hash to query
    * @returns {Promise<number>} Promise resolving to timeout in seconds, or DEFAULT_PER_HOP_TIMEOUT on error
    */
@@ -1710,12 +1932,10 @@ loglevel = 4
             (Reticulum as any)._force_shared_instance_bitrate
           ) {
             const simulatedLatency =
-              (1 / (Reticulum as any)._force_shared_instance_bitrate) *
-              8 *
-              MTU;
+              (1 / (Reticulum as any)._force_shared_instance_bitrate) * 8 * MTU;
             rnsLog(
               `Adding simulated latency of ${simulatedLatency}s to first hop timeout`,
-              LogLevel.DEBUG
+              LogLevel.DEBUG,
             );
             response += simulatedLatency;
           }
@@ -1725,12 +1945,12 @@ loglevel = 4
       } catch (e) {
         rnsLog(
           `An error occurred while getting first hop timeout from shared instance: ${(e as Error).message}`,
-          LogLevel.ERROR
+          LogLevel.ERROR,
         );
       }
       return Reticulum.DEFAULT_PER_HOP_TIMEOUT;
     } else {
-      return Transport.getInstance().firstHopTimeout(destination);
+      return this.transport.firstHopTimeout(destination);
     }
   }
 
@@ -1738,7 +1958,7 @@ loglevel = 4
    * Gets the next hop transport hash for a destination.
    * Queries the routing table to find the immediate next hop.
    * If connected to shared instance, queries via RPC. Otherwise, queries local Transport.
-   * 
+   *
    * @param {Buffer} destination - The destination hash to query
    * @returns {Promise<Buffer | undefined>} Promise resolving to next hop hash, or undefined if no path exists
    */
@@ -1751,14 +1971,14 @@ loglevel = 4
       }
       return undefined;
     } else {
-      return Transport.getInstance().nextHop(destination);
+      return this.transport.nextHop(destination);
     }
   }
 
   /**
    * Gets the total number of established links.
    * If connected to shared instance, queries via RPC. Otherwise, counts local link table entries.
-   * 
+   *
    * @returns {Promise<number>} Promise resolving to count of active links
    */
   async getLinkCount(): Promise<number> {
@@ -1770,7 +1990,7 @@ loglevel = 4
       }
       return 0;
     } else {
-      return Object.keys(Transport.getInstance().linkTable).length;
+      return Object.keys(this.transport.linkTable).length;
     }
   }
 
@@ -1778,7 +1998,7 @@ loglevel = 4
    * Gets the RSSI (Received Signal Strength Indicator) for a received packet.
    * Searches the local client RSSI cache for the packet hash.
    * If connected to shared instance, queries via RPC. Otherwise, searches local cache.
-   * 
+   *
    * @param {Buffer} packetHash - The packet hash to query
    * @returns {Promise<number | undefined>} Promise resolving to RSSI in dBm, or undefined if not found
    */
@@ -1791,7 +2011,7 @@ loglevel = 4
       }
       return undefined;
     } else {
-      for (const entry of Transport.getInstance().localClientRssiCache) {
+      for (const entry of this.transport.localClientRssiCache) {
         if (entry[0].equals(packetHash)) {
           return entry[1];
         }
@@ -1804,7 +2024,7 @@ loglevel = 4
    * Gets the SNR (Signal-to-Noise Ratio) for a received packet.
    * Searches the local client SNR cache for the packet hash.
    * If connected to shared instance, queries via RPC. Otherwise, searches local cache.
-   * 
+   *
    * @param {Buffer} packetHash - The packet hash to query
    * @returns {Promise<number | undefined>} Promise resolving to SNR in dB, or undefined if not found
    */
@@ -1817,7 +2037,7 @@ loglevel = 4
       }
       return undefined;
     } else {
-      for (const entry of Transport.getInstance().localClientSnrCache) {
+      for (const entry of this.transport.localClientSnrCache) {
         if (entry[0].equals(packetHash)) {
           return entry[1];
         }
@@ -1831,7 +2051,7 @@ loglevel = 4
    * Quality value ranges from 0.0 (worst) to 1.0 (best).
    * Searches the local client Q cache for the packet hash.
    * If connected to shared instance, queries via RPC. Otherwise, searches local cache.
-   * 
+   *
    * @param {Buffer} packetHash - The packet hash to query
    * @returns {Promise<number | undefined>} Promise resolving to quality value (0.0-1.0), or undefined if not found
    */
@@ -1844,7 +2064,7 @@ loglevel = 4
       }
       return undefined;
     } else {
-      for (const entry of Transport.getInstance().localClientQCache) {
+      for (const entry of this.transport.localClientQCache) {
         if (entry[0].equals(packetHash)) {
           return entry[1];
         }
@@ -1855,7 +2075,7 @@ loglevel = 4
 
   /**
    * Halts an interface temporarily.
-   * 
+   *
    * @param {Interface} iface - The interface to halt
    * @returns {void}
    * @todo Not implemented - placeholder matching Python implementation
@@ -1866,7 +2086,7 @@ loglevel = 4
 
   /**
    * Resumes a halted interface.
-   * 
+   *
    * @param {Interface} iface - The interface to resume
    * @returns {void}
    * @todo Not implemented - placeholder matching Python implementation
@@ -1877,7 +2097,7 @@ loglevel = 4
 
   /**
    * Reloads an interface configuration.
-   * 
+   *
    * @param {Interface} iface - The interface to reload
    * @returns {void}
    * @todo Not implemented - placeholder matching Python implementation
