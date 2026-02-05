@@ -5,13 +5,14 @@
  * a destination, and pass data back and forth over it.
  */
 
+import * as fs from 'fs';
 import { Reticulum } from '../Reticulum';
 import { Identity } from '../Identity';
 import { Destination, Direction, DestinationType } from '../Destination';
 import { Transport } from '../Transport';
 import { Link, LinkState } from '../Link';
 import { Packet } from '../Packet';
-import { rnsLog, prettyHexrep, sleep } from '../RNS';
+import { rnsLog, prettyHexrep, sleep, setLogdest, LogDestination } from '../RNS';
 import * as readline from 'readline';
 import { TRUNCATED_HASH_BYTES } from '../Cryptography';
 import * as LOCAL from './setup';
@@ -34,11 +35,23 @@ let latestClientLink: Link | undefined;
  * to run as a server
  */
 async function server(configPath?: string): Promise<void> {
+  // Ensure logs go to stdout
+  setLogdest(LogDestination.LOG_STDOUT);
+  
   // We must first initialise Reticulum
   const reticulum = await Reticulum.create({ configdir: LOCAL.CONFIGDIR, alternateConfig: LOCAL.CONFIGFILE });
   
-  // Randomly create a new identity for our link example
-  const serverIdentity = new Identity();
+  // Load or create shared identity for our link example
+  const identityPath = 'tmp/test_identity';
+  let serverIdentity: Identity;
+  if (fs.existsSync(identityPath)) {
+    serverIdentity = Identity.fromFile(identityPath) ?? new Identity();
+    rnsLog(`Loaded shared identity from ${identityPath}`);
+  } else {
+    serverIdentity = new Identity();
+    serverIdentity.toFile(identityPath);
+    rnsLog(`Created new shared identity at ${identityPath}`);
+  }
 
   // We create a destination that clients can connect to. We
   // want clients to create links to this destination, so we

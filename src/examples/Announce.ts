@@ -6,11 +6,12 @@
  * notification when an announce relevant for it arrives.
  */
 
+import * as fs from 'fs';
 import { Reticulum } from '../Reticulum';
 import { Identity } from '../Identity';
 import { Destination, Direction, DestinationType, Prove } from '../Destination';
 import { AnnounceHandler, Transport } from '../Transport';
-import { rnsLog, prettyHexrep } from '../RNS';
+import { rnsLog, prettyHexrep, setLogdest, LogDestination } from '../RNS';
 import * as readline from 'readline';
 import * as LOCAL from './setup';
 
@@ -28,11 +29,23 @@ const nobleGases = ["Helium", "Neon", "Argon", "Krypton", "Xenon", "Radon", "Oga
  * This initialisation is executed when the program is started
  */
 async function programSetup(configPath?: string): Promise<void> {
+  // Ensure logs go to stdout
+  setLogdest(LogDestination.LOG_STDOUT);
+  
   // We must first initialise Reticulum
   const reticulum = await Reticulum.create({ configdir: LOCAL.CONFIGDIR, alternateConfig: LOCAL.CONFIGFILE });
   
-  // Randomly create a new identity for our example
-  const identity = new Identity();
+  // Load or create shared identity for our example
+  const identityPath = 'tmp/test_identity';
+  let identity: Identity;
+  if (fs.existsSync(identityPath)) {
+    identity = Identity.fromFile(identityPath) ?? new Identity();
+    rnsLog(`Loaded shared identity from ${identityPath}`);
+  } else {
+    identity = new Identity();
+    identity.toFile(identityPath);
+    rnsLog(`Created new shared identity at ${identityPath}`);
+  }
 
   // Using the identity we just created, we create two destinations
   // in the "example_utilities.announcesample" application space.
@@ -163,6 +176,7 @@ class ExampleAnnounceHandler {
  * the desired program mode.
  */
 async function main(): Promise<void> {
+  console.log("Reticulum Announce Example");
   try {
     const args = process.argv.slice(2);
     let configPath: string | undefined;

@@ -14,7 +14,7 @@ import { Identity } from '../Identity';
 import { Destination, Direction, DestinationType, Prove } from '../Destination';
 import { Transport } from '../Transport';
 import { Packet, PacketReceipt, PacketReceiptStatus } from '../Packet';
-import { rnsLog, LogLevel, prettyHexrep, setLoglevel } from '../RNS';
+import { rnsLog, LogLevel, prettyHexrep, setLoglevel, LogDestination, setLogdest } from '../RNS';
 import * as readline from 'readline';
 import { TRUNCATED_HASH_BYTES, getRandomHash } from '../Cryptography';
 import { CONFIGDIR, CONFIGFILE } from "./setup";
@@ -36,19 +36,22 @@ import * as LOCAL from './setup';
  * to run as a server
  */
 async function server(configPath?: string): Promise<void> {
+  // Ensure logs go to stdout
+  setLogdest(LogDestination.LOG_STDOUT);
+  
   // We must first initialise Reticulum
   reticulumInstance = await Reticulum.create({ configdir: LOCAL.CONFIGDIR, alternateConfig: LOCAL.CONFIGFILE });
-  const idpath = path.join(CONFIGDIR, 'testidentity');
+  const idpath = 'tmp/test_identity';
   
-  // Randomly create a new identity for our echo server
+  // Load or create shared identity for our echo server
   let serverIdentity: Identity;
   if (fs.existsSync(idpath)) {
     serverIdentity = Identity.fromFile(idpath) ?? new Identity();
-    rnsLog(`Loaded existing server identity with RNID: ${prettyHexrep(serverIdentity.hash!)}`);
+    rnsLog(`Loaded shared identity from ${idpath}`);
   } else {
     serverIdentity = new Identity();
     serverIdentity.toFile(idpath);
-    rnsLog(`Created new server identity with RNID: ${prettyHexrep(serverIdentity.hash!)}`);
+    rnsLog(`Created new shared identity at ${idpath}`);
   }
 
   // We create a destination that clients can query. We want
@@ -143,6 +146,9 @@ function serverCallback(message: Buffer, packet: Packet): void {
  * to run as a client
  */
 async function client(destinationHexhash: string, configPath?: string, timeout?: number): Promise<void> {
+  // Ensure logs go to stdout
+  setLogdest(LogDestination.LOG_STDOUT);
+  
   // We need a binary representation of the destination
   // hash that was entered on the command line
   let destinationHash: Buffer;
@@ -162,7 +168,7 @@ async function client(destinationHexhash: string, configPath?: string, timeout?:
   }
 
   // We must first initialise Reticulum
-  reticulumInstance = await Reticulum.create({ configdir: configPath, alternateConfig: CONFIGFILE });
+  reticulumInstance = await Reticulum.create({ configdir: configPath || 'tmp/', alternateConfig: CONFIGFILE });
 
   // We override the loglevel to provide feedback when
   // an announce is received

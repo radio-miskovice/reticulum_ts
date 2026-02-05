@@ -8,7 +8,7 @@
 import { Reticulum } from '../Reticulum';
 import { Destination, Direction, DestinationType } from '../Destination';
 import { Packet } from '../Packet';
-import { rnsLog, prettyHexrep } from '../RNS';
+import { rnsLog, prettyHexrep, setLogdest, LogDestination } from '../RNS';
 import * as readline from 'readline';
 
 // Let's define an app name. We'll use this for all
@@ -22,6 +22,9 @@ import * as LOCAL from './setup';
  * This initialisation is executed when the program is started
  */
 async function programSetup(configPath?: string, channel?: string): Promise<void> {
+  // Ensure logs go to stdout
+  setLogdest(LogDestination.LOG_STDOUT);
+  
   // We must first initialise Reticulum
   const reticulum = await Reticulum.create({ configdir: LOCAL.CONFIGDIR, alternateConfig: LOCAL.CONFIGFILE });
   

@@ -5,13 +5,14 @@
  * and receive responses over a link.
  */
 
+import * as fs from 'fs';
 import * as readline from 'readline';
 import { Reticulum } from '../Reticulum';
 import { Identity } from '../Identity';
 import { Destination, DestinationType, Direction, RequestAllow } from '../Destination';
 import { Link, RequestReceipt, Reason } from '../Link';
 import { Transport } from '../Transport';
-import { rnsLog, prettyHexrep } from '../RNS';
+import { rnsLog, prettyHexrep, setLogdest, LogDestination } from '../RNS';
 import { TRUNCATED_HASH_BYTES } from '../Cryptography';
 
 // Let's define an app name. We'll use this for all
@@ -49,12 +50,24 @@ function randomTextGenerator(
 // This initialisation is executed when the users chooses
 // to run as a server
 async function server(configPath?: string): Promise<void> {
+  // Ensure logs go to stdout
+  setLogdest(LogDestination.LOG_STDOUT);
+  
   // We must first initialise Reticulum
-  const reticulum = await Reticulum.create({ configdir: configPath });
+  const reticulum = await Reticulum.create({ configdir: configPath || 'tmp/', alternateConfig: 'test_config' });
   console.log(`Reticulum initialized with config directory: ${Reticulum.configdir || "default"}`);
 
-  // Randomly create a new identity for our link example
-  const serverIdentity = new Identity();
+  // Load or create shared identity for our link example
+  const identityPath = 'tmp/test_identity';
+  let serverIdentity: Identity;
+  if (fs.existsSync(identityPath)) {
+    serverIdentity = Identity.fromFile(identityPath) ?? new Identity();
+    rnsLog(`Loaded shared identity from ${identityPath}`);
+  } else {
+    serverIdentity = new Identity();
+    serverIdentity.toFile(identityPath);
+    rnsLog(`Created new shared identity at ${identityPath}`);
+  }
 
   // We create a destination that clients can connect to. We
   // want clients to create links to this destination, so we
@@ -131,6 +144,9 @@ let serverLink: Link | undefined;
 // This initialisation is executed when the users chooses
 // to run as a client
 async function client(destinationHexhash: string, configPath?: string): Promise<void> {
+  // Ensure logs go to stdout
+  setLogdest(LogDestination.LOG_STDOUT);
+  
   // We need a binary representation of the destination
   // hash that was entered on the command line
   let destinationHash: Buffer;
@@ -149,7 +165,7 @@ async function client(destinationHexhash: string, configPath?: string): Promise<
   }
 
   // We must first initialise Reticulum
-  const reticulum = await Reticulum.create({ configdir: configPath });
+  const reticulum = await Reticulum.create({ configdir: configPath || 'tmp/', alternateConfig: 'test_config' });
 
   // Check if we know a path to the destination
   if (!Transport.getInstance().hasPath(destinationHash)) {
