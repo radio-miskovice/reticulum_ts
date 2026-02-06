@@ -10,22 +10,58 @@ import os
 import tempfile
 import shutil
 
-# Suppress RNS logging
+# Suppress ALL RNS output to both stdout and stderr
+import logging
+logging.disable(logging.CRITICAL)
+
+# Redirect RNS logs to null
+import io
+class NullWriter:
+    def write(self, txt):
+        pass
+    def flush(self):
+        pass
+
+# Save original streams
+_original_stdout = sys.stdout
+_original_stderr = sys.stderr
+
+# Suppress during import
+sys.stdout = NullWriter()
+sys.stderr = NullWriter()
+
+# Suppress RNS logging via environment
 os.environ['RNS_LOG_LEVEL'] = '0'
+os.environ['RNS_LOG_DEST'] = '/dev/null'
 
 # Add the workspace to path to use installed RNS
 import RNS
 
+# Restore streams for our own output
+sys.stdout = _original_stdout
+sys.stderr = _original_stderr
+
 # Global Reticulum instance
 _reticulum = None
+_temp_dir = None
 
 def get_reticulum():
-    """Get or create Reticulum instance"""
-    global _reticulum
+    """Get or create Reticulum instance with suppressed output"""
+    global _reticulum, _temp_dir
     if _reticulum is None:
-        # Create temporary directory for Reticulum storage
-        storage_dir = tempfile.mkdtemp(prefix='rns_test_')
-        _reticulum = RNS.Reticulum(configdir=storage_dir)
+        # Suppress output during initialization
+        sys.stdout = NullWriter()
+        sys.stderr = NullWriter()
+        
+        try:
+            # Create temporary directory for Reticulum storage
+            _temp_dir = tempfile.mkdtemp(prefix='rns_test_')
+            _reticulum = RNS.Reticulum(configdir=_temp_dir)
+        finally:
+            # Restore streams
+            sys.stdout = _original_stdout
+            sys.stderr = _original_stderr
+    
     return _reticulum
 
 def create_identity():
