@@ -5,8 +5,8 @@
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.setupTestRatchets = setupTestRatchets;
-const Identity_1 = require("../src/Identity");
-const msgpack_1 = require("@msgpack/msgpack");
+const Identity_1 = require("../lib/Identity");
+const msgpack_1 = require("msgpack-lite");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");

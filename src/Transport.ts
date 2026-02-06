@@ -35,7 +35,9 @@
 import * as fs from "fs";
 import * as path from "path";
 import { BufferMap, BufferSet } from "buffer-collections";
-import { encode, decode } from "@msgpack/msgpack";
+import * as msgpack from "msgpack-lite";
+const encode = msgpack.encode;
+const decode = msgpack.decode;
 import { MTU, IFAC_SALT, HEADER_MINSIZE } from "./Constants";
 import * as Cryptography from "./Cryptography";
 import {
@@ -398,8 +400,8 @@ export class Transport {
   loopsShouldStop = false; // Flag to signal background loops to stop
   jobsTimeout?: NodeJS.Timeout; // Timeout handle for jobs loop
   trafficTimeout?: NodeJS.Timeout; // Timeout handle for traffic counting loop
-  packetHashlist: Set<Buffer> = new Set(); // Current packet hashes for duplicate detection
-  packetHashlistPrev: Set<Buffer> = new Set(); // Previous packet hashlist (double-buffering)
+  packetHashlist: BufferSet = new BufferSet(); // Current packet hashes for duplicate detection
+  packetHashlistPrev: BufferSet = new BufferSet(); // Previous packet hashlist (double-buffering)
   pathRequestDestination?: Destination; // Destination for receiving path request packets
   pathRequests: BufferMap<number> = new BufferMap(); // Outstanding path requests
   pathStates: BufferMap<PathState> = new BufferMap(); // Reachability state per destination
@@ -1072,7 +1074,7 @@ export class Transport {
       // Current hashlist becomes previous, new one starts fresh
       if (this.packetHashlist.size > Transport.HASHLIST_MAXSIZE / 2) {
         this.packetHashlistPrev = this.packetHashlist;
-        this.packetHashlist = new Set(); // Start fresh hashlist
+        this.packetHashlist = new BufferSet(); // Start fresh hashlist
       }
 
       // Cull path request tags list to prevent unbounded memory growth

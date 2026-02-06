@@ -43,7 +43,10 @@ import { Identity } from './Identity';
 import { Transport } from './Transport';
 import { Packet, PacketType, ContextFlag } from './Packet';
 import { Link } from './Link';
-import { encode, decode } from '@msgpack/msgpack';
+import * as msgpack from 'msgpack-lite';
+const encode = msgpack.encode;
+const decode = msgpack.decode;
+import { BufferMap } from 'buffer-collections';
 
 interface Callbacks {
   linkEstablished?: (link: Link) => void;
@@ -103,7 +106,7 @@ export class Destination {
   type: DestinationType; // SINGLE, GROUP, PLAIN, or LINK - determines encryption and addressing behavior
   direction: number; // IN or OUT - whether this destination receives or sends
   proofStrategy: number = Prove.NONE; // Controls automatic proof generation: NONE, APP, or ALL
-  ratchets?: any[]; // List of ratchet keys for forward secrecy (newest first)
+  ratchets?: Buffer[]; // List of ratchet keys for forward secrecy (newest first)
   ratchetsPath?: string; // File path where ratchet state is persisted
   ratchetInterval: number = Destination.RATCHET_INTERVAL; // Minimum seconds between ratchet rotations
   retainedRatchets: number = Destination.RATCHET_COUNT; // Maximum number of ratchets to keep in memory/disk
@@ -112,7 +115,7 @@ export class Destination {
   private __enforceRatchets: boolean = false; // If true, reject packets encrypted with base identity key
   mtu: number = 0; // Maximum transmission unit for this destination
 
-  pathResponses: Map<string, [number, Buffer]> = new Map(); // Cache of announce data by tag: tag -> [timestamp, data]
+  pathResponses: BufferMap<[number, Buffer]> = new BufferMap(); // Cache of announce data by tag: tag -> [timestamp, data]
   links: Link[] = []; // Active Link instances connected to this destination
   
   identity?: Identity; // Cryptographic identity (required for SINGLE destinations)
@@ -413,7 +416,7 @@ export class Destination {
 
     let ratchet = Buffer.alloc(0); // Will hold latest ratchet public key if ratchets enabled
     const now = Date.now() / 1000; // Current time in seconds
-    const staleResponses: string[] = []; // Tags of expired cached responses
+    const staleResponses: Buffer[] = []; // Tags of expired cached responses
 
     // Clean up old cached path responses that have expired
     // Path responses are cached to avoid recomputing signatures for repeated requests
@@ -430,12 +433,11 @@ export class Destination {
     }
 
     let announceData: Buffer;
-    const tagKey = tag ? tag.toString('hex') : '';
 
     // Check if we have a cached announce for this path response tag
-    if (pathResponse && tag !== undefined && this.pathResponses.has(tagKey)) {
+    if (pathResponse && tag !== undefined && this.pathResponses.has(tag)) {
       rnsLog(`Using cached announce data for answering path request with tag ${tag.toString('hex')}`, LogLevel.EXTREME);
-      announceData = this.pathResponses.get(tagKey)![1];
+      announceData = this.pathResponses.get(tag)![1];
     } else {
       // Create new announce data with timestamp and random hash
       // Random hash prevents replay attacks; timestamp proves freshness
@@ -500,7 +502,10 @@ export class Destination {
       }
 
       // Cache announce data for potential path responses (saves CPU on repeated requests)
-      this.pathResponses.set(tagKey, [Date.now() / 1000, announceData]);
+      // Use tag as Buffer key for Python compatibility (Python uses bytes as dict keys)
+      if (tag !== undefined) {
+        this.pathResponses.set(tag, [Date.now() / 1000, announceData]);
+      }
     }
 
     const contextFlag = ratchet.length > 0 ? ContextFlag.SET : ContextFlag.UNSET;
@@ -698,7 +703,7 @@ export class Destination {
         if (persistedData.signature && persistedData.ratchets) {
           if (this.identity!.validate(persistedData.signature, persistedData.ratchets)) {
             // Signature valid - unpack ratchet list
-            this.ratchets = decode(persistedData.ratchets) as any[];
+            this.ratchets = decode(persistedData.ratchets) as Buffer[];
             this.ratchetsPath = ratchetsPath;
           } else {
             throw new Error('Invalid ratchet file signature');

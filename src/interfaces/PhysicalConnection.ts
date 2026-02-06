@@ -1246,7 +1246,7 @@ export class BLEConnection extends PhysicalConnection {
     const MTU_SIZE = 20;
     
     for (let offset = 0; offset < data.length; offset += MTU_SIZE) {
-      const chunk = data.slice(offset, Math.min(offset + MTU_SIZE, data.length));
+      const chunk = data.subarray(offset, Math.min(offset + MTU_SIZE, data.length));
       
       await new Promise<void>((resolve, reject) => {
         this.txCharacteristic.write(chunk, false, (err: any) => {

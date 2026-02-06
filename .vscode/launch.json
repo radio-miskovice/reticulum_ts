@@ -4,6 +4,18 @@
   // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
   "version": "0.2.0",
   "configurations": [
+    {
+      "type": "node",
+      "request": "launch",
+      "name": "Hash Test",
+      "program": "${workspaceFolder}/src/examples/Hashtest.ts",
+            "args": [
+              "33dd07e5f799fe655e77a62a864528c8"
+            ],
+      "outFiles": [
+        "${workspaceFolder}/lib/**/*.js"
+      ]
+    },  
 
     
     {
@@ -14,6 +26,20 @@
         "<node_internals>/**"
       ],
       "type": "node"
+    },
+    {
+      "type": "node",
+      "request": "launch",
+      "name": "Debug Hashtest",
+      "program": "${workspaceFolder}/lib/Hashtest.js",
+      "args": [
+        "33dd07e5f799fe655e77a62a864528c8"
+      ],
+      "preLaunchTask": "npm: build",
+      "sourceMaps": true,
+      "outFiles": [
+        "${workspaceFolder}/lib/**/*.js"
+      ]
     }
   ]
 }

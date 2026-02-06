@@ -36,7 +36,9 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as fsPromises from "fs/promises";
 import * as path from "path";
-import { decode, encode } from '@msgpack/msgpack';
+import * as msgpack from 'msgpack-lite';
+const encode = msgpack.encode;
+const decode = msgpack.decode;
 import {
   DERIVED_KEY_LENGTH,
   NAME_HASH_BYTES,
@@ -57,8 +59,9 @@ import { ContextFlag, Packet, PacketContext, PacketHeader, PacketType, ProofDest
 import { LogLevel, prettyHexrep, rnsLog, traceException } from "./RNS";
 import { Reticulum } from "./Reticulum";
 import { Transport, TransportHandling } from "./Transport";
+import { BufferMap } from "buffer-collections";
 
-type StoredDestinations = Map<string, [number, Buffer, Buffer, Buffer | undefined]>;
+type StoredDestinations = BufferMap<[number, Buffer, Buffer, Buffer | undefined]>;
 // value is [timestamp (seconds), packet_hash (Buffer), public_key (Buffer), app_data (Buffer or undefined)]
 
 /** X.25519 ratchet key size in bits. */
@@ -84,8 +87,8 @@ export class Identity {
   static readonly RATCHET_EXPIRY = 60 * 60 * 24 * 30;
 
   // Static storage for known destinations and ratchets
-  private static knownDestinations: StoredDestinations = new Map(); // Cached identities of known destinations
-  private static knownRatchets: Map<string, Buffer> = new Map(); // Forward-secret ratchet keys indexed by destination hash
+  private static knownDestinations: StoredDestinations = new BufferMap(); // Cached identities of known destinations
+  private static knownRatchets: BufferMap<Buffer> = new BufferMap(); // Forward-secret ratchet keys indexed by destination hash
   private static savingKnownDestinations = false; // Flag to prevent concurrent saves
 
   // Instance properties for encryption key material
@@ -130,8 +133,7 @@ export class Identity {
         `Can't remember destination, the destination hash size of ${destinationHash.length} is not valid. Expected ${TRUNCATED_HASH_BYTES} bytes.`,
       );
     }
-    const key = destinationHash.toString("hex");
-    Identity.knownDestinations.set(key, [
+    Identity.knownDestinations.set(destinationHash, [
       Date.now() / 1000,
       packetHash,
       publicKey,
@@ -165,9 +167,8 @@ export class Identity {
       }
       return undefined;
     } else {
-      const key = targetHash.toString("hex");
-      if (Identity.knownDestinations.has(key)) {
-        const identityData = Identity.knownDestinations.get(key)!;
+      if (Identity.knownDestinations.has(targetHash)) {
+        const identityData = Identity.knownDestinations.get(targetHash)!;
         const identity = new Identity(false);
         identity.loadPublicKey(identityData[2]);
         identity.appData = identityData[3];
@@ -195,8 +196,7 @@ export class Identity {
    * @returns {Buffer | undefined} last heard app_data or undefined if not found
    */
   static recallAppData(destinationHash: Buffer): Buffer | undefined {
-    const key = destinationHash.toString("hex");
-    const identityData = Identity.knownDestinations.get(key);
+    const identityData = Identity.knownDestinations.get(destinationHash);
     return identityData ? identityData[3] : undefined;
   }
 
@@ -220,24 +220,24 @@ export class Identity {
 
     try {
       const saveStart = Date.now();
-      const knownIdentitiesPath = path.join(
+      const knownDestinationsPath = path.join(
         Reticulum.storagepath,
         "known_destinations",
       );
-      let storedDestinations: StoredDestinations = new Map();
+      let storedDestinations: StoredDestinations = new BufferMap();
       
       // Load existing known destinations file
       try {
-        const stat = await fs.promises.stat(knownIdentitiesPath);
+        const stat = await fs.promises.stat(knownDestinationsPath);
         if (stat.isFile()) {
           try {
-            const data = await fs.promises.readFile(knownIdentitiesPath);
-            storedDestinations = new Map(
-              decode(data) as [
-                string,
-                [number, Buffer, Buffer, Buffer | undefined],
-              ][],
-            );
+            const data = await fs.promises.readFile(knownDestinationsPath);
+            // msgpack decodes to array of [key, value] tuples which BufferMap constructor accepts
+            const decoded = decode(data) as [
+              Buffer,
+              [number, Buffer, Buffer, Buffer | undefined],
+            ][];
+            storedDestinations = new BufferMap(decoded);
           } catch (error) {
             rnsLog(
               `Could not load known destinations: ${(error as Error).message}`,
@@ -263,10 +263,12 @@ export class Identity {
         `Saving ${storedDestinations.size} known destinations to storage...`,
         LogLevel.DEBUG,
       );
-      const encoded = encode(
-        Array.from(storedDestinations.entries()),
-      );
-      await fs.promises.writeFile(knownIdentitiesPath, encoded);
+      
+      // Encode BufferMap directly as msgpack map (not array of tuples)
+      // msgpack-lite encodes ES6 Map (and BufferMap which extends Map) as msgpack map
+      // This matches Python's dict encoding format with bytes keys
+      const encoded = encode(storedDestinations);
+      await fs.promises.writeFile(knownDestinationsPath, encoded);
       
       const saveTime = (Date.now() - saveStart) / 1000;
       const timeStr = saveTime < 1 
@@ -298,17 +300,21 @@ export class Identity {
       );
       if (fs.statSync(knownIdentitiesPath).isFile()) {
         const data = fs.readFileSync(knownIdentitiesPath);
-        const loadedDestinations = decode(data) as [
-          string,
-          [number, Buffer, Buffer, Buffer | undefined],
-        ][];
         
-        // Validate and filter destinations by hash length
-        Identity.knownDestinations = new Map();
-        for (const [hexHash, destData] of loadedDestinations) {
-          if (hexHash.length === TRUNCATED_HASH_BYTES * 2) { // hex string is 2x bytes
-            Identity.knownDestinations.set(hexHash, destData);
-          }
+        // msgpack-lite handles Buffer keys natively, compatible with Python's umsgpack
+        const decoded = decode(data);
+        
+        // Handle both formats for backward compatibility:
+        // - New format: Map<Buffer, value> (from msgpack map with bytes keys)
+        // - Old format: Array of [Buffer, value] tuples (from buggy version)
+        if (decoded instanceof Map) {
+          // New format: msgpack map with Buffer keys
+          Identity.knownDestinations = new BufferMap(decoded as Map<Buffer, [number, Buffer, Buffer, Buffer | undefined]>);
+        } else if (Array.isArray(decoded)) {
+          // Old format: array of tuples [[key, value], ...]
+          Identity.knownDestinations = new BufferMap(decoded as [Buffer, [number, Buffer, Buffer, Buffer | undefined]][]);
+        } else {
+          throw new Error('Unknown known_destinations format');
         }
         
         rnsLog(
@@ -423,18 +429,17 @@ export class Identity {
    * @param ratchet
    */
   static _rememberRatchet(destinationHash: Buffer, ratchet: Buffer): void {
-    const ratchetKey = destinationHash.toString("hex");
     try {
       const ratchetExists: boolean =
-        Identity.knownRatchets.get(ratchetKey)?.equals(ratchet) ?? false;
+        Identity.knownRatchets.get(destinationHash)?.equals(ratchet) ?? false;
       if (!ratchetExists) {
         // Store immediately in memory to prevent duplicate saves if another ratchet arrives
-        Identity.knownRatchets.set(ratchetKey, ratchet);
+        Identity.knownRatchets.set(destinationHash, ratchet);
         
         rnsLog(
           `Remembering new ratchet for destination ${prettyHexrep(
             Identity._getRatchetId(ratchet),
-          )} for ${ratchetKey}`,
+          )} for ${prettyHexrep(destinationHash)}`,
           LogLevel.EXTREME,
         );
         if (!Transport.getInstance().isConnectedToSharedInstance) {
@@ -528,12 +533,11 @@ export class Identity {
    * @returns {Buffer | undefined} The ratchet private key bytes if found and not expired, undefined otherwise
    */
   static getRatchet(destinationHash: Buffer): Buffer | undefined {
-    const key = destinationHash.toString("hex");
-    let ratchet = Identity.knownRatchets.get(key);
+    let ratchet = Identity.knownRatchets.get(destinationHash);
 
     if (!ratchet) {
       const ratchetDir = path.join(Reticulum.storagepath, "ratchets");
-      const filePath = path.join(ratchetDir, key);
+      const filePath = path.join(ratchetDir, destinationHash.toString("hex"));
       const stat = fs.statSync(filePath, { throwIfNoEntry: false });
 
       if (stat?.isFile()) {
@@ -547,7 +551,7 @@ export class Identity {
             now < data.received + Identity.RATCHET_EXPIRY &&
             data.ratchet.length === RATCHET_BYTES
           ) {
-            Identity.knownRatchets.set(key, data.ratchet);
+            Identity.knownRatchets.set(destinationHash, data.ratchet);
             return data.ratchet;
           }
         } catch (error) {
@@ -681,9 +685,8 @@ export class Identity {
           if (destinationHash.equals(expectedHash)) {
             // Check if we already have a public key for this destination
             // and make sure the public key is not different.
-            const key = destinationHash.toString("hex");
-            if (Identity.knownDestinations.has(key)) {
-              const knownData = Identity.knownDestinations.get(key)!;
+            if (Identity.knownDestinations.has(destinationHash)) {
+              const knownData = Identity.knownDestinations.get(destinationHash)!;
               if (!publicKey.equals(knownData[2])) {
                 // In reality, this should never occur, but in the odd case
                 // that someone manages a hash collision, we reject the announce.

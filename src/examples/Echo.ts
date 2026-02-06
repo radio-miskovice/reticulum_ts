@@ -53,6 +53,9 @@ async function server(configPath?: string): Promise<void> {
     serverIdentity.toFile(idpath);
     rnsLog(`Created new shared identity at ${idpath}`);
   }
+  
+  rnsLog(`[DEBUG] Server identity hash: ${prettyHexrep(serverIdentity.hash!)}`);
+  rnsLog(`[DEBUG] Server identity pubkey length: ${serverIdentity.getPublicKey().length}`);
 
   // We create a destination that clients can query. We want
   // to be able to verify echo replies to our clients, so we
@@ -68,6 +71,8 @@ async function server(configPath?: string): Promise<void> {
     "echo",
     "request"
   );
+  
+  rnsLog(`[DEBUG] Server destination hash: ${prettyHexrep(echoDestination.hash)}`);
 
   // We configure the destination to automatically prove all
   // packets addressed to it. By doing this, RNS will automatically
@@ -173,7 +178,7 @@ async function client(destinationHexhash: string, configPath?: string, timeout?:
   // We override the loglevel to provide feedback when
   // an announce is received
   if (LogLevel.INFO > LogLevel.NOTICE) {
-    setLoglevel(LogLevel.INFO);
+    setLoglevel(LogLevel.DEBUG);
   }
 
   // Tell the user that the client is ready!
@@ -201,6 +206,11 @@ async function client(destinationHexhash: string, configPath?: string, timeout?:
       // return an Identity instance that can be used in
       // outgoing destinations.
       const serverIdentity = Identity.recall(destinationHash);
+      
+      rnsLog(`[DEBUG] Recalled identity hash: ${prettyHexrep(serverIdentity?.hash || Buffer.alloc(0))}`);
+      rnsLog(`[DEBUG] Recalled identity pubkey length: ${serverIdentity?.getPublicKey().length || 0}`);
+      rnsLog(`[DEBUG] Recalled identity pubkey: ${prettyHexrep(serverIdentity?.getPublicKey() || Buffer.alloc(0))}`);
+      rnsLog(`[DEBUG] Target destination hash: ${prettyHexrep(destinationHash)}`);
 
       // We got the correct identity instance from the
       // recall method, so let's create an outgoing
@@ -216,6 +226,9 @@ async function client(destinationHexhash: string, configPath?: string, timeout?:
         "echo",
         "request"
       );
+      
+      rnsLog(`[DEBUG] Created destination hash: ${prettyHexrep(requestDestination.hash)}`);
+      rnsLog(`[DEBUG] Destination name: ${requestDestination.name}`);
 
       // The destination is ready, so let's create a packet.
       // We set the destination to the request_destination

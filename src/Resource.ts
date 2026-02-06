@@ -34,7 +34,9 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { encode, decode } from '@msgpack/msgpack';
+import * as msgpack from 'msgpack-lite';
+const encode = msgpack.encode;
+const decode = msgpack.decode;
 import * as bzip2 from 'seek-bzip';
 import { Packet, PacketContext, PacketType } from './Packet';
 import type { Link } from './Link';

@@ -34,7 +34,7 @@
 
 import * as crypto from "crypto";
 import { EventEmitter } from "events";
-import * as msgpack from "@msgpack/msgpack";
+import * as msgpack from "msgpack-lite";
 import { Identity } from "./Identity";
 import {
   Destination,
