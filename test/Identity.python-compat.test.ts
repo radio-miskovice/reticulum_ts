@@ -417,10 +417,13 @@ describe('Identity Python-TypeScript Compatibility', () => {
       const pyFile = path.join(tmpDir, 'py_known_destinations');
       const tsFile = path.join(tmpDir, 'ts_known_destinations');
 
-      // Prepare mock data for Python
+      // Prepare mock data for Python in new format
       const mockData = MOCK_DEST_HASHES.map((hash, i) => ({
         dest_hash: hash.toString('hex'),
+        timestamp: Date.now() / 1000,
         public_key: MOCK_PUBLIC_KEYS[i].toString('hex'),
+        app_name: Buffer.from('test.app').toString('hex'),
+        // Don't include aspect if null
       }));
 
       // Save in Python
@@ -432,19 +435,22 @@ describe('Identity Python-TypeScript Compatibility', () => {
       expect(pyLoaded.success).toBe(true);
       expect(pyLoaded.count).toBe(MOCK_DEST_HASHES.length);
 
-      // Save in TypeScript format
-      const msgpack = require('msgpack-lite');
-      const tsKnownDests: any = {};
+      // Save in TypeScript format using msgpack-buffer
+      const { encode } = require('msgpack-buffer');
+      const { BufferMap } = require('buffer-collections');
+      const tsKnownDests = new BufferMap();
       for (let i = 0; i < MOCK_DEST_HASHES.length; i++) {
         const key = MOCK_DEST_HASHES[i];
-        tsKnownDests[key.toString('latin1')] = MOCK_PUBLIC_KEYS[i];
+        const packetHash = Buffer.from('deadbeef', 'hex'); // Mock packet hash
+        tsKnownDests.set(key, [
+          Date.now() / 1000,
+          packetHash,
+          MOCK_PUBLIC_KEYS[i],
+          undefined // appData
+        ]);
       }
       
-      const codec = msgpack.createCodec();
-      codec.addExtPacker(0x00, Buffer, (buf: Buffer) => buf);
-      codec.addExtUnpacker(0x00, (buf: Buffer) => buf);
-      
-      fs.writeFileSync(tsFile, msgpack.encode(tsKnownDests, { codec }));
+      fs.writeFileSync(tsFile, encode(tsKnownDests));
 
       // Verify file was created
       expect(fs.existsSync(tsFile)).toBe(true);
@@ -455,28 +461,35 @@ describe('Identity Python-TypeScript Compatibility', () => {
       const tsFile = path.join(tmpDir, 'ts_known_destinations2');
       const pyFile = path.join(tmpDir, 'py_known_destinations2');
 
-      // Prepare mock data
+      // Prepare mock data for Python in new format
       const mockData = MOCK_DEST_HASHES.map((hash, i) => ({
         dest_hash: hash.toString('hex'),
+        timestamp: Date.now() / 1000,
         public_key: MOCK_PUBLIC_KEYS[i].toString('hex'),
+        app_name: Buffer.from('test.app').toString('hex'),
+        aspect: null,
       }));
 
       // Save in Python
       runPython('save_known_destinations', pyFile, JSON.stringify(mockData));
 
-      // Save in TypeScript using msgpack-lite
-      const msgpack = require('msgpack-lite');
-      const tsKnownDests: any = {};
+      // Save in TypeScript using msgpack-buffer
+      const { encode } = require('msgpack-buffer');
+      const { BufferMap } = require('buffer-collections');
+      const tsKnownDests = new BufferMap();
       for (let i = 0; i < MOCK_DEST_HASHES.length; i++) {
         const key = MOCK_DEST_HASHES[i];
-        tsKnownDests[key.toString('latin1')] = MOCK_PUBLIC_KEYS[i];
+        const packetHash = Buffer.from('deadbeef', 'hex');
+        tsKnownDests.set(key, [
+          Date.now() / 1000,
+          packetHash,
+          MOCK_PUBLIC_KEYS[i],
+          undefined
+        ]);
       }
       
-      const codec = msgpack.createCodec();
-      codec.addExtPacker(0x00, Buffer, (buf: Buffer) => buf);
-      codec.addExtUnpacker(0x00, (buf: Buffer) => buf);
-      
-      fs.writeFileSync(tsFile, msgpack.encode(tsKnownDests, { codec }));
+      fs.writeFileSync(tsFile, encode(tsKnownDests));
+
 
       // Both files should exist and have content
       expect(fs.existsSync(pyFile)).toBe(true);
