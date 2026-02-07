@@ -34,7 +34,7 @@
 
 import * as crypto from "crypto";
 import { EventEmitter } from "events";
-import * as msgpack from "msgpack-lite";
+import { encode, decode } from 'msgpack-buffer';
 import { Identity } from "./Identity";
 import {
   Destination,
@@ -813,7 +813,7 @@ export class Link extends EventEmitter {
             this.updateKeepalive();
 
             // Send RTT packet for peer to confirm link establishment is bidirectional
-            const rttData = Buffer.from(msgpack.encode(this.rtt));
+            const rttData = encode(this.rtt);
             const rttPacket = new Packet(
               this,
               rttData,
@@ -1730,7 +1730,7 @@ export class Link extends EventEmitter {
       const requestId = packet.getTruncatedHash();
       const packedRequest = this.decrypt(packet.data);
       if (packedRequest !== undefined) {
-        const unpackedRequest = msgpack.decode(packedRequest) as any[];
+        const unpackedRequest = decode(packedRequest) as any[];
         this.handleRequest(requestId, unpackedRequest);
         this.updatePhysicalStats(packet, true);
       }
@@ -1750,11 +1750,11 @@ export class Link extends EventEmitter {
     try {
       const packedResponse = this.decrypt(packet.data);
       if (packedResponse !== undefined) {
-        const unpackedResponse = msgpack.decode(packedResponse) as any[];
+        const unpackedResponse = decode(packedResponse) as any[];
         const requestId = unpackedResponse[0] as Buffer;
         const responseData = unpackedResponse[1];
         const transferSize =
-          Buffer.from(msgpack.encode(responseData)).length - 2;
+          encode(responseData).length - 2;
         this.handleResponse(
           requestId,
           responseData,
@@ -2178,7 +2178,7 @@ export class Link extends EventEmitter {
         // Unpack the response data and pass to handler
         if (resource.data && Buffer.isBuffer(resource.data)) {
           const packedResponse = resource.data;
-          const unpackedResponse = msgpack.decode(packedResponse) as any[];
+          const unpackedResponse = decode(packedResponse) as any[];
           const requestId = unpackedResponse[0] as Buffer;
           const responseData = unpackedResponse[1];
           this.handleResponse(requestId, responseData, resource.totalSize!, resource.size!);

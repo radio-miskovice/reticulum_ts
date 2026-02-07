@@ -43,9 +43,7 @@ import { Identity } from './Identity';
 import { Transport } from './Transport';
 import { Packet, PacketType, ContextFlag } from './Packet';
 import { Link } from './Link';
-import * as msgpack from 'msgpack-lite';
-const encode = msgpack.encode;
-const decode = msgpack.decode;
+import { encode, decode } from 'msgpack-buffer';
 import { BufferMap } from 'buffer-collections';
 
 interface Callbacks {
@@ -306,13 +304,13 @@ export class Destination {
       const tempWritePath = this.ratchetsPath + '.tmp';
       
       // Pack ratchets and sign them to ensure integrity
-      const packedRatchets = Buffer.from(encode(this.ratchets));
+      const packedRatchets = encode(this.ratchets);
       const persistedData = {
         signature: this.sign(packedRatchets),
         ratchets: packedRatchets
       };
 
-      fs.writeFileSync(tempWritePath, Buffer.from(encode(persistedData)));
+      fs.writeFileSync(tempWritePath, encode(persistedData));
       
       // Replace old file atomically
       if (fs.statSync(this.ratchetsPath!, { throwIfNoEntry: false })?.isFile()) {

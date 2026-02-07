@@ -36,9 +36,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as fsPromises from "fs/promises";
 import * as path from "path";
-import * as msgpack from 'msgpack-lite';
-const encode = msgpack.encode;
-const decode = msgpack.decode;
+import { encode, decode } from 'msgpack-buffer';
 import {
   DERIVED_KEY_LENGTH,
   NAME_HASH_BYTES,
@@ -202,8 +200,9 @@ export class Identity {
 
   /**
    * Save data from known destinations instance property to disk.
+   * NOTE: Made public for testing compatibility with Python implementation.
    */
-  private static async saveKnownDestinations(): Promise<void> {
+  static async saveKnownDestinations(): Promise<void> {
     // TODO: Improve the storage method so we don't have to
     // deserialize and serialize the entire table on every
     // save, but the only changes. It might be possible to
@@ -232,12 +231,8 @@ export class Identity {
         if (stat.isFile()) {
           try {
             const data = await fs.promises.readFile(knownDestinationsPath);
-            // msgpack decodes to array of [key, value] tuples which BufferMap constructor accepts
-            const decoded = decode(data) as [
-              Buffer,
-              [number, Buffer, Buffer, Buffer | undefined],
-            ][];
-            storedDestinations = new BufferMap(decoded);
+            // Use custom decoder to properly handle bin-formatted keys (0xC4/C5/C6)
+            storedDestinations = decode(data);
           } catch (error) {
             rnsLog(
               `Could not load known destinations: ${(error as Error).message}`,
@@ -264,9 +259,8 @@ export class Identity {
         LogLevel.DEBUG,
       );
       
-      // Encode BufferMap directly as msgpack map (not array of tuples)
-      // msgpack-lite encodes ES6 Map (and BufferMap which extends Map) as msgpack map
-      // This matches Python's dict encoding format with bytes keys
+      // Use custom msgpack encoder that properly handles Buffer keys as binary (0xC4 format)
+      // This matches Python RNS's custom umsgpack which encodes bytes as map keys using bin format
       const encoded = encode(storedDestinations);
       await fs.promises.writeFile(knownDestinationsPath, encoded);
       
@@ -291,6 +285,7 @@ export class Identity {
   /**
    * Loads known destinations from disk. If the file does not exist or is corrupted,
    * known destinations will be an empty map, and the file will be (re-)created on exit.
+   * NOTE: Made public for testing compatibility with Python implementation.
    */
   static loadKnownDestinations(): void {
     try {
@@ -301,21 +296,9 @@ export class Identity {
       if (fs.statSync(knownIdentitiesPath).isFile()) {
         const data = fs.readFileSync(knownIdentitiesPath);
         
-        // msgpack-lite handles Buffer keys natively, compatible with Python's umsgpack
-        const decoded = decode(data);
-        
-        // Handle both formats for backward compatibility:
-        // - New format: Map<Buffer, value> (from msgpack map with bytes keys)
-        // - Old format: Array of [Buffer, value] tuples (from buggy version)
-        if (decoded instanceof Map) {
-          // New format: msgpack map with Buffer keys
-          Identity.knownDestinations = new BufferMap(decoded as Map<Buffer, [number, Buffer, Buffer, Buffer | undefined]>);
-        } else if (Array.isArray(decoded)) {
-          // Old format: array of tuples [[key, value], ...]
-          Identity.knownDestinations = new BufferMap(decoded as [Buffer, [number, Buffer, Buffer, Buffer | undefined]][]);
-        } else {
-          throw new Error('Unknown known_destinations format');
-        }
+        // Use custom decoder to properly handle bin-formatted keys (0xC4/C5/C6)
+        // msgpack-lite would decode these as objects with string keys, mangling bytes > 127
+        Identity.knownDestinations = decode(data);
         
         rnsLog(
           `Loaded ${Identity.knownDestinations.size} known destination from storage`,
@@ -329,8 +312,8 @@ export class Identity {
       }
     } catch (error) {
       rnsLog(
-        "Error loading known destinations from disk, file will be recreated on exit.",
-        LogLevel.ERROR,
+        `Could not load known destinations: ${(error as Error).message}`,
+        LogLevel.WARNING,
       );
     }
   }

@@ -37,6 +37,7 @@ import * as Cryptography from '../Cryptography';
 import { rnsLog, LogLevel } from '../RNS';
 import { MTU, ANNOUNCE_CAP, QUEUED_ANNOUNCE_LIFE } from '../Constants';
 import { Identity } from '../Identity';
+import { BufferMap } from 'buffer-collections';
 
 // Interface ingress control constants
 const MAX_HELD_ANNOUNCES = 256; // Maximum amount of ingress limited announces to hold at any given time
@@ -280,7 +281,7 @@ export class Interface extends EventEmitter {
   icNewTime: number = IC_NEW_TIME;
   icBurstPenalty: number = IC_BURST_PENALTY;
   icHeldReleaseInterval: number = IC_HELD_RELEASE_INTERVAL;
-  heldAnnounces: Map<Buffer, AnnouncePacket> = new Map();
+  heldAnnounces: BufferMap<AnnouncePacket> = new BufferMap();
 
   iaFreqDeque: number[] = [];
   oaFreqDeque: number[] = [];

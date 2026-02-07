@@ -35,9 +35,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { BufferMap, BufferSet } from "buffer-collections";
-import * as msgpack from "msgpack-lite";
-const encode = msgpack.encode;
-const decode = msgpack.decode;
+import * as msgpackBuffer from "msgpack-buffer";
 import { MTU, IFAC_SALT, HEADER_MINSIZE } from "./Constants";
 import * as Cryptography from "./Cryptography";
 import {
@@ -288,7 +286,7 @@ enum TunTblIndex {
 export interface TunnelTableEntry {
   tunnelId: Buffer;
   tunnelInterface?: Interface;
-  paths: Map<Buffer, PathEntry>;
+  paths: BufferMap<PathEntry>;
   expires: number;
 }
 
@@ -587,7 +585,8 @@ export class Transport {
           fs.statSync(packetHashlistPath, { throwIfNoEntry: false })?.isFile()
         ) {
           const data = fs.readFileSync(packetHashlistPath);
-          const hashlistData = decode(data) as Buffer[];
+          // Decode using msgpack-buffer module that handles Buffer arrays properly
+          const hashlistData = msgpackBuffer.decode(data) as Buffer[];
           for (const hash of hashlistData) {
             this.packetHashlist.add(hash as Buffer);
           }
@@ -744,7 +743,8 @@ export class Transport {
       }
 
       const data = fs.readFileSync(tunnelTablePath);
-      const serializedTunnels = decode(data) as TunnelTableEntrySerialized[];
+      // Decode using msgpack-buffer module that handles nested Buffer arrays properly
+      const serializedTunnels = msgpackBuffer.decode(data) as TunnelTableEntrySerialized[];
 
       for (const serializedTunnel of serializedTunnels) {
         const tunnelId = serializedTunnel[TunTblIndex.TUNNEL_ID] as Buffer; // 0
@@ -757,7 +757,7 @@ export class Transport {
         ] as TunnelPathEntrySerialized[]; // 2
         const expires = serializedTunnel[TunTblIndex.EXPIRES] as number; // 3
 
-        const tunnelPaths = new Map<Buffer, PathEntry>();
+        const tunnelPaths = new BufferMap<PathEntry>();
 
         for (const serializedEntry of serializedPaths) {
           const destinationHash = serializedEntry[0] as Buffer;
@@ -838,7 +838,8 @@ export class Transport {
       }
 
       const data = await fs.promises.readFile(pathTablePath);
-      const serializedDestinations = decode(data) as PathEntrySerialized[];
+      // Decode using msgpack-buffer module that handles Buffer arrays properly
+      const serializedDestinations = msgpackBuffer.decode(data) as PathEntrySerialized[];
 
       for (const serializedEntry of serializedDestinations) {
         const destinationHash = serializedEntry[0] as Buffer;
@@ -3095,7 +3096,7 @@ export class Transport {
         LogLevel.DEBUG,
       );
 
-      const paths = new Map<Buffer, PathEntry>();
+      const paths = new BufferMap<PathEntry>();
       const tunnelEntry: TunnelTableEntry = {
         tunnelId,
         tunnelInterface: iface,
@@ -3416,7 +3417,7 @@ export class Transport {
       const interfaceRef = packet.receivingInterface
         ? packet.receivingInterface.toString()
         : undefined;
-      const data = Buffer.from(encode([packet.raw, interfaceRef]));
+      const data = Buffer.from(msgpackBuffer.encode([packet.raw, interfaceRef]));
 
       await fs.promises.mkdir(dir, { recursive: true });
       await fs.promises.writeFile(filePath, data);
@@ -3450,7 +3451,7 @@ export class Transport {
       }
 
       const data = await fs.promises.readFile(filePath);
-      const cached = decode(data) as CachedPacketRecord; // [raw_packet, interface_ref]
+      const cached = msgpackBuffer.decode(data) as CachedPacketRecord; // [raw_packet, interface_ref]
 
       if (cached && cached[0]) {
         // Reconstruct packet from cached raw data
@@ -4923,7 +4924,9 @@ export class Transport {
 
     try {
       const hashlistPath = path.join(this.storagepath, "packet_hashlist");
-      const data = Buffer.from(encode(Array.from(this.packetHashlist)));
+      // Convert BufferSet to array and encode as msgpack array of binary buffers
+      const hashlistArray = Array.from(this.packetHashlist);
+      const data = msgpackBuffer.encode(hashlistArray);
       await fs.promises.mkdir(path.dirname(hashlistPath), { recursive: true });
       await fs.promises.writeFile(hashlistPath, data);
     } catch (e) {
@@ -4968,7 +4971,8 @@ export class Transport {
       }
 
       const filePath = path.join(this.storagepath, "destination_table");
-      const data = Buffer.from(encode(serializedDests));
+      // Encode using msgpack-buffer module that handles Buffer arrays properly
+      const data = msgpackBuffer.encode(serializedDests);
       await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
       await fs.promises.writeFile(filePath, data);
     } catch (e) {
@@ -5023,7 +5027,8 @@ export class Transport {
       }
 
       const filePath = path.join(this.storagepath, "tunnels");
-      const data = Buffer.from(encode(serializedTunnels));
+      // Encode using msgpack-buffer module that handles nested Buffer arrays properly
+      const data = msgpackBuffer.encode(serializedTunnels);
       await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
       await fs.promises.writeFile(filePath, data);
     } catch (e) {

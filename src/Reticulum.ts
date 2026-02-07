@@ -59,8 +59,6 @@ import {
   LocalServerInterface,
   LocalClientInterface,
 } from "./interfaces/LocalInterface";
-import { config } from "process";
-import { sign } from "crypto";
 
 export let loglevel = LogLevel.NOTICE;
 
