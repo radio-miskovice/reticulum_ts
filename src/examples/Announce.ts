@@ -33,19 +33,10 @@ async function programSetup(configPath?: string): Promise<void> {
   setLogdest(LogDestination.LOG_STDOUT);
   
   // We must first initialise Reticulum
-  const reticulum = await Reticulum.create({ configdir: LOCAL.CONFIGDIR, alternateConfig: LOCAL.CONFIGFILE });
+  const reticulum = await Reticulum.create(LOCAL.getConfigOptions());
   
   // Load or create shared identity for our example
-  const identityPath = 'tmp/test_identity';
-  let identity: Identity;
-  if (fs.existsSync(identityPath)) {
-    identity = Identity.fromFile(identityPath) ?? new Identity();
-    rnsLog(`Loaded shared identity from ${identityPath}`);
-  } else {
-    identity = new Identity();
-    identity.toFile(identityPath);
-    rnsLog(`Created new shared identity at ${identityPath}`);
-  }
+  const identity = LOCAL.getTestIdentity();
 
   // Using the identity we just created, we create two destinations
   // in the "example_utilities.announcesample" application space.

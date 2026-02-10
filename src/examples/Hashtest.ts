@@ -18,8 +18,8 @@ async function testDestinationHash(destinationHex: string): Promise<void> {
   // Initialize Reticulum
   console.log("Initializing Reticulum...");
   setLogdest(LogDestination.LOG_STDOUT);
-  const cfg = path.resolve(__dirname, '..', '..','tmp/');
-  const reticulum = await Reticulum.create({ configdir: cfg, alternateConfig: 'test_config' });
+  const LOCAL = await import('./setup');
+  const reticulum = await Reticulum.create(LOCAL.getConfigOptions());
   console.log("Reticulum initialized\n");
   
   // Convert hex string to Buffer

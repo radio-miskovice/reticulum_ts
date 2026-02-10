@@ -54,20 +54,12 @@ async function server(configPath?: string): Promise<void> {
   setLogdest(LogDestination.LOG_STDOUT);
   
   // We must first initialise Reticulum
-  const reticulum = await Reticulum.create({ configdir: configPath || 'tmp/', alternateConfig: 'test_config' });
+  const LOCAL = await import('./setup');
+  const reticulum = await Reticulum.create(LOCAL.getConfigOptions());
   console.log(`Reticulum initialized with config directory: ${Reticulum.configdir || "default"}`);
 
   // Load or create shared identity for our link example
-  const identityPath = 'tmp/test_identity';
-  let serverIdentity: Identity;
-  if (fs.existsSync(identityPath)) {
-    serverIdentity = Identity.fromFile(identityPath) ?? new Identity();
-    rnsLog(`Loaded shared identity from ${identityPath}`);
-  } else {
-    serverIdentity = new Identity();
-    serverIdentity.toFile(identityPath);
-    rnsLog(`Created new shared identity at ${identityPath}`);
-  }
+  const serverIdentity = LOCAL.getTestIdentity();
 
   // We create a destination that clients can connect to. We
   // want clients to create links to this destination, so we
@@ -165,7 +157,8 @@ async function client(destinationHexhash: string, configPath?: string): Promise<
   }
 
   // We must first initialise Reticulum
-  const reticulum = await Reticulum.create({ configdir: configPath || 'tmp/', alternateConfig: 'test_config' });
+  const LOCAL = await import('./setup');
+  const reticulum = await Reticulum.create(LOCAL.getConfigOptions());
 
   // Check if we know a path to the destination
   if (!Transport.getInstance().hasPath(destinationHash)) {

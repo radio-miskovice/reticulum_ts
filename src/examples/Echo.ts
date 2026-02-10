@@ -40,19 +40,10 @@ async function server(configPath?: string): Promise<void> {
   setLogdest(LogDestination.LOG_STDOUT);
   
   // We must first initialise Reticulum
-  reticulumInstance = await Reticulum.create({ configdir: LOCAL.CONFIGDIR, alternateConfig: LOCAL.CONFIGFILE });
-  const idpath = 'tmp/test_identity';
+  reticulumInstance = await Reticulum.create(LOCAL.getConfigOptions());
   
   // Load or create shared identity for our echo server
-  let serverIdentity: Identity;
-  if (fs.existsSync(idpath)) {
-    serverIdentity = Identity.fromFile(idpath) ?? new Identity();
-    rnsLog(`Loaded shared identity from ${idpath}`);
-  } else {
-    serverIdentity = new Identity();
-    serverIdentity.toFile(idpath);
-    rnsLog(`Created new shared identity at ${idpath}`);
-  }
+  const serverIdentity = LOCAL.getTestIdentity();
   
   rnsLog(`[DEBUG] Server identity hash: ${prettyHexrep(serverIdentity.hash!)}`);
   rnsLog(`[DEBUG] Server identity pubkey length: ${serverIdentity.getPublicKey().length}`);
@@ -173,7 +164,7 @@ async function client(destinationHexhash: string, configPath?: string, timeout?:
   }
 
   // We must first initialise Reticulum
-  reticulumInstance = await Reticulum.create({ configdir: configPath || 'tmp/', alternateConfig: CONFIGFILE });
+  reticulumInstance = await Reticulum.create(LOCAL.getConfigOptions());
 
   // We override the loglevel to provide feedback when
   // an announce is received

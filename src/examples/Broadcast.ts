@@ -26,7 +26,7 @@ async function programSetup(configPath?: string, channel?: string): Promise<void
   setLogdest(LogDestination.LOG_STDOUT);
   
   // We must first initialise Reticulum
-  const reticulum = await Reticulum.create({ configdir: LOCAL.CONFIGDIR, alternateConfig: LOCAL.CONFIGFILE });
+  const reticulum = await Reticulum.create(LOCAL.getConfigOptions());
   
   // If the user did not select a "channel" we use
   // a default one called "public_information".
