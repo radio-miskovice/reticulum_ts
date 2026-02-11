@@ -354,7 +354,9 @@ export function validateConfig(
 
     // Validate and convert type
     try {
-      result[key] = convertType(value, prop, key);
+      // Use target property name if defined, otherwise use original key
+      const targetKey = prop.target || key;
+      result[targetKey] = convertType(value, prop, key);
     } catch (e) {
       errors.push(`Invalid value for '${key}': ${(e as Error).message}`);
     }
@@ -362,8 +364,9 @@ export function validateConfig(
 
   // Second pass: Check for missing required properties and apply defaults
   for (const [key, prop] of Object.entries(schema)) {
-    // Check if property was processed in first pass
-    if (key in result) {
+    // Check if property was processed in first pass (use target if defined)
+    const targetKey = prop.target || key;
+    if (targetKey in result) {
       continue;
     }
 
@@ -375,7 +378,7 @@ export function validateConfig(
 
     // Apply default if provided
     if (prop.default !== undefined) {
-      result[key] = prop.default;
+      result[targetKey] = prop.default;
     }
   }
 

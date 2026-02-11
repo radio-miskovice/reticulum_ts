@@ -1145,8 +1145,19 @@ loglevel = 4
         const lowercaseType = interfaceType.toLowerCase();
 
         // 3. Check if interface is enabled
-        const enabled = interfaceConfig.get("enabled") ?? false;
-        if (enabled === false) {
+        let enabled = true; // Default to enabled if not specified
+        if (interfaceConfig.has("enabled")) {
+          try {
+            enabled = interfaceConfig.asBool("enabled");
+          } catch (error) {
+            rnsLog(
+              `Invalid 'enabled' value for interface '${name}': ${(error as Error).message}. Defaulting to enabled.`,
+              LogLevel.WARNING
+            );
+          }
+        }
+        
+        if (!enabled) {
           rnsLog(`Interface ${name} (${lowercaseType}): DISABLED`, LogLevel.DEBUG);
           continue;
         }

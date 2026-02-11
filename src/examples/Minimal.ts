@@ -108,10 +108,9 @@ async function main(): Promise<void> {
   }
 }
 
-// Run the example if this file is executed directly
-if (require.main === module) {
+
   main().catch(error => {
     console.error('Error:', error);
     process.exit(1);
   });
-}
+

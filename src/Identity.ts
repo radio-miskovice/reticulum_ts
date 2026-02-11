@@ -218,7 +218,7 @@ export class Identity {
     Identity.savingKnownDestinations = true;
 
     try {
-      const saveStart = Date.now();
+      const saveStart = Date.now(); // in milliseconds, but we will convert to seconds for logging if it takes a while
       const knownDestinationsPath = path.join(
         Reticulum.storagepath,
         "known_destinations",
@@ -227,12 +227,25 @@ export class Identity {
       
       // Load existing known destinations file
       try {
-        const stat = await fs.promises.stat(knownDestinationsPath);
-        if (stat.isFile()) {
+        if (fs.statSync(knownDestinationsPath).isFile()) {
           try {
             const data = await fs.promises.readFile(knownDestinationsPath);
             // Use custom decoder to properly handle bin-formatted keys (0xC4/C5/C6)
-            storedDestinations = decode(data);
+            const decoded = decode(data);
+            // Ensure decoded data is a proper BufferMap (not just Map)
+            // BufferMap uses content-based comparison for Buffer keys, while Map uses reference equality
+            if (decoded instanceof BufferMap) {
+              // Already a BufferMap, use directly
+              storedDestinations = decoded as StoredDestinations;
+            } else {
+              // Plain objects cannot have Buffer keys in JavaScript (only string/symbol keys)
+              // If we got a plain object, the data format is unexpected - start fresh
+              rnsLog(
+                `Decoded known destinations is not a Map, got ${typeof decoded}. Starting with empty storage.`,
+                LogLevel.WARNING,
+              );
+              storedDestinations = new BufferMap();
+            }
           } catch (error) {
             rnsLog(
               `Could not load known destinations: ${(error as Error).message}`,
@@ -247,10 +260,17 @@ export class Identity {
       // Update stored destinations with known destinations
       // NOTE: in the original python implementation there is try/except block
       // around this loop, but it's not clear what exceptions are expected here.
-      for (const [key, value] of Identity.knownDestinations) {
-        if (!storedDestinations.has(key)) {
-          storedDestinations.set(key, value);
+      if (Identity.knownDestinations instanceof Map || (Identity.knownDestinations && typeof Identity.knownDestinations[Symbol.iterator] === 'function')) {
+        for (const [key, value] of Identity.knownDestinations) {
+          if (!storedDestinations.has(key)) {
+            storedDestinations.set(key, value);
+          }
         }
+      } else {
+        rnsLog(
+          `Identity.knownDestinations is not iterable, skipping merge`,
+          LogLevel.WARNING,
+        );
       }
       
       // the actual save
@@ -298,7 +318,25 @@ export class Identity {
         
         // Use custom decoder to properly handle bin-formatted keys (0xC4/C5/C6)
         // msgpack-lite would decode these as objects with string keys, mangling bytes > 127
-        Identity.knownDestinations = decode(data);
+        const decoded = decode(data);
+        
+        // Ensure decoded data is a proper BufferMap (not just Map)
+        // BufferMap uses content-based comparison for Buffer keys, while Map uses reference equality
+        if (decoded instanceof BufferMap) {
+          // Already a BufferMap, use directly
+          Identity.knownDestinations = decoded as StoredDestinations;
+        } else if (decoded instanceof Map) {
+          // Regular Map - convert to BufferMap to get content-based Buffer key comparison
+          Identity.knownDestinations = new BufferMap(Array.from(decoded.entries()));
+        } else {
+          // Plain objects cannot have Buffer keys in JavaScript (only string/symbol keys)
+          // If we got a plain object or other type, the data format is unexpected
+          rnsLog(
+            `Decoded known destinations is not a Map, got ${typeof decoded}. Initializing empty.`,
+            LogLevel.WARNING,
+          );
+          Identity.knownDestinations = new BufferMap();
+        }
         
         rnsLog(
           `Loaded ${Identity.knownDestinations.size} known destination from storage`,

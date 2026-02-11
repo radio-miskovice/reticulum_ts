@@ -1198,12 +1198,54 @@ export class Transport {
   /**
    * Transmits raw packet data on the specified interface.
    *
+   * Handles IFAC (Interface Access Code) processing when the interface
+   * has IFAC enabled. IFAC adds authentication and masking to packets:
+   * 1. Calculates an IFAC signature from the raw packet
+   * 2. Generates a mask using HKDF from the IFAC and interface key
+   * 3. Inserts the IFAC after the 2-byte header and masks the packet
+   * 4. Sets the IFAC flag (bit 7) in the flags byte
+   *
    * @param _interface - The interface to transmit on
    * @param raw - The raw packet data to transmit
    */
   transmit(_interface: Interface, raw: Buffer): void {
     try {
-      _interface.processOutgoing(raw);
+      if (_interface.ifacIdentity && _interface.ifacSize && _interface.ifacKey) {
+        // Calculate packet access code (IFAC signature)
+        const ifac = _interface.ifacIdentity.sign(raw).subarray(-_interface.ifacSize);
+
+        // Generate mask using HKDF
+        const mask = Cryptography.hkdf(
+          raw.length + _interface.ifacSize,
+          ifac,
+          _interface.ifacKey,
+        );
+
+        // Set IFAC flag (bit 7) in flags byte
+        const newHeader = Buffer.from([raw[0] | 0x80, raw[1]]);
+
+        // Assemble new payload with IFAC inserted after the 2-byte header
+        const newRaw = Buffer.concat([newHeader, ifac, raw.subarray(2)]);
+
+        // Mask the payload
+        const maskedRaw = Buffer.alloc(newRaw.length);
+        for (let i = 0; i < newRaw.length; i++) {
+          if (i === 0) {
+            // Mask first header byte, but keep IFAC flag set
+            maskedRaw[i] = (newRaw[i] ^ mask[i]) | 0x80;
+          } else if (i === 1 || i > _interface.ifacSize + 1) {
+            // Mask second header byte and payload
+            maskedRaw[i] = newRaw[i] ^ mask[i];
+          } else {
+            // Don't mask the IFAC itself
+            maskedRaw[i] = newRaw[i];
+          }
+        }
+
+        _interface.processOutgoing(maskedRaw);
+      } else {
+        _interface.processOutgoing(raw);
+      }
     } catch (e) {
       rnsLog(
         `Error while transmitting on ${_interface}. The contained exception was: ${(e as Error).message}`,
@@ -1703,6 +1745,79 @@ export class Transport {
     iface: Interface,
   ): Promise<void> {
     try {
+      // IFAC (Interface Access Code) authentication
+      // If the interface has IFAC enabled, we must verify and unmask each packet.
+      // If the interface does not have IFAC, we must reject packets with the IFAC flag set.
+      if (raw.length > 2) {
+        if (iface.ifacIdentity && iface.ifacSize && iface.ifacKey) {
+          // Interface has IFAC enabled - check that the IFAC flag is set
+          if ((raw[0] & 0x80) === 0x80) {
+            if (raw.length > 2 + iface.ifacSize) {
+              // Extract the IFAC signature from bytes 2..2+ifacSize
+              const ifac = Buffer.from(raw.subarray(2, 2 + iface.ifacSize));
+
+              // Generate the unmask using HKDF
+              const mask = Cryptography.hkdf(
+                raw.length,
+                ifac,
+                iface.ifacKey,
+              );
+
+              // Unmask the payload
+              const unmaskedRaw = Buffer.alloc(raw.length);
+              for (let i = 0; i < raw.length; i++) {
+                if (i <= 1 || i > iface.ifacSize + 1) {
+                  // Unmask header bytes and payload
+                  unmaskedRaw[i] = raw[i] ^ mask[i];
+                } else {
+                  // Don't unmask the IFAC itself
+                  unmaskedRaw[i] = raw[i];
+                }
+              }
+
+              // Unset IFAC flag (clear bit 7)
+              const newHeader = Buffer.from([unmaskedRaw[0] & 0x7f, unmaskedRaw[1]]);
+
+              // Re-assemble packet without the IFAC bytes
+              const newRaw = Buffer.concat([newHeader, unmaskedRaw.subarray(2 + iface.ifacSize)]);
+
+              // Calculate expected IFAC to verify authenticity
+              const expectedIfac = iface.ifacIdentity.sign(newRaw).subarray(-iface.ifacSize);
+
+              // Verify IFAC
+              if (ifac.equals(expectedIfac)) {
+                raw = newRaw;
+              } else {
+                debug(
+                  `[Transport.inbound] IFAC verification failed on ${iface}, dropping packet. ` +
+                  `ifacSize=${iface.ifacSize}, rawLen=${raw.length}, ` +
+                  `received=${ifac.toString('hex')}, expected=${expectedIfac.toString('hex')}`
+                );
+                return;
+              }
+            } else {
+              // Packet too short for IFAC
+              debug(`[Transport.inbound] Packet too short for IFAC on ${iface}, dropping`);
+              return;
+            }
+          } else {
+            // IFAC is enabled but flag is not set - drop packet
+            debug(`[Transport.inbound] IFAC flag not set on ${iface} (IFAC required), dropping packet`);
+            return;
+          }
+        } else {
+          // Interface does not have IFAC enabled
+          if ((raw[0] & 0x80) === 0x80) {
+            // IFAC flag is set but not expected - drop packet
+            debug(`[Transport.inbound] Unexpected IFAC flag on ${iface} (no IFAC configured), dropping packet`);
+            return;
+          }
+        }
+      } else {
+        // Packet too short (less than 3 bytes)
+        return;
+      }
+
       const packet = new Packet(undefined, raw);
 
       // Unpack the raw packet to parse header and extract fields
@@ -4564,7 +4679,8 @@ export class Transport {
       if (config.ifacSize !== undefined) {
         iface.ifacSize = config.ifacSize;
       } else {
-        iface.ifacSize = 8;
+        // Use interface-specific default IFAC size (e.g., 16 for TCP/UDP/I2P, 8 for Serial/KISS/RNode)
+        iface.ifacSize = (iface.constructor as any).DEFAULT_IFAC_SIZE ?? 8;
       }
 
       // 7. Configure announce rate control
@@ -4610,6 +4726,12 @@ export class Transport {
         if (iface.ifacIdentity) {
           iface.ifacSignature = iface.ifacIdentity.sign(
             Cryptography.fullHash(iface.ifacKey),
+          );
+          rnsLog(
+            `IFAC enabled on ${iface.toString()}: netname=${iface.ifacNetname ?? '(none)'}, ` +
+            `netkey=${iface.ifacNetkey ? '***' : '(none)'}, size=${iface.ifacSize}, ` +
+            `key=${iface.ifacKey.subarray(0, 8).toString('hex')}...`,
+            LogLevel.DEBUG,
           );
         }
       }

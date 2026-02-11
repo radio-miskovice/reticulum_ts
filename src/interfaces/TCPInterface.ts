@@ -327,36 +327,27 @@ export class TCPClientInterface extends Interface {
         const flags = data[0];
         const hops = data[1];
         const packetType = flags & 0b00000011;
-        const contextFlag = (flags & 0b00100000) >> 5;
         const headerType = (flags & 0b01000000) >> 6;
+        const ifacFlag = (flags & 0x80) !== 0;
         
-        // Extract destination hash (position depends on header type)
+        // Extract destination hash (position depends on header type and IFAC presence)
         const DST_LEN = TRUNCATED_HASH_BYTES;
+        const ifacOffset = ifacFlag && this.ifacSize ? this.ifacSize : 0;
         let destHash: Buffer;
-        let context: number;
         
         if (headerType === 1) { // HEADER_2
-          destHash = data.subarray(2 + DST_LEN, 2 + DST_LEN * 2);
-          context = data[2 + DST_LEN * 2];
+          destHash = data.subarray(2 + ifacOffset + DST_LEN, 2 + ifacOffset + DST_LEN * 2);
         } else { // HEADER_1
-          destHash = data.subarray(2, 2 + DST_LEN);
-          context = data[2 + DST_LEN];
+          destHash = data.subarray(2 + ifacOffset, 2 + ifacOffset + DST_LEN);
         }
         
         const packetTypeNames = ['DATA', 'ANNOUNCE', 'LINKREQUEST', 'PROOF'];
-        const contextNames: {[key: number]: string} = {
-          0x00: 'NONE', 0x01: 'RESOURCE', 0x02: 'RESOURCE_ADV', 0x03: 'RESOURCE_REQ',
-          0x04: 'RESOURCE_HMU', 0x05: 'RESOURCE_PRF', 0x06: 'RESOURCE_ICL', 
-          0x07: 'RESOURCE_RCL', 0x08: 'CACHE_REQUEST', 0x09: 'REQUEST',
-          0x0a: 'RESPONSE', 0x0b: 'PATH_RESPONSE', 0x0c: 'COMMAND',
-          0x0d: 'COMMAND_STATUS', 0x0e: 'CHANNEL', 0xfa: 'KEEPALIVE', 0xfb: 'LRPROOF'
-        };
         
         console.log(
           `[TCP-RX] [${this.name}] ${packetTypeNames[packetType] || 'UNKNOWN'} ` +
-          `ctx=${contextNames[context] || context.toString(16)} ` +
-          `dst=${destHash.toString('hex')} ` +
-          `hops=${hops} len=${data.length}`
+          `${ifacFlag ? 'IFAC ' : ''}` +
+          `dst=${ifacFlag ? '(masked)' : destHash.toString('hex')} ` +
+          `hops=${ifacFlag ? '(masked)' : hops} len=${data.length}`
         );
       }
       
