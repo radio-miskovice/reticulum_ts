@@ -1,6 +1,6 @@
 {
   "name": "reticulum-nodejs",
-  "version": "0.11.2",
+  "version": "0.11.3",
   "description": "Reticulum reimplementation in typescript. Implements RNS 1.0",
   "main": "./lib/index.js",
   "license": "MIT",
