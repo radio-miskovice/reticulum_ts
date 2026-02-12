@@ -41,6 +41,7 @@ import type { Link } from './Link';
 import { LinkState } from './Link';
 import { Transport } from './Transport';
 import { rnsLog, LogLevel } from './RNS';
+import { Reticulum } from './Reticulum';
 import * as Cryptography from './Cryptography';
 import { HASH_BYTES, TRUNCATED_HASH_BYTES } from "./Cryptography";
 import { MDU, LINK_MDU, HEADER_MAXSIZE, IFAC_MIN_SIZE } from "./Constants";
@@ -327,8 +328,8 @@ export class Resource {
       resource.windowFlexibility = Resource.WINDOW_FLEXIBILITY;
       resource.startedTransferring = resource.lastActivity;
       
-      // Set storage paths (adjust for your file system)
-      const resourcesPath = './resources'; // Replace with actual path
+      // Set storage paths using Reticulum's configured storage directory
+      const resourcesPath = path.join(Reticulum.storagepath, 'resources');
       if( resource.originalHash === undefined ) {
         throw new Error('Original hash is undefined in resource advertisement');
       }
@@ -1048,10 +1049,10 @@ export class Resource {
         data = stream;
       }
       
-      // Extract and store random hash (first RANDOM_HASH_SIZE bytes)
-      this.randomHash = data.subarray(0, Resource.RANDOM_HASH_SIZE);
-      
-      // Strip off random hash
+      // Strip off random hash prefix from decrypted data.
+      // Note: do NOT overwrite this.randomHash here — it was already correctly
+      // set from the resource advertisement and is a different value than
+      // the prefix prepended to the data before encryption.
       data = data.subarray(Resource.RANDOM_HASH_SIZE);
       
       // Decompress if compressed
@@ -1063,16 +1064,20 @@ export class Resource {
       }
       
       // Validate hash: hash(data + randomHash) should equal advertised hash
-      const calculatedHash = Cryptography.fullHash(Buffer.concat([this.data, this.randomHash]));
+      const calculatedHash = Cryptography.fullHash(Buffer.concat([this.data, this.randomHash!]));
       if (calculatedHash.equals(this.hash!)) {
         // Hash validated - handle metadata extraction if this is the first segment
+        // Note: this.data must NOT be modified here, as prove() needs the full data
+        // (including metadata) to compute the correct proof. Only the local fileData
+        // variable gets metadata stripped for writing to disk.
+        let fileData: Buffer;
         if (this.hasMetadata && this.segmentIndex === 1) {
           // Metadata format: [3 bytes size][packed msgpack data]
           // First 3 bytes contain metadata size (big-endian)
-          const metadataSize = this.data.readUIntBE(0, 3);
+          const metadataSize = (this.data as Buffer).readUIntBE(0, 3);
           
           // Extract packed metadata (without size prefix)
-          const packedMetadata = this.data.subarray(3, 3 + metadataSize);
+          const packedMetadata = (this.data as Buffer).subarray(3, 3 + metadataSize);
           
           // Persist metadata to separate file for later access
           if (this.metaStoragepath) {
@@ -1084,18 +1089,17 @@ export class Resource {
             }
           }
           
-          // Strip metadata from data (it's not part of actual content)
-          this.data = this.data.subarray(3 + metadataSize);
+          // Strip metadata for file storage only (this.data retains metadata for proof)
+          fileData = (this.data as Buffer).subarray(3 + metadataSize);
+        } else {
+          fileData = this.data as Buffer;
         }
         
         // Persist data to storage file
         if (this.storagepath) {
           try {
             // Use appendFileSync for multi-segment support (subsequent segments append)
-            fs.appendFileSync(this.storagepath, this.data);
-            
-            // Replace data buffer with file stream to reduce memory usage for callbacks
-            this.data = fs.createReadStream(this.storagepath);
+            fs.appendFileSync(this.storagepath, fileData);
           } catch (e) {
             rnsLog(`Error writing data to ${this.storagepath}: ${(e as Error).message}`, LogLevel.ERROR);
             throw e;
@@ -1132,17 +1136,14 @@ export class Resource {
         throw new Error('Cannot generate proof: hash is missing');
       }
       
-      // Read data from storage file for proof generation
-      let dataBuffer: Buffer;
-      if (this.storagepath && fs.statSync(this.storagepath, { throwIfNoEntry: false })?.isFile()) {
-        dataBuffer = fs.readFileSync(this.storagepath);
-      } else if (this.data && Buffer.isBuffer(this.data)) {
-        dataBuffer = this.data;
-      } else {
+      // Use this.data directly for proof computation.
+      // this.data includes metadata (if any) - matching Python's behavior
+      // where self.data is not modified after metadata extraction.
+      if (!this.data || !Buffer.isBuffer(this.data)) {
         throw new Error('Cannot generate proof: no data available');
       }
       
-      const proof = Cryptography.fullHash(Buffer.concat([dataBuffer, this.hash]));
+      const proof = Cryptography.fullHash(Buffer.concat([this.data as Buffer, this.hash]));
       const proofData = Buffer.concat([this.hash, proof]);
       const proofPacket = new Packet(
         this.link!,

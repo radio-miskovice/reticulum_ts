@@ -79,6 +79,10 @@ async function serverLoop(destination: Destination): Promise<void> {
     output: process.stdout
   });
 
+  rl.on('SIGINT', () => {
+    Reticulum.exit();
+  });
+
   for await (const line of rl) {
     destination.announce();
     rnsLog(`Sent announce from ${prettyHexrep(destination.hash)}`);
