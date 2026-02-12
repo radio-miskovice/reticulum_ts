@@ -157,13 +157,6 @@ export class Packet {
   context: number;
   contextFlag: ContextFlag;
   
-  /** @deprecated Use operational references (encryptor, prover, linkReference) instead. Kept for backward compatibility. */
-  destination?: Destination;
-  /** @deprecated Use operational references instead. Kept for backward compatibility. */
-  proofDestination?: ProofDestination;
-  /** @deprecated Use linkReference instead. Kept for backward compatibility. */
-  link?: Link;
-  
   // Operational references - protected so PacketReceipt can access them
   protected encryptor?: Destination | Link | ProofDestination;  // Object with encrypt() method
   protected prover?: Destination | Link;                         // Object with prove/provePacket/validate methods
@@ -253,7 +246,6 @@ export class Packet {
       ) {
         // It's a Link instance
         const link = destination as Link;
-        this.link = link; // Kept for backward compatibility
         this.linkReference = link;
         this.encryptor = link;
         this.prover = link;
@@ -263,7 +255,6 @@ export class Packet {
       } else if ('hash' in destination && !('identity' in destination)) {
         // It's a ProofDestination (has hash but not identity)
         const proofDest = destination as ProofDestination;
-        this.proofDestination = proofDest; // Kept for backward compatibility
         this.encryptor = proofDest;
         this.destinationHash = proofDest.hash;
         this.destinationType = proofDest.type ?? DestinationType.SINGLE;
@@ -271,7 +262,6 @@ export class Packet {
       } else {
         // It's a full Destination (has identity property)
         const dest = destination as Destination;
-        this.destination = dest; // Kept for backward compatibility
         this.encryptor = dest;
         this.prover = dest;
         this.destinationHash = dest.hash;
@@ -307,26 +297,6 @@ export class Packet {
   }
 
   /**
-   * Helper method to get the destination hash from link, destination, or proofDestination.
-   * @returns {Buffer} The destination hash
-   * @private
-   * @deprecated Use destinationHash property directly instead
-   */
-  private getDestinationHash(): Buffer {
-    return this.destinationHash;
-  }
-
-  /**
-   * Helper method to get the destination type from link, destination, or proofDestination.
-   * @returns {number} The destination type value
-   * @private
-   * @deprecated Use destinationType property directly instead
-   */
-  private getDestinationType(): DestinationType | undefined{
-    return this.destinationType;
-  }
-
-  /**
    * Gets the prover reference for proof operations.
    * @returns {Destination | Link | undefined} The prover if available
    * @internal
@@ -336,12 +306,32 @@ export class Packet {
   }
 
   /**
+   * Sets the prover reference for proof operations on unpacked packets.
+   * Used by Transport when delivering packets to local destinations.
+   * @param {Destination | Link} prover - The prover to set
+   * @internal
+   */
+  setProver(prover: Destination | Link): void {
+    this.prover = prover;
+  }
+
+  /**
    * Gets the link reference for link operations.
    * @returns {Link | undefined} The link reference if available
    * @internal
    */
   getLinkReference(): Link | undefined {
     return this.linkReference;
+  }
+
+  /**
+   * Sets the link reference on unpacked packets.
+   * Used by Transport when associating packets with their active link.
+   * @param {Link} link - The link to set
+   * @internal
+   */
+  setLinkReference(link: Link): void {
+    this.linkReference = link;
   }
 
   /**
@@ -617,6 +607,8 @@ export class Packet {
           LogLevel.ERROR
         );
       }
+    } else if (this.fromPacked && this.linkReference) {
+      this.linkReference.provePacket(this);
     } else {
       rnsLog(
         "Could not prove packet - no prover available or packet not from packed data",
@@ -788,11 +780,6 @@ export class PacketReceipt {
   proved: boolean = false;
   status: number = PacketReceiptStatus.SENT;
   
-  /** @deprecated Use prover or linkReference instead. Kept for backward compatibility. */
-  destination?: Destination;
-  /** @deprecated Use linkReference instead. Kept for backward compatibility. */
-  link?: Link;
-  
   // Operational references
   protected prover?: Destination | Link;     // For proof validation
   protected linkReference?: Link;            // For timeout calculations
@@ -807,7 +794,7 @@ export class PacketReceipt {
    * @param {Packet} packet - The packet that was sent
    */
   constructor(packet: Packet) {
-    if (!packet.destination && !packet.link) {
+    if (!packet.getProver() && !packet.getLinkReference()) {
       throw new Error(
         "Cannot create PacketReceipt for packet without a Destination or Link"
       );
@@ -825,10 +812,6 @@ export class PacketReceipt {
     // Set operational references
     this.prover = packet.getProver();
     this.linkReference = packet.getLinkReference();
-    
-    // Keep old properties for backward compatibility
-    this.destination = packet.destination;
-    this.link = packet.link;
     
     this.callbacks = new PacketReceiptCallbacks();
     this.concludedAt = undefined;
@@ -869,10 +852,11 @@ export class PacketReceipt {
    * @returns {boolean} True if the proof is valid, false otherwise
    */
   validateProofPacket(proofPacket: Packet): boolean {
-    if (proofPacket.link) {
+    const proofLink = proofPacket.getLinkReference();
+    if (proofLink) {
       return this.validateLinkProof(
         proofPacket.data,
-        proofPacket.link,
+        proofLink,
         proofPacket
       );
     } else {

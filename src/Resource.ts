@@ -274,7 +274,8 @@ export class Resource {
     try {
       const adv = ResourceAdvertisement.unpack(advertisementPacket.plaintext);
       const resourceHash = adv.h!;
-      const rejectPacket = new Packet(advertisementPacket.link, resourceHash, PacketType.DATA, PacketContext.RESOURCE_RCL);
+      const link = advertisementPacket.getLinkReference();
+      const rejectPacket = new Packet(link, resourceHash, PacketType.DATA, PacketContext.RESOURCE_RCL);
       rejectPacket.send().catch((e: Error) => {
         rnsLog(`Error while sending resource reject packet: ${e.message}`, LogLevel.ERROR);
       });
@@ -300,7 +301,8 @@ export class Resource {
     try {
       const adv = ResourceAdvertisement.unpack(advertisementPacket.plaintext);
       
-      const resource = new Resource(undefined, advertisementPacket.link, { requestId });
+      const link = advertisementPacket.getLinkReference();
+      const resource = new Resource(undefined, link, { requestId });
       resource.status = ResourceStatus.TRANSFERRING;
       
       resource.flags = adv.f;

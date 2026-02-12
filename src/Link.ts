@@ -488,12 +488,14 @@ export class Link extends EventEmitter {
    * @param {any} owner - The owner destination that received the request
    * @param {Buffer} data - The request data containing public keys
    * @param {Packet} packet - The link request packet
+   * @param {Destination} destination - The destination this link request is for
    * @returns {Link|undefined} A new Link instance if valid, undefined otherwise
    */
   static validateRequest(
     owner: any,
     data: Buffer,
-    packet: Packet
+    packet: Packet,
+    destination: Destination
   ): Link | undefined {
     if (
       data.length === Link.ECPUBSIZE ||
@@ -534,7 +536,7 @@ export class Link extends EventEmitter {
         );
 
         link.updateMdu();
-        link.destination = packet.destination;
+        link.destination = destination;
         link.establishmentTimeout =
           Link.ESTABLISHMENT_TIMEOUT_PER_HOP * Math.max(1, packet.hops) +
           Link.KEEPALIVE;
@@ -697,9 +699,6 @@ export class Link extends EventEmitter {
         PacketType.PROOF,
         PacketContext.LRPROOF
       );
-      // Ensure packet is correctly set up for Link
-      proof.link = this;
-      proof.destination = undefined;
       await proof.send();
       this.establishmentCost += proof.raw?.length ?? 0;
       this.hadOutbound();
@@ -717,9 +716,6 @@ export class Link extends EventEmitter {
     const signature = this.sign(packet.packetHash!);
     const proofData = Buffer.concat([packet.packetHash!, signature]);
     const proof = new Packet(this, proofData, PacketType.PROOF);
-    // Ensure packet is correctly set up for Link
-    proof.link = this;
-    proof.destination = undefined;
     proof.send().catch((e) => {
       rnsLog(`Error while sending packet proof: ${(e as Error).message}`, LogLevel.ERROR);
     });
@@ -829,9 +825,6 @@ export class Link extends EventEmitter {
               PacketType.DATA,
               PacketContext.LRRTT
             );
-            // Ensure packet is correctly set up for Link
-            rttPacket.link = this;
-            rttPacket.destination = undefined;
             rttPacket.send().catch((e) => {
               rnsLog(
                 `LINK[825] Error while sending RTT packet: ${(e as Error).message}`,
@@ -882,9 +875,6 @@ export class Link extends EventEmitter {
         PacketType.DATA,
         PacketContext.LINKIDENTIFY
       );
-      // Ensure packet is correctly set up for Link
-      proof.link = this;
-      proof.destination = undefined;
       proof.send().catch((e) => {
         rnsLog(`LINK[874] Error while sending proof packet: ${(e as Error).message}`, LogLevel.ERROR);
       });
@@ -928,9 +918,6 @@ export class Link extends EventEmitter {
           PacketType.DATA,
           PacketContext.REQUEST
         );
-        // Ensure packet is correctly set up for Link
-        requestPacket.link = this;
-        requestPacket.destination = undefined;
         const packetReceipt = await requestPacket.send();
 
         if (!packetReceipt) {
@@ -1203,9 +1190,6 @@ export class Link extends EventEmitter {
       PacketType.DATA,
       PacketContext.LINKCLOSE
     );
-    // Ensure packet is correctly set up for Link
-    teardownPacket.link = this;
-    teardownPacket.destination = undefined;
     teardownPacket.send().catch((e) => {
       rnsLog(`LINK[1189] Error while sending link teardown packet: ${(e as Error).message}`, LogLevel.ERROR);
     });
@@ -1430,9 +1414,6 @@ export class Link extends EventEmitter {
       PacketType.DATA,
       PacketContext.KEEPALIVE
     );
-    // Ensure packet is correctly set up for Link
-    keepalivePacket.link = this;
-    keepalivePacket.destination = undefined;
     keepalivePacket.send().catch((e) => {
       rnsLog(`LINK[1413] Error while sending keepalive packet: ${(e as Error).message}`, LogLevel.ERROR);
     });
@@ -1491,9 +1472,6 @@ export class Link extends EventEmitter {
                 PacketType.DATA,
                 PacketContext.RESPONSE
               );
-              // Ensure packet is correctly set up for Link
-              responsePacket.link = this;
-              responsePacket.destination = undefined;
               responsePacket.send()
                 .catch((e) => {
                   rnsLog(`Error while sending packet: ${(e as Error).message}`, LogLevel.ERROR);
@@ -1741,9 +1719,6 @@ export class Link extends EventEmitter {
         PacketType.DATA,
         PacketContext.KEEPALIVE
       );
-      // Ensure packet is correctly set up for Link
-      keepalivePacket.link = this;
-      keepalivePacket.destination = undefined;
       keepalivePacket.send().catch((e) => {
         rnsLog(`Error while sending keepalive response: ${(e as Error).message}`, LogLevel.ERROR);
       });

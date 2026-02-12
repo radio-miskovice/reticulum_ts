@@ -638,7 +638,7 @@ export class Destination {
   receive(packet: Packet): boolean {
     if (packet.packetType === PacketType.LINKREQUEST) {
       const plaintext = packet.data;
-      this.incomingLinkRequest(plaintext, packet);
+      this.incomingLinkRequest(plaintext, packet, this);
       return false; // Link requests don't require proof logic
     } else {
       const plaintext = this.decrypt(packet.data);
@@ -663,10 +663,11 @@ export class Destination {
    * Handles incoming link requests to this destination.
    * @param data - The link request data
    * @param packet - The packet containing the link request
+   * @param destination - The destination this link request is for
    */
-  incomingLinkRequest(data: Buffer, packet: Packet): void {
+  incomingLinkRequest(data: Buffer, packet: Packet, destination: Destination): void {
     if (this.acceptLinkRequests) {
-      const link = Link.validateRequest(this, data, packet);
+      const link = Link.validateRequest(this, data, packet, destination);
       if (link !== undefined) {
         this.links.push(link);
       }

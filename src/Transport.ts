@@ -1306,9 +1306,8 @@ export class Transport {
     // Check if we have a known path for the destination in the path table
     if (
       packet.packetType !== PacketType.ANNOUNCE &&
-      packet.destination !== undefined &&
-      packet.destination.type !== DestinationType.PLAIN &&
-      packet.destination.type !== DestinationType.GROUP &&
+      packet.destinationType !== DestinationType.PLAIN &&
+      packet.destinationType !== DestinationType.GROUP &&
       this.pathTable.has(packet.destinationHash)
     ) {
       const pathEntry = this.pathTable.get(packet.destinationHash)!; // if the key exists, the path entry must exist, too
@@ -1387,11 +1386,12 @@ export class Transport {
           let shouldTransmit = true;
 
           // LINK destinations must only transmit on their attached interface
-          if (packet.link) {
-            if (packet.link.status === LinkState.CLOSED) {
+          const packetLink = packet.getLinkReference();
+          if (packetLink) {
+            if (packetLink.status === LinkState.CLOSED) {
               shouldTransmit = false; // Don't transmit on closed links
             }
-            if (iface !== packet.link.attachedInterface) {
+            if (iface !== packetLink.attachedInterface) {
               shouldTransmit = false; // Must use link's interface
             }
           }
@@ -2214,7 +2214,6 @@ export class Transport {
               }
 
               // Deliver to destination
-              packet.destination = destination;
               if (destination.receive) {
                 destination.receive(packet);
               }
@@ -2822,7 +2821,7 @@ const randomBlobStart = IDENTITY_KEY_BYTES + NAME_HASH_BYTES;
       for (const link of this._activeLinks) {
         if (link.linkId && link.linkId.equals(packet.destinationHash)) {
           if (link.attachedInterface === packet.receivingInterface) {
-            packet.link = link;
+            packet.setLinkReference(link);
 
             // Handle cache requests on links
             if (packet.context === PacketContext.CACHE_REQUEST) {
@@ -2864,7 +2863,7 @@ const randomBlobStart = IDENTITY_KEY_BYTES + NAME_HASH_BYTES;
           destination.hash.equals(packet.destinationHash) &&
           destination.type === packet.destinationType
         ) {
-          packet.destination = destination;
+          packet.setProver(destination);
 
           // Deliver packet to destination
           if (destination.receive) {
@@ -2955,7 +2954,7 @@ const randomBlobStart = IDENTITY_KEY_BYTES + NAME_HASH_BYTES;
       if (packet.destinationType === DestinationType.LINK) {
         for (const link of this._activeLinks) {
           if (link.linkId && link.linkId.equals(packet.destinationHash)) {
-            packet.link = link;
+            packet.setLinkReference(link);
             break;
           }
         }
@@ -2969,7 +2968,7 @@ const randomBlobStart = IDENTITY_KEY_BYTES + NAME_HASH_BYTES;
 
       // Check if this proof needs to be transported back
       const fromLocalClient = this.fromLocalClient(packet);
-      const attachedInterface = packet.link?.attachedInterface as
+      const attachedInterface = packet.getLinkReference()?.attachedInterface as
         | InterfaceWithSharedInstanceFlag
         | undefined;
       const proofForLocalClient =

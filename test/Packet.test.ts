@@ -83,7 +83,7 @@ describe('Packet', () => {
       const data = Buffer.from('test data');
       const packet = new Packet(destination, data);
 
-      expect(packet.destination).toBe(destination);
+      expect(packet.getProver()).toBe(destination);
       expect(packet.data).toBe(data);
       expect(packet.packetType).toBe(PacketType.DATA);
       expect(packet.context).toBe(PacketContext.NONE);
@@ -399,7 +399,6 @@ describe('Packet', () => {
       const packet = new Packet(destination, data);
       packet.pack();
       packet.fromPacked = true;
-      packet.destination = destination;
 
       const proveSpy = jest.spyOn(destination.identity!, 'prove');
 
@@ -668,7 +667,6 @@ describe('Packet', () => {
       const destWithoutIdentity = { ...destination, identity: undefined } as any;
       const packet = new Packet(destWithoutIdentity, Buffer.from('test'));
       packet.fromPacked = true;
-      packet.destination = destWithoutIdentity;
 
       // Should not throw, just not create proof
       expect(() => packet.prove()).not.toThrow();

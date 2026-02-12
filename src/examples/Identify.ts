@@ -118,8 +118,9 @@ function remoteIdentified(link: Link, identity: Identity): void {
 function serverPacketReceived(message: Buffer, packet: Packet): void {
   // Get the originating identity for display
   let remotePeer = "unidentified peer";
-  if (packet.link && packet.link.getRemoteIdentity()) {
-    remotePeer = packet.link.getRemoteIdentity()!.toString();
+  const link = packet.getLinkReference();
+  if (link && link.getRemoteIdentity()) {
+    remotePeer = link.getRemoteIdentity()!.toString();
   }
 
   // When data is received over any active link,
