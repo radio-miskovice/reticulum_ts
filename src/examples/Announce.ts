@@ -101,6 +101,12 @@ async function announceLoop(destination1: Destination, destination2: Destination
     output: process.stdout
   });
 
+  // When readline closes (Ctrl-C or EOF), trigger graceful shutdown
+  rl.on('close', () => {
+    rnsLog("Announce example shutting down...");
+    Reticulum.exit(0);
+  });
+
   for await (const line of rl) {
     // Randomly select a fruit
     const fruit = fruits[Math.floor(Math.random() * fruits.length)];
@@ -131,7 +137,7 @@ class ExampleAnnounceHandler {
 
   /**
    * The initialisation method takes the optional
-   * aspect_filter argument. If aspect_filter is set to
+   * aspectFilter argument. If aspectFilter is set to
    * undefined, all announces will be passed to the instance.
    * If only some announces are wanted, it can be set to
    * an aspect string.
@@ -146,7 +152,7 @@ class ExampleAnnounceHandler {
    * configured aspect filter. Filters must be specific,
    * and cannot use wildcards.
    */
-  received_announce(destinationHash: Buffer, announcedIdentity: Identity, appData: Buffer | undefined): void {
+  receivedAnnounce(destinationHash: Buffer, announcedIdentity: Identity, appData: Buffer | undefined): void {
     rnsLog(
       `Received an announce from ${prettyHexrep(destinationHash)}`
     );

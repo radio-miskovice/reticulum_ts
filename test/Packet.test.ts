@@ -38,15 +38,6 @@ describe('Packet', () => {
   });
 
   beforeEach(() => {
-    // Create destination for each test
-    destination = new Destination(
-      identity,
-      Direction.IN,
-      DestinationType.SINGLE,
-      'test_app',
-      'test'
-    );
-
     // Setup mocked Reticulum
     reticulum = {
       shouldUseImplicitProof: jest.fn().mockReturnValue(false),
@@ -58,14 +49,33 @@ describe('Packet', () => {
     (Reticulum.getInstance as jest.Mock).mockReturnValue(reticulum);
     (Reticulum.shouldUseImplicitProof as jest.Mock).mockReturnValue(false);
 
-    // Setup mocked Transport
+    // Setup mocked Transport - must be before Destination creation
+    // since Destination constructor calls Transport.getInstance().registerDestination()
     transport = {
-      outbound: jest.fn().mockResolvedValue(true),
+      outbound: jest.fn().mockImplementation(async (pkt: any) => {
+        // Simulate what real Transport.outbound's packetSent callback does
+        pkt.sent = true;
+        pkt.sent_at = Date.now() / 1000;
+        if (pkt.createReceipt && pkt.packetType === PacketType.DATA) {
+          pkt.receipt = new PacketReceipt(pkt);
+        }
+        return true;
+      }),
       hopsTo: jest.fn().mockReturnValue(0),
       destinations: new Map(),
       isConnectedToSharedInstance: false,
+      registerDestination: jest.fn(),
     } as any;
     (Transport.getInstance as jest.Mock).mockReturnValue(transport);
+
+    // Create destination for each test
+    destination = new Destination(
+      identity,
+      Direction.IN,
+      DestinationType.SINGLE,
+      'test_app',
+      'test'
+    );
   });
 
   describe('Constructor', () => {
@@ -196,7 +206,8 @@ describe('Packet', () => {
       packet.pack();
 
       expect(packet.packed).toBe(true);
-      expect(packet.header).toContain(transportId);
+      expect(Buffer.isBuffer(packet.header)).toBe(true);
+      expect(packet.header!.includes(transportId)).toBe(true);
     });
 
     it('should throw error for HEADER_2 without transport ID', () => {
@@ -482,7 +493,7 @@ describe('Packet', () => {
     it('should throw error if destination is missing', () => {
       const packetWithoutDest = new Packet(undefined, Buffer.from('test'));
 
-      expect(() => new PacketReceipt(packetWithoutDest as any)).toThrow(/without a full Destination/);
+      expect(() => new PacketReceipt(packetWithoutDest as any)).toThrow(/without a Destination or Link/);
     });
 
     it('should get status', () => {

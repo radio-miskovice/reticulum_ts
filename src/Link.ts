@@ -49,7 +49,7 @@ import { Resource, ResourceAdvertisement, ResourceStatus } from "./Resource";
 import { Transport } from "./Transport";
 import { Reticulum } from "./Reticulum";
 import { Channel, LinkChannelOutlet } from "./Channel";
-import { Token, hkdf, exportPublicBytes, publicKeyFromBytes, truncatedHash as cryptoTruncatedHash, TOKEN_OVERHEAD, AES128_BLOCKSIZE, HASHLENGTH, HASH_BYTES, SIG_BYTES } from "./Cryptography";
+import { Token, hkdf, exportPublicBytes, publicKeyFromBytes, truncatedHash as cryptoTruncatedHash, TOKEN_OVERHEAD, AES128_BLOCKSIZE, HASHLENGTH, HASH_BYTES, SIG_BYTES, IDENTITY_KEY_BYTES } from "./Cryptography";
 import { rnsLog, LogLevel, prettyHexrep } from "./RNS";
 import { MTU, HEADER_MINSIZE, HEADER_MAXSIZE, IFAC_MIN_SIZE, DEFAULT_PER_HOP_TIMEOUT } from "./Constants";
 import { Interface } from "./interfaces/Interface";
@@ -96,7 +96,7 @@ export enum Reason {
 /**
  * Resource acceptance strategy enumeration
  */
-enum ResourceAccept {
+export enum ResourceAccept {
   NONE = 0x00,
   APP = 0x01,
   ALL = 0x02,
@@ -300,6 +300,9 @@ export class Link extends EventEmitter {
       this.prv = keyPair.privateKey;
       this.pub = keyPair.publicKey;
       this.sigPrv = this.owner?.identity?.getSigningPrivateKey();
+      if (this.sigPrv) {
+        this.sigPub = crypto.createPublicKey(this.sigPrv);
+      }
     } else {
       this.initiator = true;
       this.expectedHops = Transport.getInstance().hopsTo(destination.hash);
@@ -694,6 +697,9 @@ export class Link extends EventEmitter {
         PacketType.PROOF,
         PacketContext.LRPROOF
       );
+      // Ensure packet is correctly set up for Link
+      proof.link = this;
+      proof.destination = undefined;
       await proof.send();
       this.establishmentCost += proof.raw?.length ?? 0;
       this.hadOutbound();
@@ -711,6 +717,9 @@ export class Link extends EventEmitter {
     const signature = this.sign(packet.packetHash!);
     const proofData = Buffer.concat([packet.packetHash!, signature]);
     const proof = new Packet(this, proofData, PacketType.PROOF);
+    // Ensure packet is correctly set up for Link
+    proof.link = this;
+    proof.destination = undefined;
     proof.send().catch((e) => {
       rnsLog(`Error while sending packet proof: ${(e as Error).message}`, LogLevel.ERROR);
     });
@@ -820,9 +829,12 @@ export class Link extends EventEmitter {
               PacketType.DATA,
               PacketContext.LRRTT
             );
+            // Ensure packet is correctly set up for Link
+            rttPacket.link = this;
+            rttPacket.destination = undefined;
             rttPacket.send().catch((e) => {
               rnsLog(
-                `Error while sending RTT packet: ${(e as Error).message}`,
+                `LINK[825] Error while sending RTT packet: ${(e as Error).message}`,
                 LogLevel.ERROR
               );
             });
@@ -870,8 +882,11 @@ export class Link extends EventEmitter {
         PacketType.DATA,
         PacketContext.LINKIDENTIFY
       );
+      // Ensure packet is correctly set up for Link
+      proof.link = this;
+      proof.destination = undefined;
       proof.send().catch((e) => {
-        rnsLog(`Error while sending proof packet: ${(e as Error).message}`, LogLevel.ERROR);
+        rnsLog(`LINK[874] Error while sending proof packet: ${(e as Error).message}`, LogLevel.ERROR);
       });
       this.hadOutbound();
     }
@@ -913,6 +928,9 @@ export class Link extends EventEmitter {
           PacketType.DATA,
           PacketContext.REQUEST
         );
+        // Ensure packet is correctly set up for Link
+        requestPacket.link = this;
+        requestPacket.destination = undefined;
         const packetReceipt = await requestPacket.send();
 
         if (!packetReceipt) {
@@ -985,7 +1003,7 @@ export class Link extends EventEmitter {
       const measuredRtt = Date.now() / 1000 - this.requestTime;
       const plaintext = this.decrypt(packet.data);
       if (plaintext) {
-        const rtt = JSON.parse(plaintext.toString());
+        const rtt = decode(plaintext) as number;
         this.rtt = Math.max(measuredRtt, rtt);
         this.status = LinkState.ACTIVE;
         this.activatedAt = Date.now() / 1000;
@@ -1185,8 +1203,11 @@ export class Link extends EventEmitter {
       PacketType.DATA,
       PacketContext.LINKCLOSE
     );
+    // Ensure packet is correctly set up for Link
+    teardownPacket.link = this;
+    teardownPacket.destination = undefined;
     teardownPacket.send().catch((e) => {
-      rnsLog(`Error while sending link teardown packet: ${(e as Error).message}`, LogLevel.ERROR);
+      rnsLog(`LINK[1189] Error while sending link teardown packet: ${(e as Error).message}`, LogLevel.ERROR);
     });
     this.hadOutbound();
   }
@@ -1409,8 +1430,11 @@ export class Link extends EventEmitter {
       PacketType.DATA,
       PacketContext.KEEPALIVE
     );
+    // Ensure packet is correctly set up for Link
+    keepalivePacket.link = this;
+    keepalivePacket.destination = undefined;
     keepalivePacket.send().catch((e) => {
-      rnsLog(`Error while sending keepalive packet: ${(e as Error).message}`, LogLevel.ERROR);
+      rnsLog(`LINK[1413] Error while sending keepalive packet: ${(e as Error).message}`, LogLevel.ERROR);
     });
     this.hadOutbound(true);
   }
@@ -1461,13 +1485,16 @@ export class Link extends EventEmitter {
               JSON.stringify([requestId, response])
             );
             if (packedResponse.length <= this.mdu) {
-              new Packet(
+              const responsePacket = new Packet(
                 this,
                 packedResponse,
                 PacketType.DATA,
                 PacketContext.RESPONSE
-              )
-                .send()
+              );
+              // Ensure packet is correctly set up for Link
+              responsePacket.link = this;
+              responsePacket.destination = undefined;
+              responsePacket.send()
                 .catch((e) => {
                   rnsLog(`Error while sending packet: ${(e as Error).message}`, LogLevel.ERROR);
                 });
@@ -1714,6 +1741,9 @@ export class Link extends EventEmitter {
         PacketType.DATA,
         PacketContext.KEEPALIVE
       );
+      // Ensure packet is correctly set up for Link
+      keepalivePacket.link = this;
+      keepalivePacket.destination = undefined;
       keepalivePacket.send().catch((e) => {
         rnsLog(`Error while sending keepalive response: ${(e as Error).message}`, LogLevel.ERROR);
       });
@@ -1913,13 +1943,13 @@ export class Link extends EventEmitter {
     if (plaintext !== undefined) {
       if (
         !this.initiator &&
-        plaintext.length === Identity.KEYSIZE_BYTES + SIG_BYTES
+        plaintext.length === IDENTITY_KEY_BYTES + SIG_BYTES
       ) {
-        const publicKey = plaintext.subarray(0, Identity.KEYSIZE_BYTES);
+        const publicKey = plaintext.subarray(0, IDENTITY_KEY_BYTES);
         const signedData = Buffer.concat([this.linkId, publicKey]);
         const signature = plaintext.subarray(
-          Identity.KEYSIZE_BYTES,
-          Identity.KEYSIZE_BYTES + SIG_BYTES
+          IDENTITY_KEY_BYTES,
+          IDENTITY_KEY_BYTES + SIG_BYTES
         );
 
         const identity = new Identity(false);

@@ -1,4 +1,5 @@
 import { Identity } from '../src/Identity';
+import { IDENTITY_KEY_BYTES } from '../src/Cryptography';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -150,8 +151,8 @@ describe('Identity - Unit Tests', () => {
       
       expect(privateKey).toBeDefined();
       expect(publicKey).toBeDefined();
-      expect(privateKey.length).toBe(Identity.KEYSIZE_BYTES);
-      expect(publicKey.length).toBe(Identity.KEYSIZE_BYTES);
+      expect(privateKey.length).toBe(IDENTITY_KEY_BYTES);
+      expect(publicKey.length).toBe(IDENTITY_KEY_BYTES);
     });
 
     test('should throw when getting private key without keys', () => {

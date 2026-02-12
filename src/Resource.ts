@@ -43,6 +43,7 @@ import { Transport } from './Transport';
 import { rnsLog, LogLevel } from './RNS';
 import * as Cryptography from './Cryptography';
 import { HASH_BYTES, TRUNCATED_HASH_BYTES } from "./Cryptography";
+import { MDU, LINK_MDU, HEADER_MAXSIZE, IFAC_MIN_SIZE } from "./Constants";
 
 /**
  * The Resource class allows transferring arbitrary amounts
@@ -142,7 +143,7 @@ export class Resource {
   static readonly RATE_VERY_SLOW = (2 * 1000) / 8; // Very slow rate threshold in bytes per second (2 Kbps)
   static readonly RESPONSE_MAX_GRACE_TIME = 10; // Maximum grace time in seconds for responses
   static readonly RETRY_GRACE_TIME = 0.25; // Grace time in seconds before retry
-  static readonly SDU = 465; // Segment Data Unit size in bytes (RNS.Packet.MDU equivalent)
+  static readonly SDU = MDU; // Segment Data Unit size in bytes (RNS.Packet.MDU equivalent)
   static readonly SENDER_GRACE_TIME = 10.0; // Grace time in seconds for sender
   static readonly VERY_SLOW_RATE_THRESHOLD = 2; // Number of rounds to trigger very slow rate cap
   static readonly WATCHDOG_MAX_SLEEP = 1; // Maximum watchdog sleep time in seconds
@@ -436,7 +437,7 @@ export class Resource {
     this.requestId = requestId;
     this.isResponse = isResponse;
 
-    this.sdu = this.link?.mtu ? this.link.mtu - 100 : Resource.SDU;
+    this.sdu = this.link?.mtu ? this.link.mtu - HEADER_MAXSIZE - IFAC_MIN_SIZE : (this.link?.mdu || Resource.SDU);
     this.retriesLeft = this.maxRetries;
     this.timeoutFactor = this.link?.trafficTimeoutFactor ?? 3;
 
@@ -604,7 +605,7 @@ export class Resource {
       if (!this.link) {
         throw new Error('Cannot encrypt resource data: link is undefined');
       }
-      const encryptedData = this.link.encrypt(data as Buffer);
+      const encryptedData = this.link.encrypt(this.data!);
       this.encrypted = true;
 
       this.size = encryptedData.length;
@@ -1555,8 +1556,8 @@ export class Resource {
           // Concatenate all map hashes for parts in this segment
           hashmap = Buffer.concat([
             hashmap,
-            this.hashmap![i * Resource.MAPHASH_LEN] !== undefined 
-              ? this.hashmap![i * Resource.MAPHASH_LEN] as Buffer
+            this.hashmap![i] !== undefined 
+              ? this.hashmap![i] as Buffer
               : Buffer.alloc(Resource.MAPHASH_LEN)
           ]);
         }
@@ -1803,7 +1804,7 @@ export class Resource {
 
 export class ResourceAdvertisement {
   static readonly OVERHEAD = 134; // Overhead bytes in advertisement packet
-  static readonly HASHMAP_MAX_LEN = Math.floor((465 - ResourceAdvertisement.OVERHEAD) / Resource.MAPHASH_LEN); // Max hashmap entries per packet
+  static readonly HASHMAP_MAX_LEN = Math.floor((LINK_MDU - ResourceAdvertisement.OVERHEAD) / Resource.MAPHASH_LEN); // Max hashmap entries per packet
   static readonly COLLISION_GUARD_SIZE = 2 * Resource.WINDOW_MAX + ResourceAdvertisement.HASHMAP_MAX_LEN; // Size for collision detection
 
   t?: number;  // Transfer size in bytes (encrypted, possibly compressed)

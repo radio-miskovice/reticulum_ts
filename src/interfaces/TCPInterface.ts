@@ -116,6 +116,7 @@ export class TCPClientInterface extends Interface {
     this.OUT = false;
     this.mode = IFMode.FULL;
     this.hwMtu = TCPClientInterface.HW_MTU;
+    this.AUTOCONFIGURE_MTU = true;
     this.bitrate = TCPClientInterface.BITRATE_GUESS;
 
     if (connectedSocket) {
@@ -494,6 +495,7 @@ export class TCPServerInterface extends Interface {
 
     this.mode = IFMode.FULL;
     this.hwMtu = TCPServerInterface.HW_MTU;
+    this.AUTOCONFIGURE_MTU = true;
     this.bitrate = TCPServerInterface.BITRATE_GUESS;
 
     this.name = config.name;

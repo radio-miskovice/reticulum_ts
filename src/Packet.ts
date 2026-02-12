@@ -156,8 +156,19 @@ export class Packet {
   transportType: number;
   context: number;
   contextFlag: ContextFlag;
+  
+  /** @deprecated Use operational references (encryptor, prover, linkReference) instead. Kept for backward compatibility. */
   destination?: Destination;
+  /** @deprecated Use operational references instead. Kept for backward compatibility. */
   proofDestination?: ProofDestination;
+  /** @deprecated Use linkReference instead. Kept for backward compatibility. */
+  link?: Link;
+  
+  // Operational references - protected so PacketReceipt can access them
+  protected encryptor?: Destination | Link | ProofDestination;  // Object with encrypt() method
+  protected prover?: Destination | Link;                         // Object with prove/provePacket/validate methods
+  protected linkReference?: Link;                                // Link instance for statistics and state
+  
   transportId?: Buffer;
   data: Buffer;
   flags: number = 0;
@@ -180,7 +191,6 @@ export class Packet {
   plaintext: Buffer = Buffer.alloc(0);
   destinationHash: Buffer = Buffer.alloc(0);
   destinationType: number = 0;
-  link?: Link;
   mapHash?: Buffer;
 
   static createAnnouncePacket(
@@ -234,17 +244,41 @@ export class Packet {
       this.contextFlag = context_flag;
 
       this.hops = 0;
-      // Distinguish between Link, Destination, and ProofDestination using property checks
-      if ("linkId" in destination) {
+
+      // Extract core properties immediately - no more guesswork needed later
+      // Determine type and extract properties based on what we have
+      if (
+        ('type' in destination && (destination as any).type === DestinationType.LINK) ||
+        ('status' in destination && 'initiator' in destination && 'hash' in destination)
+      ) {
         // It's a Link instance
-        this.link = destination as Link;
-      } else if ("identity" in destination) {
-        // It's a full Destination
-        this.destination = destination as Destination;
+        const link = destination as Link;
+        this.link = link; // Kept for backward compatibility
+        this.linkReference = link;
+        this.encryptor = link;
+        this.prover = link;
+        this.destinationHash = link.hash;
+        this.destinationType = DestinationType.LINK;
+        this.MTU = link.mtu ?? MTU;
+      } else if ('hash' in destination && !('identity' in destination)) {
+        // It's a ProofDestination (has hash but not identity)
+        const proofDest = destination as ProofDestination;
+        this.proofDestination = proofDest; // Kept for backward compatibility
+        this.encryptor = proofDest;
+        this.destinationHash = proofDest.hash;
+        this.destinationType = proofDest.type ?? DestinationType.SINGLE;
+        this.MTU = MTU;
       } else {
-        // It's a ProofDestination
-        this.proofDestination = destination as ProofDestination;
+        // It's a full Destination (has identity property)
+        const dest = destination as Destination;
+        this.destination = dest; // Kept for backward compatibility
+        this.encryptor = dest;
+        this.prover = dest;
+        this.destinationHash = dest.hash;
+        this.destinationType = dest.type;
+        this.MTU = dest.mtu || MTU;
       }
+
       this.transportId = transport_id;
       this.data = data;
       this.flags = this.getPackedFlags();
@@ -266,16 +300,6 @@ export class Packet {
       this.context = PacketContext.NONE;
       this.contextFlag = ContextFlag.UNSET;
       this.data = Buffer.alloc(0);
-    }
-
-    if (this.link) {
-      this.MTU = this.link.mtu ?? MTU;
-    } else if (
-      this.destination &&
-      this.destination.type === DestinationType.LINK
-    ) {
-      this.MTU = this.destination.mtu ?? MTU;
-    } else {
       this.MTU = MTU;
     }
 
@@ -286,27 +310,38 @@ export class Packet {
    * Helper method to get the destination hash from link, destination, or proofDestination.
    * @returns {Buffer} The destination hash
    * @private
+   * @deprecated Use destinationHash property directly instead
    */
   private getDestinationHash(): Buffer {
-    return (this.link?.hash ??
-      this.destination?.hash ??
-      this.proofDestination?.hash)!;
+    return this.destinationHash;
   }
 
   /**
    * Helper method to get the destination type from link, destination, or proofDestination.
    * @returns {number} The destination type value
    * @private
+   * @deprecated Use destinationType property directly instead
    */
   private getDestinationType(): DestinationType | undefined{
-    if (this.link) return DestinationType.LINK;
-    if (this.destination && typeof this.destination === "object" && "type" in this.destination) {
-      return this.destination.type;
-    }
-    if (this.proofDestination && typeof this.proofDestination === "object" && "type" in this.proofDestination) {
-      return this.proofDestination.type;
-    }
-    return undefined;
+    return this.destinationType;
+  }
+
+  /**
+   * Gets the prover reference for proof operations.
+   * @returns {Destination | Link | undefined} The prover if available
+   * @internal
+   */
+  getProver(): Destination | Link | undefined {
+    return this.prover;
+  }
+
+  /**
+   * Gets the link reference for link operations.
+   * @returns {Link | undefined} The link reference if available
+   * @internal
+   */
+  getLinkReference(): Link | undefined {
+    return this.linkReference;
   }
 
   /**
@@ -315,11 +350,6 @@ export class Packet {
    * @private
    */
   private getPackedFlags(): number {
-    const destinationType = this.getDestinationType();
-    if(destinationType === undefined) { 
-      rnsLog("Cannot determine destination type for packet flags", LogLevel.ERROR);
-      throw new Error("Cannot determine destination type for packet flags");
-    }
     if (this.context === PacketContext.LRPROOF) {
       return (
         (this.headerType << 6) |
@@ -333,7 +363,7 @@ export class Packet {
         (this.headerType << 6) |
         (this.contextFlag << 5) |
         (this.transportType << 4) |
-        (this.getDestinationType()! << 2) |
+        (this.destinationType << 2) |
         this.packetType
       );
     }
@@ -344,7 +374,7 @@ export class Packet {
    * @returns {void}
    */
   pack(): void {
-    this.destinationHash = this.getDestinationHash();
+    // destinationHash already set in constructor
     this.header = Buffer.alloc(0);
 
     // Add flags and hops
@@ -357,18 +387,16 @@ export class Packet {
     this.header = Buffer.concat([this.header, hopsBuffer]);
 
     if (this.context === PacketContext.LRPROOF) {
-      // LRPROOF context: use linkId if available, else proofDestination.hash
-      if (this.link && this.link.linkId) {
-        this.header = Buffer.concat([this.header, this.link.linkId]);
-      } else if (this.proofDestination && this.proofDestination.hash) {
-        this.header = Buffer.concat([this.header, this.proofDestination.hash]);
+      // LRPROOF context: use linkId if available, else destinationHash
+      if (this.linkReference && this.linkReference.linkId) {
+        this.header = Buffer.concat([this.header, this.linkReference.linkId]);
       } else {
-        throw new Error("LRPROOF context requires linkId or proofDestination.hash");
+        this.header = Buffer.concat([this.header, this.destinationHash]);
       }
       this.ciphertext = this.data;
     } else {
       if (this.headerType === PacketHeader.HEADER_1) {
-        this.header = Buffer.concat([this.header, this.getDestinationHash()]);
+        this.header = Buffer.concat([this.header, this.destinationHash]);
 
         if (this.packetType === PacketType.ANNOUNCE) {
           // Announce packets are not encrypted
@@ -384,7 +412,7 @@ export class Packet {
           this.ciphertext = this.data;
         } else if (
           this.packetType === PacketType.PROOF &&
-          (this.link || this.destination?.type === DestinationType.LINK)
+          (this.linkReference || this.destinationType === DestinationType.LINK)
         ) {
           // Packet proofs over links are not encrypted
           this.ciphertext = this.data;
@@ -398,14 +426,13 @@ export class Packet {
           // Cache-requests are not encrypted
           this.ciphertext = this.data;
         } else {
-          // In all other cases, we encrypt the packet with the destination's or link's encryption method
-          const encryptor = this.link ?? this.destination ?? this.proofDestination;
-          if (!encryptor || typeof encryptor.encrypt !== "function") {
+          // In all other cases, we encrypt the packet with the encryptor
+          if (!this.encryptor || typeof this.encryptor.encrypt !== "function") {
             throw new Error("No valid encryptor found for packet");
           }
-          this.ciphertext = encryptor.encrypt(this.data);
-          if (encryptor && "latestRatchetId" in encryptor) {
-            this.ratchetId = (encryptor as any).latestRatchetId;
+          this.ciphertext = this.encryptor.encrypt(this.data);
+          if (this.encryptor && "latestRatchetId" in this.encryptor) {
+            this.ratchetId = (this.encryptor as any).latestRatchetId;
           }
         }
       }
@@ -413,7 +440,7 @@ export class Packet {
       if (this.headerType === PacketHeader.HEADER_2) {
         if (this.transportId) {
           this.header = Buffer.concat([this.header, this.transportId]);
-          this.header = Buffer.concat([this.header, this.destination!.hash]);
+          this.header = Buffer.concat([this.header, this.destinationHash]);
 
           if (this.packetType === PacketType.ANNOUNCE) {
             // Announce packets are not encrypted
@@ -498,8 +525,9 @@ export class Packet {
    */
   async send(): Promise<PacketReceipt | undefined | false> {
     if (!this.sent) {
-      if (this.destination && this.destination.type === DestinationType.LINK) {
-        if ((this.destination as any).status === LinkState.CLOSED) {
+      // Check if this packet is being sent over a Link using the packet's own destination type
+      if (this.destinationType === DestinationType.LINK && this.linkReference) {
+        if (this.linkReference.status === LinkState.CLOSED) {
           rnsLog(
             "Attempt to transmit over a closed link, dropping packet",
             LogLevel.DEBUG
@@ -508,9 +536,9 @@ export class Packet {
           this.receipt = undefined;
           return false;
         } else {
-          (this.destination as any).last_outbound = Date.now() / 1000;
-          (this.destination as any).tx += 1;
-          (this.destination as any).txbytes += this.data.length;
+          this.linkReference.lastOutbound = Date.now() / 1000;
+          this.linkReference.tx += 1;
+          this.linkReference.txbytes += this.data.length;
         }
       }
 
@@ -576,13 +604,22 @@ export class Packet {
    * @returns {void}
    */
   prove(destination?: Destination): void {
-    if (this.fromPacked && this.destination?.identity?.hasPrivateKey()) {
-      this.destination.identity.prove(this, destination);
-    } else if (this.fromPacked && this.link) {
-      this.link.provePacket(this);
+    if (this.fromPacked && this.prover) {
+      if ('identity' in this.prover && this.prover.identity?.hasPrivateKey()) {
+        // It's a Destination with identity
+        this.prover.identity.prove(this, destination);
+      } else if ('provePacket' in this.prover) {
+        // It's a Link
+        this.prover.provePacket(this);
+      } else {
+        rnsLog(
+          "Prover does not support prove or provePacket methods",
+          LogLevel.ERROR
+        );
+      }
     } else {
       rnsLog(
-        "Could not prove packet associated with neither a destination nor a link",
+        "Could not prove packet - no prover available or packet not from packed data",
         LogLevel.ERROR
       );
     }
@@ -744,11 +781,22 @@ export class PacketReceipt {
 
   hash: Buffer;
   truncatedHash: Buffer;
+  destinationHash: Buffer;
+  destinationType: DestinationType;
   sent: boolean = true;
   sentAt: number;
   proved: boolean = false;
   status: number = PacketReceiptStatus.SENT;
-  destination: Destination;
+  
+  /** @deprecated Use prover or linkReference instead. Kept for backward compatibility. */
+  destination?: Destination;
+  /** @deprecated Use linkReference instead. Kept for backward compatibility. */
+  link?: Link;
+  
+  // Operational references
+  protected prover?: Destination | Link;     // For proof validation
+  protected linkReference?: Link;            // For timeout calculations
+  
   callbacks: PacketReceiptCallbacks;
   concludedAt?: number;
   proofPacket?: Packet;
@@ -759,39 +807,48 @@ export class PacketReceipt {
    * @param {Packet} packet - The packet that was sent
    */
   constructor(packet: Packet) {
-    if (!packet.destination) {
+    if (!packet.destination && !packet.link) {
       throw new Error(
-        "Cannot create PacketReceipt for packet without a full Destination"
+        "Cannot create PacketReceipt for packet without a Destination or Link"
       );
     }
 
     this.hash = packet.getHash();
     this.truncatedHash = packet.getTruncatedHash();
+    this.destinationHash = packet.destinationHash;
+    this.destinationType = packet.destinationType;
     this.sent = true;
     this.sentAt = Date.now() / 1000;
     this.proved = false;
     this.status = PacketReceiptStatus.SENT;
+    
+    // Set operational references
+    this.prover = packet.getProver();
+    this.linkReference = packet.getLinkReference();
+    
+    // Keep old properties for backward compatibility
     this.destination = packet.destination;
+    this.link = packet.link;
+    
     this.callbacks = new PacketReceiptCallbacks();
     this.concludedAt = undefined;
     this.proofPacket = undefined;
 
-    if (packet.destination.type === DestinationType.LINK) {
-      const link = packet.destination as any;
+    if (this.linkReference) {
       this.timeout = Math.max(
-        link.rtt * link.traffic_timeout_factor,
+        (this.linkReference.rtt ?? 0) * this.linkReference.trafficTimeoutFactor,
         5 / 1000 // TRAFFIC_TIMEOUT_MIN_MS
       );
     } else {
       // Set reasonable default, update asynchronously
       this.timeout = Reticulum.DEFAULT_PER_HOP_TIMEOUT;
       this.timeout +=
-        Packet.TIMEOUT_PER_HOP * Transport.getInstance().hopsTo(this.destination.hash);
+        Packet.TIMEOUT_PER_HOP * Transport.getInstance().hopsTo(this.destinationHash);
       
       // Update timeout asynchronously
-      Reticulum.getInstance()!.getFirstHopTimeout(this.destination.hash).then(timeout => {
+      Reticulum.getInstance()!.getFirstHopTimeout(this.destinationHash).then(timeout => {
         this.timeout = timeout +
-          Packet.TIMEOUT_PER_HOP * Transport.getInstance().hopsTo(this.destination.hash);
+          Packet.TIMEOUT_PER_HOP * Transport.getInstance().hopsTo(this.destinationHash);
       }).catch(err => {
         rnsLog(`Failed to get first hop timeout: ${err.message}`, LogLevel.WARNING);
       });
@@ -851,7 +908,7 @@ export class PacketReceipt {
               this.callbacks.delivery(this);
             } catch (e) {
               rnsLog(
-                `An error occurred while evaluating external delivery callback for ${link}`,
+                `An error occurred while evaluating external delivery callback for link`,
                 LogLevel.ERROR
               );
               rnsLog(`The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
@@ -887,13 +944,13 @@ export class PacketReceipt {
 
       if (
         proof_hash.equals(this.hash) &&
-        this.destination &&
-        typeof this.destination === "object" &&
-        "identity" in this.destination &&
-        this.destination.identity &&
-        typeof this.destination.identity.validate === "function"
+        this.prover &&
+        typeof this.prover === "object" &&
+        "identity" in this.prover &&
+        this.prover.identity &&
+        typeof this.prover.identity.validate === "function"
       ) {
-        const proof_valid = this.destination.identity.validate(
+        const proof_valid = this.prover.identity.validate(
           signature,
           this.hash
         );
@@ -923,17 +980,17 @@ export class PacketReceipt {
     } else if (proof.length === PacketReceipt.IMPL_LENGTH) {
       // This is an implicit proof
       if (
-        !this.destination ||
-        typeof this.destination !== "object" ||
-        !("identity" in this.destination) ||
-        !this.destination.identity ||
-        typeof this.destination.identity.validate !== "function"
+        !this.prover ||
+        typeof this.prover !== "object" ||
+        !("identity" in this.prover) ||
+        !this.prover.identity ||
+        typeof this.prover.identity.validate !== "function"
       ) {
         return false;
       }
 
       const signature = proof.subarray(0, SIG_BYTES);
-      const proof_valid = this.destination.identity.validate(
+      const proof_valid = this.prover.identity.validate(
         signature,
         this.hash
       );

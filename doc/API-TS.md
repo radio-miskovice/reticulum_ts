@@ -789,9 +789,9 @@ checkTimeout(): void
 
 ```typescript
 interface AnnounceHandler {
-  aspect_filter?: string
-  receive_path_responses?: boolean
-  received_announce: (destination_hash: Buffer, announced_identity: any, app_data?: Buffer, packet_hash?: Buffer, is_path_response?: boolean) => void
+  aspectFilter?: string
+  receivePathResponses?: boolean
+  receivedAnnounce: (destinationHash: Buffer, announcedIdentity: any, appData?: Buffer, packetHash?: Buffer, isPathResponse?: boolean) => void
 }
 ```
 **TransportHandling**

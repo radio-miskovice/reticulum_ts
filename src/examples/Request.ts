@@ -14,6 +14,7 @@ import { Link, RequestReceipt, Reason } from '../Link';
 import { Transport } from '../Transport';
 import { rnsLog, prettyHexrep, setLogdest, LogDestination } from '../RNS';
 import { TRUNCATED_HASH_BYTES } from '../Cryptography';
+import * as LOCAL from './setup';
 
 // Let's define an app name. We'll use this for all
 // destinations we create. Since this echo example
@@ -54,7 +55,6 @@ async function server(configPath?: string): Promise<void> {
   setLogdest(LogDestination.LOG_STDOUT);
   
   // We must first initialise Reticulum
-  const LOCAL = await import('./setup');
   const reticulum = await Reticulum.create(LOCAL.getConfigOptions());
   console.log(`Reticulum initialized with config directory: ${Reticulum.configdir || "default"}`);
 
@@ -157,7 +157,6 @@ async function client(destinationHexhash: string, configPath?: string): Promise<
   }
 
   // We must first initialise Reticulum
-  const LOCAL = await import('./setup');
   const reticulum = await Reticulum.create(LOCAL.getConfigOptions());
 
   // Check if we know a path to the destination

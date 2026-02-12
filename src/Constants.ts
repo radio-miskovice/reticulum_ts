@@ -33,7 +33,7 @@
 // Collected definitions of constants across the project
 
 // Import crypto byte-length constants to avoid duplication
-import { TRUNCATED_HASH_BYTES } from './Cryptography';
+import { TRUNCATED_HASH_BYTES, TOKEN_OVERHEAD, AES128_BLOCKSIZE } from './Cryptography';
 
 // Crypto constants imported from Cryptography.ts to avoid duplication
 // All bit-length and byte-length constants are centralized in Cryptography.ts
@@ -58,6 +58,10 @@ export const HEADER_MINSIZE = 2 + 1 + TRUNCATED_HASH_BYTES * 1;
 export const HEADER_MAXSIZE = 2 + 1 + TRUNCATED_HASH_BYTES * 2; // bytes
 export const MTU = 500 ;// bytes
 export const MDU = MTU - HEADER_MAXSIZE - IFAC_MIN_SIZE;
+
+// Link MDU: maximum plaintext data that fits in a link packet after encryption + headers
+// Matches Python's RNS.Link.MDU class constant
+export const LINK_MDU = Math.floor((MTU - IFAC_MIN_SIZE - HEADER_MINSIZE - TOKEN_OVERHEAD) / AES128_BLOCKSIZE) * AES128_BLOCKSIZE - 1;
 
 export const MINIMUM_BITRATE = 5; // bits per second
 export const LINK_MTU_DISCOVERY = true; // Enable MTU discovery on links

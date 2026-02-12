@@ -148,7 +148,7 @@ describe('Packet - Standalone Unit Tests', () => {
 
   describe('Link Request Packets', () => {
     test('should unpack a link request packet', () => {
-      const linkRequestData = randomBytes(Cryptography.KEYSIZE_BYTES);
+      const linkRequestData = randomBytes(Cryptography.KEY_BYTES);
       
       // LINKREQUEST = packet type bits 0-1 = 10
       const flags = 0b00000010; // LINKREQUEST (type = 2)
@@ -171,11 +171,11 @@ describe('Packet - Standalone Unit Tests', () => {
       expect(packet.packetType).toBe(PacketType.LINKREQUEST);
       expect(packet.destinationHash).toEqual(mockDestinationHash);
       expect(packet.data).toEqual(linkRequestData);
-      expect(packet.data.length).toBe(Cryptography.KEYSIZE_BYTES);
+      expect(packet.data.length).toBe(Cryptography.KEY_BYTES);
     });
 
     test('should unpack link request with different contexts', () => {
-      const linkRequestData = randomBytes(Cryptography.KEYSIZE_BYTES);
+      const linkRequestData = randomBytes(Cryptography.KEY_BYTES);
       
       const flags = 0b00000010; // LINKREQUEST (type = 2)
       const hops = 2; // Packet has traveled 2 hops

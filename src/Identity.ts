@@ -39,6 +39,7 @@ import * as path from "path";
 import { encode, decode } from 'msgpack-buffer';
 import {
   DERIVED_KEY_LENGTH,
+  IDENTITY_KEY_BYTES,
   NAME_HASH_BYTES,
   SIG_BYTES,
   TRUNCATED_HASH_BYTES,
@@ -76,10 +77,6 @@ const RATCHET_BYTES = RATCHETSIZE / 8;
 export class Identity {
   /** The curve used for Elliptic Curve DH key exchanges */
   static readonly CURVE = "Curve25519";
-
-  /** X.25519 key size in bits. A complete key is the concatenation of a 256 bit encryption key, and a 256 bit signing key. */
-  static readonly KEYSIZE = 256 * 2;
-  static readonly KEYSIZE_BYTES = Identity.KEYSIZE / 8;
 
   /** The expiry time for received ratchets in seconds, defaults to 30 days. */
   static readonly RATCHET_EXPIRY = 60 * 60 * 24 * 30;
@@ -119,7 +116,7 @@ export class Identity {
     publicKey: Buffer,
     appData?: Buffer,
   ): void {
-    if (publicKey.length !== Identity.KEYSIZE_BYTES) {
+    if (publicKey.length !== IDENTITY_KEY_BYTES) {
       throw new TypeError(
         `Can't remember destination${prettyHexrep(
           destinationHash,
@@ -605,7 +602,7 @@ export class Identity {
     try {
       // Import Packet type if needed - using 'any' for now to match Python's duck typing
       if (packet.packetType === PacketType.ANNOUNCE) {
-        const keysize = Identity.KEYSIZE_BYTES;
+        const keysize = IDENTITY_KEY_BYTES;
         const ratchetsize = RATCHET_BYTES;
         const nameHashLen = NAME_HASH_BYTES;
         const sigLen = SIG_BYTES;
@@ -671,16 +668,12 @@ export class Identity {
           appData,
         ]);
 
-        if (
-          !(
-            packet.data.length >
-            Identity.KEYSIZE_BYTES +
-              NAME_HASH_BYTES +
-              10 +
-              SIG_BYTES
-          )
-        ) {
-          appData = undefined;
+        {
+          const minLength = IDENTITY_KEY_BYTES + NAME_HASH_BYTES + 10 + SIG_BYTES
+            + (packet.contextFlag === ContextFlag.SET ? RATCHET_BYTES : 0);
+          if (!(packet.data.length > minLength)) {
+            appData = undefined;
+          }
         }
 
         const announcedIdentity = new Identity(false);
@@ -946,7 +939,7 @@ export class Identity {
    */
   loadPrivateKey(prvBytes: Buffer): boolean {
     try {
-      const keysize = Identity.KEYSIZE_BYTES / 2;
+      const keysize = IDENTITY_KEY_BYTES / 2;
       this.prvBytes = prvBytes.subarray(0, keysize);
       this.sigPrvBytes = prvBytes.subarray(keysize);
       // Load private keys
@@ -1005,7 +998,7 @@ export class Identity {
    */
   loadPublicKey(pubBytes: Buffer): void {
     try {
-      const keysize = Identity.KEYSIZE_BYTES / 2;
+      const keysize = IDENTITY_KEY_BYTES / 2;
       this.pubBytes = pubBytes.subarray(0, keysize);
       this.sigPubBytes = pubBytes.subarray(keysize);
 
@@ -1131,7 +1124,7 @@ export class Identity {
         "Decryption failed because identity does not hold a private key",
       );
     }
-    if (ciphertextToken.length <= Identity.KEYSIZE_BYTES / 2) {
+    if (ciphertextToken.length <= IDENTITY_KEY_BYTES / 2) {
       rnsLog(
         "Decryption failed because the token size was invalid.",
         LogLevel.DEBUG,
@@ -1140,7 +1133,7 @@ export class Identity {
     }
     // Here all K.O. criteria are met, proceed with decryption
     try {
-      const keysize = Identity.KEYSIZE_BYTES / 2;
+      const keysize = IDENTITY_KEY_BYTES / 2;
       // Token format: [ephemeral_public_key (keysize bytes)][IV (16 bytes)][ciphertext][HMAC (32 bytes)]
       const peerPubBytes = ciphertextToken.subarray(0, keysize);
       const peerPub = publicKeyFromBytes(peerPubBytes, "X25519");

@@ -295,7 +295,7 @@ function packetDelivered(receipt: PacketReceipt): void {
     }
 
     rnsLog(
-      `Valid reply received from ${prettyHexrep(receipt.destination.hash)}, round-trip time is ${rttstring}${receptionStats}`
+      `Valid reply received from ${prettyHexrep(receipt.destinationHash)}, round-trip time is ${rttstring}${receptionStats}`
     );
   }
 }

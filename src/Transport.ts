@@ -39,7 +39,8 @@ import * as msgpackBuffer from "msgpack-buffer";
 import { MTU, IFAC_SALT, HEADER_MINSIZE } from "./Constants";
 import * as Cryptography from "./Cryptography";
 import {
-  KEYSIZE_BYTES,
+  IDENTITY_KEY_BYTES,
+  KEY_BYTES,
   HASH_BYTES,
   TRUNCATED_HASH_BYTES,
   SIG_BYTES,
@@ -86,14 +87,14 @@ import {
  * Handler interface for announce callbacks
  */
 export interface AnnounceHandler {
-  aspect_filter?: string;
-  receive_path_responses?: boolean;
-  received_announce: (
-    destination_hash: Buffer,
-    announced_identity: Identity | undefined,
-    app_data?: Buffer,
-    packet_hash?: Buffer,
-    is_path_response?: boolean,
+  aspectFilter?: string;
+  receivePathResponses?: boolean;
+  receivedAnnounce: (
+    destinationHash: Buffer,
+    announcedIdentity: Identity | undefined,
+    appData?: Buffer,
+    packetHash?: Buffer,
+    isPathResponse?: boolean,
   ) => void;
 }
 
@@ -1275,7 +1276,7 @@ export class Transport {
       // Only generate receipts for DATA packets (not announce/proof)
       packet.packetType === PacketType.DATA &&
       // Don't generate receipts for PLAIN destinations (no encryption)
-      packet.destination!.type !== DestinationType.PLAIN &&
+      packet.destinationType !== DestinationType.PLAIN &&
       // Don't generate receipts for link-related packets (keepalive, link request, etc.)
       // Context range 0xFA-0xFF is reserved for link management
       !(
@@ -1333,8 +1334,8 @@ export class Transport {
             pathEntry.nextHop, // Insert next hop address (10 bytes)
             packet.raw!.subarray(2),
           ]); // Copy rest of packet (destination + data)
-          packetSent(packet);
           this.transmit(outboundInterface, newRaw);
+          packetSent(packet);
           pathEntry.timestamp = Date.now() / 1000; // Update path timestamp
           sent = true;
         }
@@ -1358,8 +1359,8 @@ export class Transport {
             pathEntry.nextHop, // Insert next hop address (10 bytes)
             packet.raw!.subarray(2),
           ]); // Copy rest of packet (destination + data)
-          packetSent(packet);
           this.transmit(outboundInterface, newRaw);
+          packetSent(packet);
           pathEntry.timestamp = Date.now() / 1000;
           sent = true;
         }
@@ -1368,8 +1369,8 @@ export class Transport {
       // directly reachable, and also on which interface, so we
       // simply transmit the packet directly on that one.
       else {
-        packetSent(packet);
         this.transmit(outboundInterface, packet.raw!);
+        packetSent(packet);
         sent = true;
       }
     }
@@ -1580,10 +1581,10 @@ export class Transport {
     // The random blob is located after the identity key and name hash
     // Position: KEYSIZE_BYTES + NAME_HASH_BYTES : KEYSIZE_BYTES + NAME_HASH_BYTES + 10
     try {
-      const keyStart = KEYSIZE_BYTES; // 32 bytes
+      const keyStart = IDENTITY_KEY_BYTES; // 64 bytes (X25519 + Ed25519 public keys)
       const nameHashLen = NAME_HASH_BYTES; // 10 bytes
-      const randomBlobStart = keyStart + nameHashLen; // 42 bytes
-      const randomBlobEnd = randomBlobStart + 10; // 52 bytes
+      const randomBlobStart = keyStart + nameHashLen; // 74 bytes
+      const randomBlobEnd = randomBlobStart + 10; // 84 bytes
 
       if (packet.data && packet.data.length >= randomBlobEnd) {
         const randomBlob = Buffer.from(
@@ -2010,7 +2011,7 @@ export class Transport {
           ) {
             try {
               // Link request proof should contain signature + public key (+ optional MTU signalling)
-              const expectedMinLength = SIG_BYTES + KEYSIZE_BYTES / 2;
+              const expectedMinLength = SIG_BYTES + KEY_BYTES / 2;
               const expectedMaxLength = expectedMinLength + 2; // + LINK_MTU_SIZE
 
               if (
@@ -2028,7 +2029,7 @@ export class Transport {
                 // Extract peer public key and signature
                 const peerPubBytes = packet.data.subarray(
                   SIG_BYTES,
-                  SIG_BYTES + KEYSIZE_BYTES / 2,
+                  SIG_BYTES + KEY_BYTES / 2,
                 );
                 const signature = packet.data.subarray(0, SIG_BYTES);
 
@@ -2277,9 +2278,6 @@ export class Transport {
     );
     if (localDestination !== undefined) {
       // This is an announce for one of our local destinations - don't process it
-      console.log(
-        `[Transport.handleAnnounce] Skipping own announce for dst=${packet.destinationHash.toString("hex").substring(0, 16)}`,
-      );
       return;
     }
 
@@ -2309,7 +2307,7 @@ export class Transport {
     const now = Date.now() / 1000;
 
     // Extract random blob for timebase validation
-    const randomBlobStart = KEYSIZE_BYTES + NAME_HASH_BYTES;
+const randomBlobStart = IDENTITY_KEY_BYTES + NAME_HASH_BYTES;
     const randomBlobEnd = randomBlobStart + 10;
 
     if (!packet.data || packet.data.length < randomBlobEnd) {
@@ -2717,36 +2715,43 @@ export class Transport {
         }
 
         // Call registered announce handlers
-        console.log(
-          `[Announce Handlers] Calling ${this.announceHandlers.length} handlers for dst=${packet.destinationHash.toString("hex").substring(0, 16)}`,
-        );
+        const announceIdentity = Identity.recall(packet.destinationHash);
+        const announceAppData = Identity.recallAppData(packet.destinationHash);
         for (const handler of this.announceHandlers) {
           try {
             let executeCallback = false;
 
-            // Would validate announce identity and check aspect filter
-            // For now, simplified check
-            if (handler.aspect_filter === undefined) {
+            // Check that the announced destination matches
+            // the handler's aspect filter
+            if (handler.aspectFilter === undefined) {
+              // If the handler's aspect filter is set to
+              // undefined, we execute the callback in all cases
               executeCallback = true;
+            } else {
+              if (announceIdentity) {
+                const handlerExpectedHash = Destination.hashFromNameAndIdentity(
+                  handler.aspectFilter,
+                  announceIdentity,
+                );
+                if (packet.destinationHash.equals(handlerExpectedHash)) {
+                  executeCallback = true;
+                }
+              }
             }
 
-            // Check if handler wants path responses
+            // If this is a path response, check whether the
+            // handler wants to receive it.
             if (packet.context === PacketContext.PATH_RESPONSE) {
-              if (handler.receive_path_responses !== true) {
+              if (handler.receivePathResponses !== true) {
                 executeCallback = false;
               }
             }
 
-            if (executeCallback && handler.received_announce) {
-              console.log(
-                `[Announce Handler] Executing handler for dst=${packet.destinationHash.toString("hex").substring(0, 16)}`,
-              );
-              // Call handler with appropriate number of parameters
-              // Would pass: destination_hash, announced_identity, app_data, packet_hash, is_path_response
-              handler.received_announce(
+            if (executeCallback && handler.receivedAnnounce) {
+              handler.receivedAnnounce(
                 packet.destinationHash,
-                undefined, // Would be Identity.recall(packet.destinationHash)
-                undefined, // Would be Identity.recallAppData(packet.destinationHash)
+                announceIdentity,
+                announceAppData,
                 packetHash,
                 packet.context === PacketContext.PATH_RESPONSE,
               );
@@ -3115,7 +3120,7 @@ export class Transport {
       // Expected data structure:
       // [32 bytes: public_key] [32 bytes: interface_hash] [16 bytes: random_hash] [64 bytes: signature]
       const expectedLength =
-        KEYSIZE_BYTES + // Public key (32 bytes)
+        KEY_BYTES + // Public key (32 bytes)
         HASH_BYTES + // Interface hash (32 bytes)
         TRUNCATED_HASH_BYTES + // Random hash (16 bytes)
         SIG_BYTES; // Signature (64 bytes)
@@ -3127,9 +3132,9 @@ export class Transport {
         );
       } else {
         // Extract components from packet data (create copies for cryptographic use)
-        const publicKey = Buffer.from(data.subarray(0, KEYSIZE_BYTES));
+        const publicKey = Buffer.from(data.subarray(0, KEY_BYTES));
         const interfaceHash = Buffer.from(
-          data.subarray(KEYSIZE_BYTES, KEYSIZE_BYTES + HASH_BYTES),
+          data.subarray(KEY_BYTES, KEY_BYTES + HASH_BYTES),
         );
         const tunnelIdData = Buffer.concat([publicKey, interfaceHash]);
 
@@ -3138,14 +3143,14 @@ export class Transport {
 
         const randomHash = Buffer.from(
           data.subarray(
-            KEYSIZE_BYTES + HASH_BYTES,
-            KEYSIZE_BYTES + HASH_BYTES + TRUNCATED_HASH_BYTES,
+            KEY_BYTES + HASH_BYTES,
+            KEY_BYTES + HASH_BYTES + TRUNCATED_HASH_BYTES,
           ),
         );
 
         const signature = Buffer.from(
           data.subarray(
-            KEYSIZE_BYTES + HASH_BYTES + TRUNCATED_HASH_BYTES,
+            KEY_BYTES + HASH_BYTES + TRUNCATED_HASH_BYTES,
             expectedLength,
           ),
         );
@@ -3386,15 +3391,15 @@ export class Transport {
    *
    * Handlers are called when announces matching their aspect filter are received.
    *
-   * @param handler - The announce handler with received_announce callback
+   * @param handler - The announce handler with receivedAnnounce callback
    */
   registerAnnounceHandler(handler: AnnounceHandler): void {
     if (
-      handler.received_announce &&
-      typeof handler.received_announce === "function"
+      handler.receivedAnnounce &&
+      typeof handler.receivedAnnounce === "function"
     ) {
-      // Register handler regardless of aspect_filter value
-      // aspect_filter can be undefined (receive all) or a specific filter
+      // Register handler regardless of aspectFilter value
+      // aspectFilter can be undefined (receive all) or a specific filter
       this.announceHandlers.push(handler);
       console.log(
         `[Transport] Registered announce handler (total: ${this.announceHandlers.length})`,

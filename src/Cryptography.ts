@@ -55,7 +55,13 @@ export const NAME_HASH_BYTES = NAME_HASH_LENGTH / 8;
 export const KEYSIZE = 256;
 
 /** Key size in bytes for cryptographic operations. */
-export const KEYSIZE_BYTES = KEYSIZE / 8;
+export const KEY_BYTES = KEYSIZE / 8;
+
+/** Identity key size in bits (X25519 encryption + Ed25519 signing keys concatenated). */
+export const IDENTITY_KEYSIZE = KEYSIZE * 2;
+
+/** Identity key size in bytes (X25519 encryption + Ed25519 signing keys concatenated). */
+export const IDENTITY_KEY_BYTES = IDENTITY_KEYSIZE / 8;
 
 /** Full hash length in bytes. SHA-256 produces 32-byte hashes. */
 export const HASH_BYTES = HASHLENGTH / 8;
@@ -329,6 +335,7 @@ export class Token {
       this.encryptionKey,
       iv
     );
+    cipher.setAutoPadding(false);
     const ciphertext = Buffer.concat([
       cipher.update(paddedData),
       cipher.final(),
@@ -367,6 +374,7 @@ export class Token {
         this.encryptionKey,
         iv
       );
+      decipher.setAutoPadding(false);
       const decrypted = Buffer.concat([
         decipher.update(ciphertext),
         decipher.final(),

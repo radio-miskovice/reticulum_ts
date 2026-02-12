@@ -370,14 +370,14 @@ Registers a callback for processing received announces.
 **Handler Interface:**
 ```typescript
 interface AnnounceHandler {
-  aspect_filter?: string;  // Optional aspect filter
-  receive_path_responses?: boolean;  // Receive path response announces
-  received_announce: (
-    destination_hash: Buffer,
-    announced_identity: Identity,
-    app_data?: Buffer,
-    packet_hash?: Buffer,
-    is_path_response?: boolean
+  aspectFilter?: string;  // Optional aspect filter
+  receivePathResponses?: boolean;  // Receive path response announces
+  receivedAnnounce: (
+    destinationHash: Buffer,
+    announcedIdentity: Identity,
+    appData?: Buffer,
+    packetHash?: Buffer,
+    isPathResponse?: boolean
   ) => void;
 }
 ```
@@ -385,8 +385,8 @@ interface AnnounceHandler {
 **Example:**
 ```typescript
 transport.registerAnnounceHandler({
-  aspect_filter: "myapp.service",
-  received_announce: (dest_hash, identity, app_data) => {
+  aspectFilter: "myapp.service",
+  receivedAnnounce: (destHash, identity, appData) => {
     console.log("Received announce from:", identity);
   }
 });
@@ -1265,8 +1265,8 @@ const transport = Transport.getInstance();
 
 // Register announce handler
 const handler = {
-  aspect_filter: "myapp.service",
-  received_announce: (destHash, identity, appData) => {
+  aspectFilter: "myapp.service",
+  receivedAnnounce: (destHash, identity, appData) => {
     console.log("Discovered service:", destHash.toString('hex'));
     console.log("Identity:", identity);
     
@@ -1305,7 +1305,7 @@ if (!transport.hasPath(destinationHash)) {
   // Wait for announce handler to be called with path
   // Or set up announce handler before requesting:
   transport.registerAnnounceHandler({
-    received_announce: (destHash, identity) => {
+    receivedAnnounce: (destHash, identity) => {
       if (destHash.equals(destinationHash)) {
         console.log("Path discovered!");
         // Now can send data
