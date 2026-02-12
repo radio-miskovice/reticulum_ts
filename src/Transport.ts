@@ -1697,7 +1697,6 @@ export class Transport {
     if (this.identity === undefined) {
       return;
     }
-    debug(`[Transport.inbound] Received raw packet from interface ${iface}`);
     // Add to queue
     this.inboundQueue.push({ raw, iface });
 
@@ -1789,28 +1788,20 @@ export class Transport {
               if (ifac.equals(expectedIfac)) {
                 raw = newRaw;
               } else {
-                debug(
-                  `[Transport.inbound] IFAC verification failed on ${iface}, dropping packet. ` +
-                  `ifacSize=${iface.ifacSize}, rawLen=${raw.length}, ` +
-                  `received=${ifac.toString('hex')}, expected=${expectedIfac.toString('hex')}`
-                );
-                return;
+                  return;
               }
             } else {
               // Packet too short for IFAC
-              debug(`[Transport.inbound] Packet too short for IFAC on ${iface}, dropping`);
               return;
             }
           } else {
             // IFAC is enabled but flag is not set - drop packet
-            debug(`[Transport.inbound] IFAC flag not set on ${iface} (IFAC required), dropping packet`);
             return;
           }
         } else {
           // Interface does not have IFAC enabled
           if ((raw[0] & 0x80) === 0x80) {
             // IFAC flag is set but not expected - drop packet
-            debug(`[Transport.inbound] Unexpected IFAC flag on ${iface} (no IFAC configured), dropping packet`);
             return;
           }
         }
@@ -1823,23 +1814,11 @@ export class Transport {
 
       // Unpack the raw packet to parse header and extract fields
       if (!packet.unpack()) {
-        debug(
-          `[Transport.inbound] Failed to unpack packet ${packet.packetHash?.toString("hex").substring(0, 16)}`,
-        );
         return;
       }
 
       packet.receivingInterface = iface;
       packet.hops += 1;
-
-      // Debug: Log all incoming packets
-      const packetTypeNames = ["DATA", "ANNOUNCE", "LINKREQUEST", "PROOF"];
-      // remove debug below when done
-      debug(
-        `[Transport.inbound] ${packetTypeNames[packet.packetType] || "UNKNOWN"} ` +
-          `dst=${packet.destinationHash?.toString("hex").substring(0, 16)} ` +
-          `hops=${packet.hops}`,
-      );
 
       // Cache signal quality metrics for local clients
       if (iface) {
@@ -1984,9 +1963,6 @@ export class Transport {
               Buffer.from([packet.hops]),
               raw.subarray(2),
             ]);
-            debug(
-              `[Transport.inbound] Routing link packet via ${outboundInterface}`,
-            );
             this.transmit(outboundInterface, newRaw);
             linkEntry.timestamp = Date.now() / 1000;
             return; // Packet handled, exit

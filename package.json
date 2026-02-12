@@ -9,8 +9,8 @@
     "@stoprocent/noble": "^2.3.10",
     "@types/node": "^24.10.1",
     "buffer-collections": "^1.0.0",
+    "compressjs": "^1.0.3",
     "msgpack-buffer": "^1.0.1",
-    "seek-bzip": "^2.0.0",
     "serialport": "^13.0.0"
   },
   "devDependencies": {

@@ -323,35 +323,6 @@ export class TCPClientInterface extends Interface {
     if (this.online) {
       this.rxb += data.length;
       
-      // Debug: Parse and log packet header info
-      if (data.length >= 2 + TRUNCATED_HASH_BYTES + 1) {
-        const flags = data[0];
-        const hops = data[1];
-        const packetType = flags & 0b00000011;
-        const headerType = (flags & 0b01000000) >> 6;
-        const ifacFlag = (flags & 0x80) !== 0;
-        
-        // Extract destination hash (position depends on header type and IFAC presence)
-        const DST_LEN = TRUNCATED_HASH_BYTES;
-        const ifacOffset = ifacFlag && this.ifacSize ? this.ifacSize : 0;
-        let destHash: Buffer;
-        
-        if (headerType === 1) { // HEADER_2
-          destHash = data.subarray(2 + ifacOffset + DST_LEN, 2 + ifacOffset + DST_LEN * 2);
-        } else { // HEADER_1
-          destHash = data.subarray(2 + ifacOffset, 2 + ifacOffset + DST_LEN);
-        }
-        
-        const packetTypeNames = ['DATA', 'ANNOUNCE', 'LINKREQUEST', 'PROOF'];
-        
-        console.log(
-          `[TCP-RX] [${this.name}] ${packetTypeNames[packetType] || 'UNKNOWN'} ` +
-          `${ifacFlag ? 'IFAC ' : ''}` +
-          `dst=${ifacFlag ? '(masked)' : destHash.toString('hex')} ` +
-          `hops=${ifacFlag ? '(masked)' : hops} len=${data.length}`
-        );
-      }
-      
       // Emit data event for Transport to handle
       this.emit('inbound', data);
     }

@@ -35,7 +35,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { encode, decode } from 'msgpack-buffer';
-import * as bzip2 from 'seek-bzip';
+import * as compressjs from 'compressjs';
+const bzip2 = compressjs.Bzip2;
 import { Packet, PacketContext, PacketType } from './Packet';
 import type { Link } from './Link';
 import { LinkState } from './Link';
@@ -1120,6 +1121,41 @@ export class Resource {
     }
     
     this.link?.resourceConcluded(this);
+
+    if (this.segmentIndex === this.totalSegments) {
+      if (this.callback) {
+        // Load metadata from storage if available
+        if (this.metaStoragepath && fs.existsSync(this.metaStoragepath)) {
+          try {
+            const metaData = fs.readFileSync(this.metaStoragepath);
+            this.metadata = decode(metaData);
+          } catch (e) {
+            rnsLog(`Error reading metadata file: ${(e as Error).message}`, LogLevel.ERROR);
+            this.metadata = undefined;
+          }
+          try { fs.unlinkSync(this.metaStoragepath); } catch {}
+        } else {
+          this.metadata = undefined;
+        }
+
+        try {
+          this.callback(this);
+        } catch (e) {
+          rnsLog(`Error while executing resource assembled callback from ${this}. The contained exception was: ${(e as Error).message}`, LogLevel.ERROR);
+        }
+      }
+
+      // Clean up storage files (if the callback didn't already move/delete them)
+      try {
+        if (this.storagepath && fs.existsSync(this.storagepath)) {
+          fs.unlinkSync(this.storagepath);
+        }
+      } catch (e) {
+        rnsLog(`Error while cleaning up resource files: ${(e as Error).message}`, LogLevel.ERROR);
+      }
+    } else {
+      rnsLog(`Resource segment ${this.segmentIndex} of ${this.totalSegments} received, waiting for next segment to be announced`, LogLevel.DEBUG);
+    }
   }
 
   /**
